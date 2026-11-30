@@ -889,7 +889,7 @@ export function WarehouseEditor() {
 
       <div className="rounded-md border border-lq-warning/30 bg-lq-warning/10 px-3 py-2 text-xs text-lq-warning">
         {facility?.code === "BL"
-          ? "Bodega de Lata · Plano provisional: 17,60 × 6,00 m; 5,50 m útiles de referencia. Filas 01–12 de izquierda a derecha desde el patio. A = frente, E = fondo. BL01A: espacio muerto. BL01E: retirar mueble y verificar antes de ocupar. Postes, sensores y accesos por confirmar."
+          ? "Bodega de Lata · Plano provisional: 17,60 × 6,00 m; 5,50 m útiles de referencia. Filas 01–12 de izquierda a derecha desde el patio. A = frente, E = fondo. " + (elements.some(e => e.physical.code === "BL01A" && e.physical.element_type === "position") ? "BL01A: destino previsto; mantener sensores y acceso libres. " : "BL01A: espacio muerto. ") + "BL01E: retirar mueble y verificar antes de ocupar. Postes, sensores y accesos por confirmar."
           : facility?.code === "BC"
             ? "Bodega Central · Plano de referencia. Oficina, escalera y portón requieren verificación. Origen métrico: +X hacia el fondo, +Y hacia DER. Vista canónica: entrada abajo, IZ izquierda."
             : "Plano de referencia: confirmar dimensiones, obstáculos y accesos en terreno."}
