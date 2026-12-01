@@ -145,17 +145,22 @@ const navSections: { title: string; items: NavItem[] }[] = [
         label: "Seguimiento de entregas",
         icon: Truck,
       },
+      {
+        href: "/logistica/mapa-entregas/PLAN-00044",
+        label: "Mapa de entregas",
+        icon: MapPin,
+      },
+    ],
+  },
+  {
+    title: "Ventas en Ruta",
+    items: [
       { href: "/distribuidora/rutero", label: "Rutero vendedores", icon: Route },
       { href: "/distribuidora/mapa", label: "Mapa rutero", icon: MapPin },
       {
         href: "/distribuidora/resumen-vendedor",
         label: "Resumen vendedor",
         icon: CalendarDays,
-      },
-      {
-        href: "/logistica/mapa-entregas/PLAN-00044",
-        label: "Mapa de entregas",
-        icon: MapPin,
       },
     ],
   },
@@ -296,7 +301,12 @@ function buildNavSectionsForRole(
         }
         return true
       })
-      if (management) items.push({ href: "/distribuidora/gestion-vendedores", label: "Gestión vendedores PWA", icon: CalendarDays })
+      return [{ ...section, items }]
+    }
+    if (section.title === "Ventas en Ruta") {
+      const items = management
+        ? [{ href: "/distribuidora/gestion-vendedores", label: "Gestión vendedores PWA", icon: CalendarDays }, ...section.items]
+        : section.items
       return [{ ...section, items }]
     }
     if (section.title === "Inteligencia de Bodega") {
