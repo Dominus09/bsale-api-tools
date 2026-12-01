@@ -296,6 +296,7 @@ function buildNavSectionsForRole(
         }
         return true
       })
+      if (management) items.push({ href: "/distribuidora/gestion-vendedores", label: "Gestión vendedores PWA", icon: CalendarDays })
       return [{ ...section, items }]
     }
     if (section.title === "Inteligencia de Bodega") {

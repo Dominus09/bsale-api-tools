@@ -967,3 +967,32 @@ export async function getMyMapa(
       : ""
   return apiFetch(`/distribuidora/pwa/driver/despachos/${planId}/mapa${qs}`)
 }
+
+
+export type SalesAgendaClient = {
+  client_bsale_id: number
+  position: number
+  display_name: string
+  address: string | null
+  city: string | null
+  phone: string | null
+  observations: string | null
+  latitude: number | null
+  longitude: number | null
+  attention_type: "terreno" | "telefonico"
+}
+export type SalesToday = {
+  date: string
+  seller: {code: string; name: string} | null
+  journey: {id: number; started_at: string} | null
+  items: SalesAgendaClient[]
+  planned: number
+  legacy_activity: boolean
+  can_start: boolean
+}
+export function getSalesToday(signal?: AbortSignal) {
+  return apiFetch<SalesToday>("/distribuidora/pwa/sales/today", { cache: "no-store", signal })
+}
+export function startSalesToday(expectedDate: string) {
+  return apiFetch<SalesToday>("/distribuidora/pwa/sales/start", { method: "POST", body: JSON.stringify({expected_date: expectedDate}), cache: "no-store" })
+}

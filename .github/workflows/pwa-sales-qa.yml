@@ -1,0 +1,65 @@
+name: PWA Vendedores jornada QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/routers/sales_journey.py'
+      - 'backend/services/sales_journey.py'
+      - 'backend/sql/072_sales_journey_foundation_PROPOSED.sql'
+      - 'backend/tests/test_sales_journey*.py'
+      - 'apps/pwa/**'
+      - 'frontend/app/(dashboard)/distribuidora/gestion-vendedores/**'
+      - 'frontend/components/layout/sidebar.tsx'
+      - '.github/workflows/pwa-sales-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-and-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LQ_SALES_JOURNEY_PG_QA: '1'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: lq_qa
+          POSTGRES_PASSWORD: qa_only_not_production
+          POSTGRES_DB: lq_sales_journey_qa
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U lq_qa -d lq_sales_journey_qa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q backend/tests/test_sales_journey_http.py backend/tests/test_sales_journey_pg.py backend/tests/test_auth_multiapp.py
+  pwa-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/pwa
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/pwa/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:map
+      - run: npm run build
