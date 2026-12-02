@@ -1,0 +1,26 @@
+name: Bsale sales source audit QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/jobs/audit_bsale_sales.py'
+      - 'backend/tests/bsale_raw/test_bsale_sales_source_audit.py'
+      - 'backend/sql/diagnostics/bsale_sales_baseline_2026_READ_ONLY.sql'
+      - '.github/workflows/bsale-sales-source-audit-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_sales_source_audit.py
+      - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_raw_document_point.py backend/tests/bsale_raw/test_bsale_raw_pipeline.py
