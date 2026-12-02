@@ -195,7 +195,7 @@ def test_simple_attention_and_client_tools(service,monkeypatch):
     assert {x["client_id"] for x in portfolio["items"]}=={101,102,103,106}
     assert [x["client_id"] for x in crm.portfolio(seller,"inactive")["items"]]==[101]
     assert {x["client_id"] for x in crm.portfolio(seller,"no_history")["items"]}=={103,106}
-    assert [x["client_id"] for x in crm.portfolio(seller,"all","Phone")["items"]]==[102]
+    assert [x["client_id"] for x in crm.portfolio(seller,"all","102")["items"]]==[102]
     profile=crm.profile(seller,101)
     assert profile["stats"]["last_purchase"]==date(2026,10,1)
     assert profile["stats"]["purchases_180d"]==2
