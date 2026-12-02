@@ -5,8 +5,9 @@ on:
     paths:
       - 'backend/routers/sales_journey.py'
       - 'backend/services/sales_journey.py'
-      - 'backend/services/sales_visits.py'
-      - 'backend/sql/073_sales_visit_results_PROPOSED.sql'
+      - 'backend/services/sales_attention.py'
+      - 'backend/services/sales_client_tools.py'
+      - 'backend/sql/073_sales_simple_attention_PROPOSED.sql'
       - 'backend/sql/072_sales_journey_foundation_PROPOSED.sql'
       - 'backend/tests/test_sales_journey*.py'
       - 'apps/pwa/**'

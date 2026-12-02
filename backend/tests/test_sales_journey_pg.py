@@ -68,9 +68,29 @@ def database():
             sql=(Path(__file__).resolve().parents[1]/"sql"/"072_sales_journey_foundation_PROPOSED.sql").read_text()
             cur.execute(sql)
             cur.execute(sql)
-            sql=(Path(__file__).resolve().parents[1]/"sql"/"073_sales_visit_results_PROPOSED.sql").read_text()
-            cur.execute(sql)
-            cur.execute(sql)
+            sql=(Path(__file__).resolve().parents[1]/"sql"/"073_sales_simple_attention_PROPOSED.sql").read_text()
+            cur.execute(sql);cur.execute(sql)
+            cur.execute("""
+                CREATE SCHEMA distribuidora;
+                CREATE TABLE distribuidora.v_sales(document_id bigint PRIMARY KEY,client_id bigint,
+                    emission_date timestamptz,document_type_id integer,is_sale integer,total_amount_sales numeric,number bigint);
+                INSERT INTO distribuidora.v_sales VALUES
+                    (1,101,'2026-09-01 UTC',6,1,100000,11),
+                    (2,101,'2026-10-01 UTC',6,1,120000,12),
+                    (3,102,'2026-11-25 UTC',1,1,25000,13),
+                    (4,104,'2026-11-28 UTC',6,1,500000,14),
+                    (5,101,'2026-11-28 UTC',9,0,0,15);
+                CREATE TABLE distribuidora.document_details(document_id bigint,variant_id bigint,
+                    variant_description text,variant_code text,quantity numeric);
+                INSERT INTO distribuidora.document_details VALUES(1,201,'Botella 1L','SKU201',6),
+                    (2,201,'Botella 1L','SKU201',12),(4,202,'Otro','SKU202',20);
+                CREATE TABLE bsale.variants(company_id bigint,bsale_id bigint,product_id bigint,description text,code text);
+                CREATE TABLE bsale.products(company_id bigint,bsale_id bigint,product_type_id bigint,name text);
+                CREATE TABLE bsale.product_types(company_id bigint,bsale_id bigint,name text);
+                INSERT INTO bsale.variants VALUES(3,201,301,'1 litro','SKU201');
+                INSERT INTO bsale.products VALUES(3,301,401,'Bebida ejemplo');
+                INSERT INTO bsale.product_types VALUES(3,401,'Bebidas');
+            """)
     return connect
 
 
@@ -151,106 +171,40 @@ def test_scope_rechecked_when_revoked(service):
             conn.commit()
 
 
-def test_online_visits_and_close_on_new_day(service,monkeypatch):
-    from backend.services import sales_visits as v
-    from PIL import Image
-    from uuid import uuid4
-    import base64, io
-    day=date(2026,12,8)
-    monkeypatch.setattr(svc,"today",lambda:day)
+def test_simple_attention_and_client_tools(service,monkeypatch):
+    from backend.services import sales_attention as a,sales_client_tools as crm
     owner={"id":1};seller={"id":2};other={"id":3}
-    current=svc.get_today(seller)
-    if not current["seller"]:
+    if not svc.get_today(seller)["seller"]:
         svc.assign_seller(owner,"vendedor_1",2,None)
-    state=svc.start_today(seller,day)
-    jid=state["journey"]["id"]
-    assert state["progress"]["pending"]==2
-    def body(**kwargs):
-        return v.VisitInput(expected_date=day,request_id=uuid4(),**kwargs)
-    def rejects(code,fn):
-        with pytest.raises(HTTPException) as exc:
-            fn()
-        assert exc.value.status_code==code
-    phone=body(result="no_order",reason="Sin stock requerido")
-    rejects(404,lambda:v.submit(other,jid,102,phone))
-    rejects(404,lambda:v.submit(seller,jid,999,phone))
-    rejects(422,lambda:v.submit(seller,jid,102,body(result="no_order")))
-    rejects(422,lambda:v.submit(seller,jid,102,body(result="order_declared",gps={"latitude":-43.1,"longitude":-73.6,"accuracy_m":10})))
-    first=v.submit(seller,jid,102,phone)
-    assert first["progress"]["telephone"]==1 and first["progress"]["pending"]==1
-    assert v.submit(seller,jid,102,phone)["progress"]==first["progress"]
-    rejects(409,lambda:v.submit(seller,jid,102,body(result="order_declared")))
-    rejects(422,lambda:v.close_journey(seller,jid,v.CloseInput(expected_date=day)))
-    rejects(422,lambda:v.submit(seller,jid,101,body(result="order_declared",gps={"latitude":-43.1,"longitude":-73.6,"accuracy_m":10})))
-    buf=io.BytesIO();Image.new("RGB",(32,32),"red").save(buf,"JPEG")
-    encoded=base64.b64encode(buf.getvalue()).decode()
-    gps={"latitude":-43.1,"longitude":-73.6,"accuracy_m":10}
-    field=body(result="order_declared",gps=gps,photo_base64=encoded)
-    saved={}
-    def unavailable(**kw):raise RuntimeError("test storage failure")
-    monkeypatch.setattr(v.storage,"put_bytes",unavailable)
-    rejects(503,lambda:v.submit(seller,jid,101,field))
-    assert svc.get_today(seller)["progress"]["pending"]==1
-    def put(**kw):saved[kw["object_key"]]=kw["body"]
-    monkeypatch.setattr(v.storage,"put_bytes",put)
-    rejects(422,lambda:v.submit(seller,jid,101,body(result="order_declared",photo_base64=encoded)))
-    result=v.submit(seller,jid,101,field)
-    assert result["progress"]["order_declared"]==1 and result["progress"]["field_validated"]==1
-    assert result["progress"]["pending"]==0 and len(saved)==1
-    assert v.submit(seller,jid,101,field)["progress"]==result["progress"] and len(saved)==1
-    close=v.CloseInput(expected_date=day)
-    closed=v.close_journey(seller,jid,close)
-    assert closed["progress"]["closed_at"]
-    assert v.close_journey(seller,jid,close)["progress"]==closed["progress"]
-    detail=v.management_detail(owner,jid)
-    assert detail["progress"]==closed["progress"]
-    assert "photo_key" not in str(detail)
-    monkeypatch.setattr(v.storage,"get_object_bytes",lambda key,**kw:(saved[key],"image/jpeg",len(saved[key])))
-    assert v.management_photo(owner,jid,101)==next(iter(saved.values()))
-    rejects(404,lambda:v.management_photo(owner,jid,102))
-    rejects(403,lambda:v.management_detail(other,jid))
+    if not svc.get_today(other)["seller"]:
+        svc.assign_seller(owner,"vendedor_2",3,None)
+    state=svc.start_today(seller,DAY);jid=state["journey"]["id"]
+    def record(client,status,expected=None,user=seller):
+        return a.record(user,jid,client,a.AttentionInput(expected_date=DAY,status=status,expected_status=expected))
+    first=record(101,"done")
+    assert first["attention_progress"]["visited"]==1 and first["attention_progress"]["pending"]==1
+    assert record(101,"done")["attention_progress"]==first["attention_progress"]
+    assert record(101,"not_done","done")["attention_progress"]["not_visited"]==1
+    with pytest.raises(HTTPException) as exc:record(101,"done")
+    assert exc.value.status_code==409
+    with pytest.raises(HTTPException) as exc:record(101,"done",user=other)
+    assert exc.value.status_code==404
+    assert record(102,"done")["attention_progress"]["contacted"]==1
+    assert svc.get_management(owner,owner=True)["items"][0]["attention_progress"]["not_visited"]==1
+    portfolio=crm.portfolio(seller,"all")
+    assert {x["client_id"] for x in portfolio["items"]}=={101,102,103,106}
+    assert [x["client_id"] for x in crm.portfolio(seller,"inactive")["items"]]==[101]
+    assert {x["client_id"] for x in crm.portfolio(seller,"no_history")["items"]}=={103,106}
+    assert [x["client_id"] for x in crm.portfolio(seller,"all","Phone")["items"]]==[102]
+    profile=crm.profile(seller,101)
+    assert profile["stats"]["last_purchase"]==date(2026,10,1)
+    assert profile["stats"]["purchases_180d"]==2
+    assert profile["habitual"][0]["product_type"]=="Bebidas"
+    assert profile["not_recent"][0]["variant"]=="1 litro"
+    assert len(profile["recent_purchases"])==2
+    with pytest.raises(HTTPException) as exc:crm.profile(seller,104)
+    assert exc.value.status_code==404
+    assert crm.profile(other,104)["stats"]["purchases_30d"]==1
     with closing(service()) as conn,conn.cursor() as cur:
         cur.execute("SELECT estado FROM bsale.visitas ORDER BY id")
         assert cur.fetchall()==[("pendiente",),("visitado",)]
-
-
-def test_location_rules():
-    from backend.services.sales_visits import locate,GpsReading,jpeg_bytes
-    gps=GpsReading(latitude=-43.1,longitude=-73.6,accuracy_m=10)
-    assert locate("terreno",-43.1,-73.6,gps)==("validated",None,0)
-    assert locate("terreno",-43.2,-73.6,gps)[1]=="outside_radius"
-    assert locate("terreno",None,None,gps)[1]=="client_coordinates_missing"
-    assert locate("terreno",-43.1,-73.6,None)[1]=="gps_missing"
-    assert locate("terreno",-43.1,-73.6,GpsReading(latitude=-43.1,longitude=-73.6,accuracy_m=200))[1]=="gps_accuracy"
-    with pytest.raises(HTTPException):jpeg_bytes("aGVsbG8=")
-
-
-def test_review_and_close_with_pending(service,monkeypatch):
-    from backend.services import sales_visits as v
-    from PIL import Image
-    from uuid import uuid4
-    import base64,io
-    day=date(2026,12,15)
-    monkeypatch.setattr(svc,"today",lambda:day)
-    owner={"id":1};seller={"id":2}
-    if not svc.get_today(seller)["seller"]:
-        svc.assign_seller(owner,"vendedor_1",2,None)
-    state=svc.start_today(seller,day)
-    jid=state["journey"]["id"]
-    buf=io.BytesIO();Image.new("RGB",(32,32),"blue").save(buf,"JPEG")
-    encoded=base64.b64encode(buf.getvalue()).decode()
-    monkeypatch.setattr(v.storage,"put_bytes",lambda **kw:None)
-    body=v.VisitInput(expected_date=day,request_id=uuid4(),result="unavailable",
-        reason="Local cerrado",location_note="GPS sin señal",photo_base64=encoded)
-    result=v.submit(seller,jid,101,body)
-    assert result["progress"]["review"]==1 and result["progress"]["field_validated"]==0
-    assert result["progress"]["unavailable"]==1 and result["progress"]["pending"]==1
-    close=v.CloseInput(expected_date=day,pending_reason="No alcanzó tiempo")
-    closed=v.close_journey(seller,jid,close)
-    assert closed["progress"]["closed_at"] and closed["progress"]["pending"]==1
-    assert closed["progress"]["pending_reason"]=="No alcanzó tiempo"
-    assert v.submit(seller,jid,101,body)["progress"]==closed["progress"]
-    with pytest.raises(HTTPException) as exc:
-        v.submit(seller,jid,102,v.VisitInput(expected_date=day,request_id=uuid4(),result="order_declared"))
-    assert exc.value.status_code==409
-    assert v.management_detail(owner,jid)["progress"]==closed["progress"]

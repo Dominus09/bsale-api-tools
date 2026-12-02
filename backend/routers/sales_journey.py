@@ -1,6 +1,7 @@
 """Separated PWA seller and ERP management contracts for the first pilot."""
 from datetime import date
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Query
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from backend.auth.hierarchy import is_owner
 from backend.auth.multiapp import require_pwa_profiles
@@ -48,27 +49,21 @@ def link(code: str,body: SellerLinkPatch,response: Response,user: dict=Depends(r
     return service.assign_seller(user,code,body.user_id,body.expected_user_id)
 
 
-# Separate commercial contracts, using the same explicit PWA/ERP gates.
-from backend.services import sales_visits
+from backend.services import sales_attention, sales_client_tools
 
-@router.post("/distribuidora/pwa/sales/journeys/{journey_id}/clients/{client_id}/result")
-def record_visit(journey_id: int,client_id: int,body: sales_visits.VisitInput,response: Response,
-                 user: dict=Depends(require_seller)):
+@router.put("/distribuidora/pwa/sales/journeys/{journey_id}/clients/{client_id}/attention")
+def attention(journey_id:int,client_id:int,body:sales_attention.AttentionInput,response:Response,
+              user:dict=Depends(require_seller)):
     response.headers["Cache-Control"]="no-store"
-    return sales_visits.submit(user,journey_id,client_id,body)
+    return sales_attention.record(user,journey_id,client_id,body)
 
-@router.post("/distribuidora/pwa/sales/journeys/{journey_id}/close")
-def close_visit_journey(journey_id: int,body: sales_visits.CloseInput,response: Response,
-                        user: dict=Depends(require_seller)):
-    response.headers["Cache-Control"]="no-store"
-    return sales_visits.close_journey(user,journey_id,body)
+@router.get("/distribuidora/pwa/sales/clients")
+def clients(response:Response,mode:Literal["all","inactive","no_history"]="all",
+            q:str=Query("",max_length=100),offset:int=Query(0,ge=0,le=10000),user:dict=Depends(require_seller)):
+    response.headers["Cache-Control"]="private, no-store"
+    return sales_client_tools.portfolio(user,mode,q,offset)
 
-@router.get("/distribuidora/sales-management/journeys/{journey_id}")
-def visit_detail(journey_id: int,response: Response,user: dict=Depends(require_management_access)):
-    response.headers["Cache-Control"]="no-store"
-    return sales_visits.management_detail(user,journey_id)
-
-@router.get("/distribuidora/sales-management/journeys/{journey_id}/clients/{client_id}/photo")
-def visit_photo(journey_id: int,client_id: int,user: dict=Depends(require_management_access)):
-    data=sales_visits.management_photo(user,journey_id,client_id)
-    return Response(content=data,media_type="image/jpeg",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+@router.get("/distribuidora/pwa/sales/clients/{client_id}")
+def client_profile(client_id:int,response:Response,user:dict=Depends(require_seller)):
+    response.headers["Cache-Control"]="private, no-store"
+    return sales_client_tools.profile(user,client_id)
