@@ -980,6 +980,22 @@ export type SalesAgendaClient = {
   latitude: number | null
   longitude: number | null
   attention_type: "terreno" | "telefonico"
+  visit?: SalesVisit | null
+}
+export type SalesResult = "order_declared" | "no_order" | "unavailable"
+export type SalesGps = {latitude:number;longitude:number;accuracy_m:number}
+export type SalesVisit = {
+  result:SalesResult; reason:string|null; observations:string|null; channel:"terreno"|"telefonico"
+  location_status:"validated"|"review"|"not_required"; location_reason:string|null;location_note:string|null
+  distance_m:number|null;gps_accuracy_m:number|null;has_photo:boolean;recorded_at:string
+}
+export type SalesProgress = {
+  planned:number;managed:number;pending:number;field:number;field_validated:number;telephone:number
+  review:number;order_declared:number;no_order:number;unavailable:number;closed_at:string|null;pending_reason:string|null
+}
+export type SalesVisitInput = {
+  expected_date:string;request_id:string;result:SalesResult;reason:string|null;observations:string|null
+  gps:SalesGps|null;location_note:string|null;photo_base64:string|null
 }
 export type SalesToday = {
   date: string
@@ -989,10 +1005,19 @@ export type SalesToday = {
   planned: number
   legacy_activity: boolean
   can_start: boolean
+  visits_enabled?: boolean
+  progress?: SalesProgress | null
 }
 export function getSalesToday(signal?: AbortSignal) {
   return apiFetch<SalesToday>("/distribuidora/pwa/sales/today", { cache: "no-store", signal })
 }
 export function startSalesToday(expectedDate: string) {
   return apiFetch<SalesToday>("/distribuidora/pwa/sales/start", { method: "POST", body: JSON.stringify({expected_date: expectedDate}), cache: "no-store" })
+}
+
+export function registerSalesVisit(journeyId:number,clientId:number,body:SalesVisitInput){
+  return apiFetch<SalesToday>(`/distribuidora/pwa/sales/journeys/${journeyId}/clients/${clientId}/result`,{method:"POST",body:JSON.stringify(body),cache:"no-store"})
+}
+export function closeSalesJourney(journeyId:number,expectedDate:string,pendingReason:string|null){
+  return apiFetch<SalesToday>(`/distribuidora/pwa/sales/journeys/${journeyId}/close`,{method:"POST",body:JSON.stringify({expected_date:expectedDate,pending_reason:pendingReason}),cache:"no-store"})
 }

@@ -68,6 +68,9 @@ def database():
             sql=(Path(__file__).resolve().parents[1]/"sql"/"072_sales_journey_foundation_PROPOSED.sql").read_text()
             cur.execute(sql)
             cur.execute(sql)
+            sql=(Path(__file__).resolve().parents[1]/"sql"/"073_sales_visit_results_PROPOSED.sql").read_text()
+            cur.execute(sql)
+            cur.execute(sql)
     return connect
 
 
@@ -146,3 +149,77 @@ def test_scope_rechecked_when_revoked(service):
         with closing(service()) as conn,conn.cursor() as cur:
             cur.execute("UPDATE app.user_apps SET active=true WHERE user_id=2 AND app_code='pwa'")
             conn.commit()
+
+
+def test_online_visits_and_close_on_new_day(service,monkeypatch):
+    from backend.services import sales_visits as v
+    from PIL import Image
+    from uuid import uuid4
+    import base64, io
+    day=date(2026,12,8)
+    monkeypatch.setattr(svc,"today",lambda:day)
+    owner={"id":1};seller={"id":2};other={"id":3}
+    current=svc.get_today(seller)
+    if not current["seller"]:
+        svc.assign_seller(owner,"vendedor_1",2,None)
+    state=svc.start_today(seller,day)
+    jid=state["journey"]["id"]
+    assert state["progress"]["pending"]==2
+    def body(**kwargs):
+        return v.VisitInput(expected_date=day,request_id=uuid4(),**kwargs)
+    def rejects(code,fn):
+        with pytest.raises(HTTPException) as exc:
+            fn()
+        assert exc.value.status_code==code
+    phone=body(result="no_order",reason="Sin stock requerido")
+    rejects(404,lambda:v.submit(other,jid,102,phone))
+    rejects(404,lambda:v.submit(seller,jid,999,phone))
+    rejects(422,lambda:v.submit(seller,jid,102,body(result="no_order")))
+    rejects(422,lambda:v.submit(seller,jid,102,body(result="order_declared",gps={"latitude":-43.1,"longitude":-73.6,"accuracy_m":10})))
+    first=v.submit(seller,jid,102,phone)
+    assert first["progress"]["telephone"]==1 and first["progress"]["pending"]==1
+    assert v.submit(seller,jid,102,phone)["progress"]==first["progress"]
+    rejects(409,lambda:v.submit(seller,jid,102,body(result="order_declared")))
+    rejects(422,lambda:v.close_journey(seller,jid,v.CloseInput(expected_date=day)))
+    rejects(422,lambda:v.submit(seller,jid,101,body(result="order_declared",gps={"latitude":-43.1,"longitude":-73.6,"accuracy_m":10})))
+    buf=io.BytesIO();Image.new("RGB",(32,32),"red").save(buf,"JPEG")
+    encoded=base64.b64encode(buf.getvalue()).decode()
+    gps={"latitude":-43.1,"longitude":-73.6,"accuracy_m":10}
+    field=body(result="order_declared",gps=gps,photo_base64=encoded)
+    saved={}
+    def unavailable(**kw):raise RuntimeError("test storage failure")
+    monkeypatch.setattr(v.storage,"put_bytes",unavailable)
+    rejects(503,lambda:v.submit(seller,jid,101,field))
+    assert svc.get_today(seller)["progress"]["pending"]==1
+    def put(**kw):saved[kw["object_key"]]=kw["body"]
+    monkeypatch.setattr(v.storage,"put_bytes",put)
+    rejects(422,lambda:v.submit(seller,jid,101,body(result="order_declared",photo_base64=encoded)))
+    result=v.submit(seller,jid,101,field)
+    assert result["progress"]["order_declared"]==1 and result["progress"]["field_validated"]==1
+    assert result["progress"]["pending"]==0 and len(saved)==1
+    assert v.submit(seller,jid,101,field)["progress"]==result["progress"] and len(saved)==1
+    close=v.CloseInput(expected_date=day)
+    closed=v.close_journey(seller,jid,close)
+    assert closed["progress"]["closed_at"]
+    assert v.close_journey(seller,jid,close)["progress"]==closed["progress"]
+    detail=v.management_detail(owner,jid)
+    assert detail["progress"]==closed["progress"]
+    assert "photo_key" not in str(detail)
+    monkeypatch.setattr(v.storage,"get_object_bytes",lambda key,**kw:(saved[key],"image/jpeg",len(saved[key])))
+    assert v.management_photo(owner,jid,101)==next(iter(saved.values()))
+    rejects(404,lambda:v.management_photo(owner,jid,102))
+    rejects(403,lambda:v.management_detail(other,jid))
+    with closing(service()) as conn,conn.cursor() as cur:
+        cur.execute("SELECT estado FROM bsale.visitas ORDER BY id")
+        assert cur.fetchall()==[("pendiente",),("visitado",)]
+
+
+def test_location_rules():
+    from backend.services.sales_visits import locate,GpsReading,jpeg_bytes
+    gps=GpsReading(latitude=-43.1,longitude=-73.6,accuracy_m=10)
+    assert locate("terreno",-43.1,-73.6,gps)==("validated",None,0)
+    assert locate("terreno",-43.2,-73.6,gps)[1]=="outside_radius"
+    assert locate("terreno",None,None,gps)[1]=="client_coordinates_missing"
+    assert locate("terreno",-43.1,-73.6,None)[1]=="gps_missing"
+    assert locate("terreno",-43.1,-73.6,GpsReading(latitude=-43.1,longitude=-73.6,accuracy_m=200))[1]=="gps_accuracy"
+    with pytest.raises(HTTPException):jpeg_bytes("aGVsbG8=")
