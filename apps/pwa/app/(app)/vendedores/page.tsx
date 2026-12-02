@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { getSalesToday, startSalesToday, closeSalesJourney, type SalesToday, type SalesAgendaClient } from "@/lib/api"
+import { ApiError, getSalesToday, startSalesToday, closeSalesJourney, type SalesToday, type SalesAgendaClient } from "@/lib/api"
 import { SalesVisitForm, salesResultLabels } from "@/components/sales-visit-form"
 import { setActiveModuleId } from "@/lib/modules"
 import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
@@ -39,7 +39,10 @@ export default function VendedoresPage() {
     if(!online) {setLoading(false);return}
     void getSalesToday(controller.signal).then(value=>{
       if(!controller.signal.aborted&&version===readVersion.current){setData(value);setActiveModuleId("vendedores")}
-    }).catch(e=>{if(!controller.signal.aborted&&version===readVersion.current)setError(e instanceof Error?e.message:"No se pudo consultar la agenda.")})
+    }).catch(e=>{if(!controller.signal.aborted&&version===readVersion.current){
+      if(e instanceof ApiError&&(e.status===401||e.status===403)){setData(null);setSelected(null)}
+      setError(e instanceof Error?e.message:"No se pudo consultar la agenda.")
+    }})
       .finally(()=>{if(!controller.signal.aborted&&version===readVersion.current)setLoading(false)})
     return ()=>controller.abort()
   },[revision,online])

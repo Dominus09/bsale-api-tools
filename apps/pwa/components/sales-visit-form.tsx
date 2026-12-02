@@ -49,10 +49,10 @@ export function SalesVisitForm({client,journeyId,date,online,onSaved,onCancel}:{
     if(action.current||!online||!result||processing||locating)return
     if(result!=="order_declared"&&!reason.trim()){setError("Indica el motivo.");return}
     if(field&&(!photo||(needsReview&&!locationNote.trim()))){setError("Completa la fotografía y, si corresponde, el motivo de revisión.");return}
-    const payload={expected_date:date,result,reason:reason.trim()||null,observations:notes.trim()||null,gps:field?gps:null,location_note:field?(locationNote.trim()||null):null,photo_base64:field?photo:null}
+    const payload={expected_date:date,result,reason:result==="order_declared"?null:(reason.trim()||null),observations:notes.trim()||null,gps:field?gps:null,location_note:needsReview?(locationNote.trim()||null):null,photo_base64:field?photo:null}
     const fingerprint=JSON.stringify(payload)
     if(retry.current?.fingerprint!==fingerprint)retry.current={fingerprint,id:crypto.randomUUID()}
-    const body:SalesVisitInput={...payload,request_id:retry.current.id}
+    const body:SalesVisitInput={...payload,request_id:retry.current!.id}
     if(!window.confirm("¿Confirmar esta gestión? El resultado quedará registrado y no podrá sobrescribirse."))return
     action.current=true;setBusy(true);setError("")
     try{onSaved(await registerSalesVisit(journeyId,client.client_bsale_id,body))}

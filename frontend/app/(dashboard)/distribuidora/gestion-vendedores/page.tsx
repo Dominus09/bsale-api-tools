@@ -33,10 +33,15 @@ export default function SalesManagement(){
   const action=useRef(false)
   const [detail,setDetail]=useState<Detail|null>(null)
   const [detailBusy,setDetailBusy]=useState(false)
-  const [photo,setPhoto]=useState<string|null>(null)
-  useEffect(()=>()=>{if(photo)URL.revokeObjectURL(photo)},[photo])
+  const [photo,setPhoto]=useState<{url:string;client:string}|null>(null)
+  const photoVersion=useRef(0)
+  const [photoBusy,setPhotoBusy]=useState(false)
+  useEffect(()=>()=>{if(photo)URL.revokeObjectURL(photo.url)},[photo])
+  function clearPhoto(){
+    photoVersion.current++;setPhoto(null);setPhotoBusy(false)
+  }
   async function openDetail(id:number){
-    setDetailBusy(true);setDetail(null);setPhoto(null);setError("")
+    setDetailBusy(true);setDetail(null);clearPhoto();setError("")
     try{
       const r=await fetch(getApiBaseUrl()+base+"/journeys/"+id,{headers:getAuthHeaders(),cache:"no-store"})
       if(!r.ok)throw new Error("No se pudo consultar el detalle.")
@@ -44,13 +49,16 @@ export default function SalesManagement(){
     }catch(e){setError(e instanceof Error?e.message:"No se pudo consultar el detalle.")}
     finally{setDetailBusy(false)}
   }
-  async function openPhoto(id:number,client:number){
-    setPhoto(null);setError("")
+  async function openPhoto(id:number,client:number,name:string){
+    const version=++photoVersion.current
+    setPhoto(null);setError("");setPhotoBusy(true)
     try{
       const r=await fetch(getApiBaseUrl()+base+"/journeys/"+id+"/clients/"+client+"/photo",{headers:getAuthHeaders(),cache:"no-store"})
       if(!r.ok)throw new Error("No se pudo recuperar la fotografía.")
-      setPhoto(URL.createObjectURL(await r.blob()))
-    }catch(e){setError(e instanceof Error?e.message:"No se pudo recuperar la fotografía.")}
+      const blob=await r.blob()
+      if(version===photoVersion.current)setPhoto({url:URL.createObjectURL(blob),client:name})
+    }catch(e){if(version===photoVersion.current)setError(e instanceof Error?e.message:"No se pudo recuperar la fotografía.")}
+    finally{if(version===photoVersion.current)setPhotoBusy(false)}
   }
   const load=useCallback(async()=>{
     setLoading(true);setError("")
@@ -88,9 +96,10 @@ export default function SalesManagement(){
     {detail?<Card><CardHeader><CardTitle>Detalle {detail.seller_code} · {detail.date}</CardTitle></CardHeader><CardContent className="space-y-3">
       <p className="text-sm text-muted-foreground">{detail.progress.managed} gestionados · {detail.progress.pending} pendientes · {detail.progress.field_validated} GPS validados · {detail.progress.telephone} telefónicos</p>
       {detail.progress.pending_reason?<p className="text-sm">Motivo de pendientes: {detail.progress.pending_reason}</p>:null}
-      <Button variant="outline" size="sm" onClick={()=>{setDetail(null);setPhoto(null)}}>Cerrar detalle</Button>
-      {photo?<div className="space-y-2"><img src={photo} alt="Fotografía de gestión" className="max-h-80 max-w-full rounded-md"/><Button variant="outline" size="sm" onClick={()=>setPhoto(null)}>Cerrar foto</Button></div>:null}
-      <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-sm"><thead><tr className="border-b text-left"><th className="p-2">Cliente</th><th className="p-2">Resultado</th><th className="p-2">GPS / observación</th><th className="p-2">Evidencia</th></tr></thead><tbody>{detail.items.map(item=><tr key={item.client_bsale_id} className="border-b"><td className="p-2">{item.display_name}<p className="text-xs text-muted-foreground">{item.attention_type}</p></td><td className="p-2">{item.visit?resultLabels[item.visit.result]||item.visit.result:"Pendiente"}{item.visit?.reason?<p className="text-xs">{item.visit.reason}</p>:null}</td><td className="p-2">{item.visit?<><p>{item.visit.location_status==="review"?"Requiere revisión":item.visit.location_status==="validated"?"Validado":"No requiere GPS"}{item.visit.distance_m!=null?` · ${Math.round(item.visit.distance_m)} m`:""}</p>{item.visit.location_note?<p className="text-xs">{item.visit.location_note}</p>:null}{item.visit.observations?<p className="text-xs">{item.visit.observations}</p>:null}</>:null}</td><td className="p-2">{item.visit?.has_photo?<Button variant="outline" size="sm" onClick={()=>void openPhoto(detail.journey_id,item.client_bsale_id)}>Ver foto</Button>:null}</td></tr>)}</tbody></table></div>
+      <Button variant="outline" size="sm" onClick={()=>{setDetail(null);clearPhoto()}}>Cerrar detalle</Button>
+      {photoBusy?<p className="text-sm text-muted-foreground">Consultando evidencia…</p>:null}
+      {photo?<div className="space-y-2"><p className="text-sm font-medium">Evidencia: {photo.client}</p><img src={photo.url} alt={"Fotografía de "+photo.client} className="max-h-80 max-w-full rounded-md"/><Button variant="outline" size="sm" onClick={clearPhoto}>Cerrar foto</Button></div>:null}
+      <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-sm"><thead><tr className="border-b text-left"><th className="p-2">Cliente</th><th className="p-2">Resultado</th><th className="p-2">GPS / observación</th><th className="p-2">Evidencia</th></tr></thead><tbody>{detail.items.map(item=><tr key={item.client_bsale_id} className="border-b"><td className="p-2">{item.display_name}<p className="text-xs text-muted-foreground">{item.attention_type}</p></td><td className="p-2">{item.visit?resultLabels[item.visit.result]||item.visit.result:"Pendiente"}{item.visit?.reason?<p className="text-xs">{item.visit.reason}</p>:null}</td><td className="p-2">{item.visit?<><p>{item.visit.location_status==="review"?"Requiere revisión":item.visit.location_status==="validated"?"Validado":"No requiere GPS"}{item.visit.distance_m!=null?` · ${Math.round(item.visit.distance_m)} m`:""}</p>{item.visit.location_note?<p className="text-xs">{item.visit.location_note}</p>:null}{item.visit.observations?<p className="text-xs">{item.visit.observations}</p>:null}</>:null}</td><td className="p-2">{item.visit?.has_photo?<Button variant="outline" size="sm" disabled={photoBusy} onClick={()=>void openPhoto(detail.journey_id,item.client_bsale_id,item.display_name)}>Ver foto</Button>:null}</td></tr>)}</tbody></table></div>
     </CardContent></Card>:null}
   </div>
 }

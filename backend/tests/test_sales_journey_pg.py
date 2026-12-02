@@ -223,3 +223,34 @@ def test_location_rules():
     assert locate("terreno",-43.1,-73.6,None)[1]=="gps_missing"
     assert locate("terreno",-43.1,-73.6,GpsReading(latitude=-43.1,longitude=-73.6,accuracy_m=200))[1]=="gps_accuracy"
     with pytest.raises(HTTPException):jpeg_bytes("aGVsbG8=")
+
+
+def test_review_and_close_with_pending(service,monkeypatch):
+    from backend.services import sales_visits as v
+    from PIL import Image
+    from uuid import uuid4
+    import base64,io
+    day=date(2026,12,15)
+    monkeypatch.setattr(svc,"today",lambda:day)
+    owner={"id":1};seller={"id":2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner,"vendedor_1",2,None)
+    state=svc.start_today(seller,day)
+    jid=state["journey"]["id"]
+    buf=io.BytesIO();Image.new("RGB",(32,32),"blue").save(buf,"JPEG")
+    encoded=base64.b64encode(buf.getvalue()).decode()
+    monkeypatch.setattr(v.storage,"put_bytes",lambda **kw:None)
+    body=v.VisitInput(expected_date=day,request_id=uuid4(),result="unavailable",
+        reason="Local cerrado",location_note="GPS sin señal",photo_base64=encoded)
+    result=v.submit(seller,jid,101,body)
+    assert result["progress"]["review"]==1 and result["progress"]["field_validated"]==0
+    assert result["progress"]["unavailable"]==1 and result["progress"]["pending"]==1
+    close=v.CloseInput(expected_date=day,pending_reason="No alcanzó tiempo")
+    closed=v.close_journey(seller,jid,close)
+    assert closed["progress"]["closed_at"] and closed["progress"]["pending"]==1
+    assert closed["progress"]["pending_reason"]=="No alcanzó tiempo"
+    assert v.submit(seller,jid,101,body)["progress"]==closed["progress"]
+    with pytest.raises(HTTPException) as exc:
+        v.submit(seller,jid,102,v.VisitInput(expected_date=day,request_id=uuid4(),result="order_declared"))
+    assert exc.value.status_code==409
+    assert v.management_detail(owner,jid)["progress"]==closed["progress"]
