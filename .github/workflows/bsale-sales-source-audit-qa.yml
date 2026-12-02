@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'backend/jobs/audit_bsale_sales.py'
+      - 'backend/jobs/probe_bsale_sales.py'
+      - 'backend/tests/bsale_raw/test_bsale_sales_bundle_probe.py'
       - 'backend/tests/bsale_raw/test_bsale_sales_source_audit.py'
       - 'backend/sql/diagnostics/bsale_sales_baseline_2026_READ_ONLY.sql'
       - '.github/workflows/bsale-sales-source-audit-qa.yml'
@@ -22,5 +24,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest httpx
-      - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_sales_source_audit.py
+      - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_sales_source_audit.py backend/tests/bsale_raw/test_bsale_sales_bundle_probe.py
       - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_raw_document_point.py backend/tests/bsale_raw/test_bsale_raw_pipeline.py

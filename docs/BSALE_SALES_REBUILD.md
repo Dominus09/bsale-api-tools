@@ -47,3 +47,10 @@ Primero validar BC y completar Vendedores (cartera, recuperación, productos hab
 Luego habilitar una oficina/empresa a la vez, con roles por empresa. Compras y rotación necesitan unidades base por SKU,
 conversión caja/unidad, devoluciones, traspasos, recepciones y stock; ventas por sí solas no miden rotación real.
 No decidir cobertura, frecuencia de crons ni tamaño final de lote sin mediciones en producción.
+
+## Fase 0B: prueba de relaciones de ventas
+
+Auditoría del 30-11-2026 aportada por operador: 6 boletas, 13 facturas, 2 NC. Cabeceras API/legacy coinciden; RAW no contiene estos 21. No se acredita integridad de líneas ni otros días.
+
+Tras QA/despliegue del nuevo probe: `python -m backend.jobs.probe_bsale_sales --day 2026-11-30`.
+Un documento activo por tipo (si no hay, se indica), descarga estricta de detalles, vendedores, referencias, atributos e impuestos del documento, revisión de cabecera antes/después, compara IDs, cantidades y montos de líneas con legacy, conserva todos los vendedores durante la prueba. Muestra compacta para terminal móvil; no persiste datos ni imprime payloads. Los impuestos requieren contrato/versionado propio para ventas, no modificar hash ni stock de OC33. Coincidencia parcial de legacy no certifica universo completo. Salida 0: tres muestras API verificadas (pueden diferir de legacy); 2: faltó alguna muestra; 1: error de setup. Contrastar semántica de estados, montos y devoluciones antes de producción. Documentación: https://docs.bsale.dev/documentos/ (secciones detalles, relaciones, impuestos, vendedores, atributos).
