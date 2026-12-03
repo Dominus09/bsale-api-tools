@@ -389,7 +389,7 @@ def test_range_shared_budget_stops_between_batches_and_resumes(conn,api,monkeypa
     first=r.run_range(conn,client,DAY,DAY,max_documents=1,emit=lambda s:None)
     assert not first.complete and first.days[0].stored==2
     assert first.days[0].pending==1 and first.days[0].processing==first.days[0].errors==0
-    assert client.remaining==0
+    assert client.remaining==0 and first.stop_reason=="BUDGET"
     next_client=r.RangeClient(HTTP(),max_gets=20)
     second=r.run_range(conn,next_client,DAY,DAY,max_documents=1,emit=lambda s:None)
     assert second.complete and api.calls==[101,201,301]

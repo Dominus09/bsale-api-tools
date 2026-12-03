@@ -164,5 +164,11 @@ def run_range(conn,client,start,end,*,max_documents=50,recheck=False,emit=print,
             if client.stop_reason:
                 stop=client.stop_reason
                 break
+            if not client.can_continue:
+                # Exhaustion between logical GETs may not have raised an
+                # exception yet. Report an explicit pause if work remains.
+                break
         progress=read_progress(conn,start,end)
+        if stop is None and not all(row.complete for row in progress) and not client.can_continue:
+            stop=client.stop_reason or "BUDGET"
     return RangeResult(progress,processed,skipped,stop)
