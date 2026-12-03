@@ -57,6 +57,36 @@ def taxes(client,header,doc_id):
     return result
 
 
+# Diagnostic labels are an allowlist: never log values, URLs or unknown keys.
+HEADER_FIELDS=frozenset({
+    "id","href","number","emissionDate","generationDate","expirationDate",
+    "state","commercialState","totalAmount","netAmount","taxAmount","exemptAmount",
+    "totalDiscount","netDiscount","client","office","document_type","details",
+    "references","sellers","attributes","document_taxes","payments","urlPdf",
+    "urlPublicView","urlXml","ted","token","address","municipality","city",
+    "informedSii","dispatchDate","consumptionDate","salesId","updatedAt"
+})
+
+
+class HeaderChangedDuringFetch(SnapshotValidationError):
+    """The complete canonical header changed between the two reads."""
+    def __init__(self,before,after):
+        super().__init__("Header changed during child fetch")
+        if not isinstance(before,dict) or not isinstance(after,dict):
+            self.fields=()
+            self.other_count=1
+            return
+        changed={key for key in before.keys()|after.keys()
+                 if key not in before or key not in after
+                 or payload_hash(before[key])!=payload_hash(after[key])}
+        self.fields=tuple(sorted(changed&HEADER_FIELDS))
+        self.other_count=len(changed-HEADER_FIELDS)
+
+    @property
+    def safe_fields(self):
+        return ",".join(self.fields) or "-"
+
+
 def get_bundle(client,day,kind,expected):
     spec,child_specs=document_pipeline_spec("documents")
     doc_id=expected.id
@@ -75,8 +105,9 @@ def get_bundle(client,day,kind,expected):
     attrs=build_attribute_items(doc_id,fetch_snapshot(
         client,f"{API}/documents/{doc_id}/attributes.json",max_pages=MAX_CHILD_PAGES))
     tax_rows=taxes(client,header,doc_id)
-    if payload_hash(client.get_json(path))!=payload_hash(header):
-        raise SnapshotValidationError("Header changed during child fetch")
+    final_header=client.get_json(path)
+    if payload_hash(final_header)!=payload_hash(header):
+        raise HeaderChangedDuringFetch(header,final_header)
     bundle=make_bundle(company_id=COMPANY,document_id=doc_id,header=header,typed=typed,
         children=children,attributes=attrs,api_fetched_at=fetched_at,children_fetched_at=utc_now())
     # Separate taxes until the new sales version hash/storage contract is designed.

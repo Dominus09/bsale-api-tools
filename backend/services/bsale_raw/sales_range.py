@@ -26,8 +26,15 @@ class RangeClient(BoundedClient):
         super().__init__(client,max_seconds=max_seconds,max_gets=max_gets,**kwargs)
         self.stop_reason=None
 
+    def observe_rate_limit(self):
+        # Session stats include HTTP retries, even a 429 followed by success.
+        stats=getattr(getattr(self.client,"session",None),"stats",None)
+        if stats is not None and getattr(stats,"http_429",0)>0:
+            self.stop_reason=self.stop_reason or "HTTP_429_OBSERVED"
+
     @property
     def can_continue(self):
+        self.observe_rate_limit()
         return self.stop_reason is None and self.remaining>0 and self.clock()<self.deadline
 
     def get_json(self,*args,**kwargs):
@@ -35,9 +42,11 @@ class RangeClient(BoundedClient):
             self.stop_reason=self.stop_reason or "BUDGET"
             raise BudgetExceeded("Range budget exhausted or stopped")
         try:
-            return super().get_json(*args,**kwargs)
+            result=super().get_json(*args,**kwargs)
+            self.observe_rate_limit()
+            return result
         except BudgetExceeded:
-            self.stop_reason="BUDGET"
+            self.stop_reason=self.stop_reason or "BUDGET"
             raise
         except Exception as exc:
             status=getattr(exc,"status",None)
@@ -137,7 +146,7 @@ def run_range(conn,client,start,end,*,max_documents=50,recheck=False,emit=print)
                 stop=client.stop_reason or "BUDGET"
                 break
             try:
-                _process_day_locked(conn,client,row.day,max_documents,False)
+                _process_day_locked(conn,client,row.day,max_documents,False,emit=emit)
                 processed+=1
                 current=read_progress(conn,row.day,row.day)[0]
                 emit(compact_day(current))

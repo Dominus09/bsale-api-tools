@@ -56,3 +56,24 @@ def test_detail_comparison_reports_same_count_different_ids_and_values():
     assert result["field_differences"]["quantity"]==1
     assert not result["match"]
     assert compare_details(a,a)["match"]
+
+
+def test_header_drift_reports_names_not_values():
+    from backend.jobs.probe_bsale_sales import HeaderChangedDuringFetch
+    before={"totalAmount":100,"urlPdf":"https://secret.example/a","private_value":"secret-a","state":0}
+    after={"totalAmount":101,"urlPdf":"https://secret.example/b","private_value":"secret-b","state":0}
+    exc=HeaderChangedDuringFetch(before,after)
+    assert exc.fields==("totalAmount","urlPdf")
+    assert exc.other_count==1
+    assert "secret" not in str(exc) and "secret" not in exc.safe_fields
+    assert HeaderChangedDuringFetch({"totalAmount":1},{"totalAmount":1.0}).fields==("totalAmount",)
+
+
+def test_probe_still_rejects_all_header_drift():
+    from backend.jobs.probe_bsale_sales import HeaderChangedDuringFetch
+    c=Client(6,drift=True)
+    expected=parse_header(c.header,day=DAY,document_type=6)
+    with pytest.raises(HeaderChangedDuringFetch) as exc:
+        get_bundle(c,DAY,6,expected)
+    assert exc.value.fields==("totalAmount",)
+    assert c.reads==2

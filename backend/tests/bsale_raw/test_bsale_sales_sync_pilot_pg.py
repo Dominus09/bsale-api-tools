@@ -268,3 +268,64 @@ def test_range_does_not_certify_missing_windows_and_validates_bounds(conn):
     assert len(rows)==1 and not rows[0].complete and rows[0].windows==0
     with pytest.raises(ValueError):r.days_between(DAY,DAY-timedelta(days=1))
     with pytest.raises(ValueError):r.days_between(DAY,DAY+timedelta(days=366))
+
+
+def test_header_drift_retries_whole_bundle_once_then_saves(conn,api,monkeypatch):
+    from backend.jobs.probe_bsale_sales import HeaderChangedDuringFetch
+    original=api.get_bundle
+    attempted=[]
+    logs=[]
+    def drifting(client,day,kind,expected):
+        attempted.append(expected.id)
+        if expected.id==201 and attempted.count(201)==1:
+            raise HeaderChangedDuringFetch({"urlPdf":"private-a"},{"urlPdf":"private-b"})
+        return original(client,day,kind,expected)
+    monkeypatch.setattr(m,"get_bundle",drifting)
+    monkeypatch.setattr(m.time,"sleep",lambda seconds:None)
+    rows=m.process_day(conn,object(),DAY,emit=logs.append)
+    assert all(r["status"]=="complete" for r in rows)
+    assert attempted==[101,201,201,301]
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.sales_document_change_log")==(3,)
+    assert any("REINTENTO CABECERA" in x and "campos=urlPdf" in x for x in logs)
+    assert any("DOC 201 | GUARDADO" in x for x in logs)
+    assert not any("private-" in x for x in logs)
+
+
+def test_persistent_header_drift_never_writes_or_certifies(conn,api,monkeypatch):
+    from backend.jobs.probe_bsale_sales import HeaderChangedDuringFetch
+    original=api.get_bundle
+    attempted=[]
+    def drifting(client,day,kind,expected):
+        attempted.append(expected.id)
+        if expected.id==201:
+            raise HeaderChangedDuringFetch({"totalAmount":100},{"totalAmount":101})
+        return original(client,day,kind,expected)
+    monkeypatch.setattr(m,"get_bundle",drifting)
+    monkeypatch.setattr(m.time,"sleep",lambda seconds:None)
+    rows=run(conn)
+    assert rows[1]["errors"]==1 and rows[1]["status"]!="complete"
+    assert attempted.count(201)==2
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.documents WHERE bsale_id=201")==(0,)
+    label=fetch_one(conn,"SELECT last_error FROM bsale_raw.sales_sync_documents WHERE document_id=201")[0]
+    assert "HeaderChangedDuringFetch" in label and "campos=totalAmount" in label
+
+
+def test_recovered_http_429_pauses_before_next_get():
+    from types import SimpleNamespace
+    from backend.services.bsale_raw.sales_range import RangeClient
+    class Http:
+        def __init__(self):
+            self.session=SimpleNamespace(stats=SimpleNamespace(http_429=0))
+            self.calls=0
+        def get_json(self,*args,**kwargs):
+            self.calls+=1
+            self.session.stats.http_429+=1
+            return {"count":0,"items":[]}
+    raw=Http()
+    client=RangeClient(raw)
+    assert client.get_json("x")=={"count":0,"items":[]}
+    assert client.stop_reason=="HTTP_429_OBSERVED"
+    assert not client.can_continue
+    with pytest.raises(m.BudgetExceeded):
+        client.get_json("x")
+    assert raw.calls==1
