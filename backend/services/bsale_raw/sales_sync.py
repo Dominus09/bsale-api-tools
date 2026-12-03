@@ -16,7 +16,7 @@ from typing import Any
 from psycopg2.extras import Json, execute_values
 
 from backend.jobs.audit_bsale_sales import COMPANY, OFFICE, TYPES, Header, inventory
-from backend.jobs.probe_bsale_sales import get_bundle
+from backend.jobs.probe_bsale_sales import get_bundle,HeaderChangedDuringFetch
 from backend.services.bsale_raw.core.document_engine import document_pipeline_spec
 from backend.services.bsale_raw.core.document_version import DocumentVersion
 from backend.services.bsale_raw.core.models import payload_hash
@@ -54,6 +54,8 @@ def error_label(exc):
     status=getattr(exc,"status",None)
     # No exception body, SQL error details, PII or secrets.
     label=type(exc).__name__+(f" HTTP={status}" if isinstance(status,int) else "")
+    if isinstance(exc,HeaderChangedDuringFetch):
+        label+=f" campos={exc.safe_fields} otros={exc.other_count}"
     # Source-code stage only, never exception messages or untrusted payloads.
     known={"snapshot.py","document_bundle.py","probe_bsale_sales.py","sales_sync.py"}
     for frame in reversed(traceback.extract_tb(exc.__traceback__)):
@@ -340,21 +342,39 @@ def finish_window(conn,wid,day,kind,headers):
         return True
 
 
-def process_day(conn,client,day,max_documents=25,refresh=False):
+def fetch_stable_bundle(client,day,kind,expected,emit=None):
+    """Retry the ENTIRE observation once, only for end-of-fetch header drift.
+    The original manifest is still required. Never reuse children of a rejected
+    observation. Both attempts share the caller's request/time budget.
+    """
+    try:
+        return get_bundle(client,day,kind,expected)
+    except HeaderChangedDuringFetch as exc:
+        if emit:
+            emit(f"{day} | DOC {expected.id} | REINTENTO CABECERA | {error_label(exc)}")
+        time.sleep(1)
+        return get_bundle(client,day,kind,expected)
+
+
+def process_day(conn,client,day,max_documents=25,refresh=False,*,emit=None):
     """Manual pilot; one company lock, one closed day."""
     with company_worker(conn):
-        return _process_day_locked(conn,client,day,max_documents,refresh)
+        return _process_day_locked(conn,client,day,max_documents,refresh,emit=emit)
 
 
-def _process_day_locked(conn,client,day,max_documents=25,refresh=False):
+def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=None):
     """Internal worker. Caller MUST hold company_worker on this connection."""
     if not 1<=max_documents<=50:
         raise ValueError("Document batch outside pilot limits")
     manifests={}
+    if emit:
+        emit(f"{day} | INVENTARIO API")
     for kind in TYPES:
         headers,_=inventory(client,day,kind)
         wid=prepare_window(conn,day,kind,headers,refresh)
         manifests[kind]=(wid,headers)
+    if emit:
+        emit(f"{day} | INVENTARIO LISTO | docs={sum(len(h) for _,h in manifests.values())}")
     attempted=0
     while attempted<max_documents:
         task=claim(conn,day)
@@ -362,13 +382,22 @@ def _process_day_locked(conn,client,day,max_documents=25,refresh=False):
             break
         wid,kind,expected=task
         attempted+=1
+        if emit:
+            emit(f"{day} | DOC {expected.id} | tipo={kind} | intento lote {attempted}/{max_documents}")
         try:
-            bundle,taxes=get_bundle(client,day,kind,expected)
+            bundle,taxes=fetch_stable_bundle(client,day,kind,expected,emit)
             save_bundle(conn,wid,kind,expected,day,bundle,taxes)
         except Exception as exc:
             fail_claim(conn,wid,expected.id,exc)
+            if emit:
+                emit(f"{day} | DOC {expected.id} | PENDIENTE | {error_label(exc)}")
             if isinstance(exc,BudgetExceeded) or getattr(exc,"status",None) in (401,403,429):
                 return status_rows(conn,day)
+        else:
+            if emit:
+                emit(f"{day} | DOC {expected.id} | GUARDADO")
+    if emit:
+        emit(f"{day} | CONCILIACION FINAL")
     for row in status_rows(conn,day):
         kind=row["kind"]
         if row["complete"]!=row["expected"] or row["pending"] or row["processing"] or row["errors"]:

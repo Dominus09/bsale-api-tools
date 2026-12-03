@@ -10,6 +10,7 @@ import argparse
 from contextlib import closing
 from datetime import date,datetime,timezone
 import sys
+import time
 
 from backend.db import get_connection
 from backend.jobs.audit_bsale_sales import source_company
@@ -57,6 +58,8 @@ def main(argv=None):
     p.add_argument("--max-minutes",type=int,default=60,choices=range(1,121),metavar="1..120")
     p.add_argument("--max-gets",type=int,default=2400,choices=range(1,4801),metavar="1..4800")
     p.add_argument("--max-documents",type=int,default=50,choices=range(1,51),metavar="1..50")
+    p.add_argument("--rps",type=int,choices=(1,2,3),default=1,
+                   help="Local historical-loader rate; default unchanged, increase only for monitored trials")
     args=p.parse_args(argv)
     try:
         days_between(args.start,args.end)
@@ -67,6 +70,7 @@ def main(argv=None):
     if args.recheck and not args.apply:
         p.error("--recheck requires --apply")
     client=None
+    started=None
     try:
         with closing(get_connection()) as conn:
             if args.status:
@@ -86,9 +90,11 @@ def main(argv=None):
             if args.status:
                 return show(RangeResult(read_progress(conn,args.start,args.end),0,0,None))
             company=source_company()
-            limiter=CompanyRateLimiters(lambda _:PriorityRateLimiter(TokenBucket(RateLimitConfig(1.0,1))))
+            limiter=CompanyRateLimiters(lambda _:PriorityRateLimiter(TokenBucket(RateLimitConfig(float(args.rps),1))))
             client=build_company_client(company,limiter,RequestPriority.P6_CLIENTS_CONFIG,
                                         connect_timeout=5,read_timeout=20,max_attempts=3)
+            started=time.monotonic()
+            print(f"LIMITE LOCAL: {args.rps} req/s | presupuesto GET={args.max_gets}",flush=True)
             budget=RangeClient(client,max_seconds=args.max_minutes*60,max_gets=args.max_gets)
             result=run_range(conn,budget,args.start,args.end,max_documents=args.max_documents,
                              recheck=args.recheck,emit=lambda s:print(s,flush=True))
@@ -101,6 +107,11 @@ def main(argv=None):
         return 1
     finally:
         if client is not None:
+            stats=client.session.stats
+            elapsed=max(0.001,time.monotonic()-started) if started is not None else 0.0
+            print(f"API | HTTP={stats.requests} | 429={stats.http_429} | 5xx={stats.http_5xx} "
+                  f"| red={stats.network_errors} | segundos={elapsed:.1f} "
+                  f"| req/s real={stats.requests/elapsed if elapsed else 0:.2f}",flush=True)
             client.session.close()
 
 
