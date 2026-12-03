@@ -5,6 +5,9 @@ on:
     paths:
       - 'backend/routers/sales_journey.py'
       - 'backend/services/sales_journey.py'
+      - 'backend/services/sales_attention.py'
+      - 'backend/services/sales_client_tools.py'
+      - 'backend/sql/073_sales_simple_attention_PROPOSED.sql'
       - 'backend/sql/072_sales_journey_foundation_PROPOSED.sql'
       - 'backend/tests/test_sales_journey*.py'
       - 'apps/pwa/**'
@@ -62,4 +65,23 @@ jobs:
           cache-dependency-path: apps/pwa/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run test:map
+      - run: npm run build
+  erp-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
       - run: npm run build

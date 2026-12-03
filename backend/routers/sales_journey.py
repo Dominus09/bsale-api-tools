@@ -1,6 +1,7 @@
 """Separated PWA seller and ERP management contracts for the first pilot."""
 from datetime import date
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Query
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from backend.auth.hierarchy import is_owner
 from backend.auth.multiapp import require_pwa_profiles
@@ -46,3 +47,23 @@ def link(code: str,body: SellerLinkPatch,response: Response,user: dict=Depends(r
         raise HTTPException(403,"Solo OWNER puede vincular vendedores.")
     response.headers["Cache-Control"]="no-store"
     return service.assign_seller(user,code,body.user_id,body.expected_user_id)
+
+
+from backend.services import sales_attention, sales_client_tools
+
+@router.put("/distribuidora/pwa/sales/journeys/{journey_id}/clients/{client_id}/attention")
+def attention(journey_id:int,client_id:int,body:sales_attention.AttentionInput,response:Response,
+              user:dict=Depends(require_seller)):
+    response.headers["Cache-Control"]="no-store"
+    return sales_attention.record(user,journey_id,client_id,body)
+
+@router.get("/distribuidora/pwa/sales/clients")
+def clients(response:Response,mode:Literal["all","inactive","no_history"]="all",
+            q:str=Query("",max_length=100),offset:int=Query(0,ge=0,le=10000),user:dict=Depends(require_seller)):
+    response.headers["Cache-Control"]="private, no-store"
+    return sales_client_tools.portfolio(user,mode,q,offset)
+
+@router.get("/distribuidora/pwa/sales/clients/{client_id}")
+def client_profile(client_id:int,response:Response,user:dict=Depends(require_seller)):
+    response.headers["Cache-Control"]="private, no-store"
+    return sales_client_tools.profile(user,client_id)

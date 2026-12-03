@@ -162,8 +162,9 @@ def _day_state(cur, user_id: int, day: date, *, link=None):
     link = link or _seller_link(cur, user_id)
     response = {"date": day.isoformat(), "seller": None, "journey": None,
                 "items": [], "planned": 0, "legacy_activity": False, "can_start": False}
+    from backend.services import sales_attention
     if not link:
-        return response
+        return sales_attention.enrich(cur,response)
     code, name = link
     response["seller"] = {"code": code, "name": name}
     current = _journey(cur, code, day)
@@ -178,7 +179,7 @@ def _day_state(cur, user_id: int, day: date, *, link=None):
         response["can_start"] = bool(items and not response["legacy_activity"])
     response["items"] = items
     response["planned"] = len(items)
-    return response
+    return sales_attention.enrich(cur,response)
 
 
 def get_today(user: dict):
@@ -268,8 +269,13 @@ def _management_state(cur, *, owner: bool, day: date):
                       "journey_id":journey_id,"started_at":started.isoformat() if started else None,
                       "planned":int(count) if journey_id else len(_agenda(cur,code,day)),
                       "legacy_activity":_legacy_active(cur,code,day)})
+    from backend.services import sales_attention
+    enabled=sales_attention.available(cur)
+    for item in items:
+        item["attention_progress"]=(sales_attention.progress(cur,item["journey_id"],item["planned"])
+                                    if enabled and item["journey_id"] else None)
     return {"date":day.isoformat(),"items":items,"eligible_users":_eligible_users(cur) if owner else [],
-            "can_assign":owner}
+            "can_assign":owner,"attention_enabled":enabled}
 
 
 def get_management(user: dict, *, owner: bool):

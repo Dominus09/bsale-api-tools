@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { getSalesToday, startSalesToday, type SalesToday } from "@/lib/api"
+import { getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
+import { SalesClientTools, SalesProfile } from "@/components/sales-client-tools"
 import { setActiveModuleId } from "@/lib/modules"
 import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
 
@@ -19,6 +20,9 @@ export default function VendedoresPage() {
   const [search,setSearch] = useState("")
   const [online,setOnline] = useState(true)
   const starting = useRef(false)
+  const [view,setView]=useState<"agenda"|"clients">("agenda")
+  const [profileId,setProfileId]=useState<number|null>(null)
+  const version=useRef(0)
 
   useEffect(() => {
     function sync() { setOnline(navigator.onLine); if(navigator.onLine) setRevision(v=>v+1) }
@@ -30,12 +34,13 @@ export default function VendedoresPage() {
 
   useEffect(() => {
     const controller=new AbortController()
+    const readVersion=++version.current
     setLoading(true);setError("");setData(null)
     if(!online) {setLoading(false);return}
     void getSalesToday(controller.signal).then(value=>{
-      if(!controller.signal.aborted){setData(value);setActiveModuleId("vendedores")}
-    }).catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:"No se pudo consultar la agenda.")})
-      .finally(()=>{if(!controller.signal.aborted)setLoading(false)})
+      if(!controller.signal.aborted&&readVersion===version.current){setData(value);setActiveModuleId("vendedores")}
+    }).catch(e=>{if(!controller.signal.aborted&&readVersion===version.current)setError(e instanceof Error?e.message:"No se pudo consultar la agenda.")})
+      .finally(()=>{if(!controller.signal.aborted&&readVersion===version.current)setLoading(false)})
     return ()=>controller.abort()
   },[revision,online])
 
@@ -48,6 +53,17 @@ export default function VendedoresPage() {
     finally{starting.current=false;setBusy(false)}
   }
 
+  async function mark(c:SalesAgendaClient,status:SalesAttentionStatus){
+    if(!data?.journey||starting.current||!online||c.attention?.status===status)return
+    starting.current=true;setBusy(true);setError("")
+    try{
+      const next=await markSalesAttention(data.journey.id,c.client_bsale_id,data.date,status,c.attention?.status??null)
+      version.current++;setData(next);setLoading(false)
+    }catch(e){setError((e instanceof Error?e.message:"No se confirmó el cambio.")+" Actualiza la agenda antes de reintentar.")}
+    finally{starting.current=false;setBusy(false)}
+  }
+  if(view==="clients")return <SalesClientTools onBack={()=>setView("agenda")}/>
+  if(profileId!=null)return <SalesProfile id={profileId} onBack={()=>setProfileId(null)}/>
   const q=search.trim().toLowerCase()
   const rows=(data?.items||[]).filter(c=>!q||[c.display_name,c.address,c.city,String(c.client_bsale_id)].join(" ").toLowerCase().includes(q))
   return <div style={{display:"grid",gap:12}}>
@@ -64,10 +80,12 @@ export default function VendedoresPage() {
       {!data.journey?<button type="button" className="btn btn-primary" style={{width:"100%",marginTop:12}} disabled={!data.can_start||busy||loading||!online} onClick={()=>void start()}>{busy?"Confirmando inicio…":"Iniciar jornada"}</button>:<p role="status" style={{color:"var(--ok)"}}>Inicio confirmado en el servidor. Agenda guardada.</p>}
       {!data.planned?<p className="muted">No hay clientes programados para este día en el rutero.</p>:null}</>:null}
       <button type="button" className="btn btn-ghost" disabled={busy||loading||!online} onClick={()=>setRevision(v=>v+1)}>Actualizar agenda</button>
+      {data?.seller?<button className="btn btn-primary" style={{width:"100%",marginTop:10}} disabled={!online||busy} onClick={()=>setView("clients")}>Mi cartera · Recuperar clientes</button>:null}
+      {data?.attention_progress?<><div className="meta-row"><span>Visitados / No visitados</span><strong>{data.attention_progress.visited} / {data.attention_progress.not_visited}</strong></div><div className="meta-row"><span>Contactados / No contactados</span><strong>{data.attention_progress.contacted} / {data.attention_progress.not_contacted}</strong></div><div className="meta-row"><span>Sin marcar</span><strong>{data.attention_progress.pending}</strong></div></>:null}
     </section>
     {data?.seller?<section className="card">
       <h2>Agenda del día</h2>
-      <p className="muted">{data.journey?"Agenda registrada al iniciar.":"Clientes del rutero para el día de atención."} Las visitas, evidencias y resultados comerciales se habilitarán en el siguiente piloto; no se contabilizan como realizadas.</p>
+      <p className="muted">{data.journey?"Agenda registrada al iniciar.":"Clientes del rutero para el día de atención."} {data.attention_enabled?"Marca cada atención con un toque. Las compras se consultan desde Bsale.":"Registro de visitas pendiente de habilitación."}</p>
       <input aria-label="Buscar cliente" placeholder="Buscar cliente, ciudad o dirección" value={search} onChange={e=>setSearch(e.target.value)} style={{width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}} />
       <p className="muted">{rows.length} de {data.planned} clientes</p>
       <div style={{display:"grid",gap:10}}>
@@ -78,6 +96,12 @@ export default function VendedoresPage() {
           <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{c.position}. {c.display_name}</strong><span className="pill">{c.attention_type==="telefonico"?"Teléfono":"Terreno"}</span></div>
           <p className="muted" style={{margin:"6px 0"}}>{[c.address,c.city].filter(Boolean).join(" · ")||"Sin dirección"}</p>
           {c.observations?<p style={{fontSize:".88rem"}}>{c.observations}</p>:null}
+          {data.journey&&data.attention_enabled?<div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:8}}>
+            <button aria-pressed={c.attention?.status==="done"} className={c.attention?.status==="done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!online} onClick={()=>void mark(c,"done")}>{c.attention_type==="terreno"?"Visitado":"Contactado"}</button>
+            <button aria-pressed={c.attention?.status==="not_done"} className={c.attention?.status==="not_done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!online} onClick={()=>void mark(c,"not_done")}>{c.attention_type==="terreno"?"No visitado":"No contactado"}</button>
+          </div>:null}
+          <p className="muted">{c.attention?"Registrado a las "+localTime(c.attention.recorded_at):"Sin marcar"}</p>
+          <button className="btn btn-ghost btn-compact" disabled={!online||busy} onClick={()=>setProfileId(c.client_bsale_id)}>Historial y qué ofrecer</button>
           <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
             {nav&&c.attention_type==="terreno"?<a className="btn btn-ghost btn-compact" href={nav} target="_blank" rel="noopener noreferrer">{c.latitude==null?"Buscar dirección":"Cómo llegar"}</a>:null}
             {phone.length>=7?<a className="btn btn-ghost btn-compact" href={"tel:"+phone}>Llamar</a>:null}

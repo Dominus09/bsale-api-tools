@@ -68,6 +68,29 @@ def database():
             sql=(Path(__file__).resolve().parents[1]/"sql"/"072_sales_journey_foundation_PROPOSED.sql").read_text()
             cur.execute(sql)
             cur.execute(sql)
+            sql=(Path(__file__).resolve().parents[1]/"sql"/"073_sales_simple_attention_PROPOSED.sql").read_text()
+            cur.execute(sql);cur.execute(sql)
+            cur.execute("""
+                CREATE SCHEMA distribuidora;
+                CREATE TABLE distribuidora.v_sales(document_id bigint PRIMARY KEY,client_id bigint,
+                    emission_date timestamptz,document_type_id integer,is_sale integer,total_amount_sales numeric,number bigint);
+                INSERT INTO distribuidora.v_sales VALUES
+                    (1,101,'2026-09-01 UTC',6,1,100000,11),
+                    (2,101,'2026-10-01 UTC',6,1,120000,12),
+                    (3,102,'2026-11-25 UTC',1,1,25000,13),
+                    (4,104,'2026-11-28 UTC',6,1,500000,14),
+                    (5,101,'2026-11-28 UTC',9,0,0,15);
+                CREATE TABLE distribuidora.document_details(document_id bigint,variant_id bigint,
+                    variant_description text,variant_code text,quantity numeric);
+                INSERT INTO distribuidora.document_details VALUES(1,201,'Botella 1L','SKU201',6),
+                    (2,201,'Botella 1L','SKU201',12),(4,202,'Otro','SKU202',20);
+                CREATE TABLE bsale.variants(company_id bigint,bsale_id bigint,product_id bigint,description text,code text);
+                CREATE TABLE bsale.products(company_id bigint,bsale_id bigint,product_type_id bigint,name text);
+                CREATE TABLE bsale.product_types(company_id bigint,bsale_id bigint,name text);
+                INSERT INTO bsale.variants VALUES(3,201,301,'1 litro','SKU201');
+                INSERT INTO bsale.products VALUES(3,301,401,'Bebida ejemplo');
+                INSERT INTO bsale.product_types VALUES(3,401,'Bebidas');
+            """)
     return connect
 
 
@@ -146,3 +169,42 @@ def test_scope_rechecked_when_revoked(service):
         with closing(service()) as conn,conn.cursor() as cur:
             cur.execute("UPDATE app.user_apps SET active=true WHERE user_id=2 AND app_code='pwa'")
             conn.commit()
+
+
+def test_simple_attention_and_client_tools(service,monkeypatch):
+    from backend.services import sales_attention as a,sales_client_tools as crm
+    owner={"id":1};seller={"id":2};other={"id":3}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner,"vendedor_1",2,None)
+    if not svc.get_today(other)["seller"]:
+        svc.assign_seller(owner,"vendedor_2",3,None)
+    state=svc.start_today(seller,DAY);jid=state["journey"]["id"]
+    def record(client,status,expected=None,user=seller):
+        return a.record(user,jid,client,a.AttentionInput(expected_date=DAY,status=status,expected_status=expected))
+    first=record(101,"done")
+    assert first["attention_progress"]["visited"]==1 and first["attention_progress"]["pending"]==1
+    assert record(101,"done")["attention_progress"]==first["attention_progress"]
+    assert record(101,"not_done","done")["attention_progress"]["not_visited"]==1
+    with pytest.raises(HTTPException) as exc:record(101,"done")
+    assert exc.value.status_code==409
+    with pytest.raises(HTTPException) as exc:record(101,"done",user=other)
+    assert exc.value.status_code==404
+    assert record(102,"done")["attention_progress"]["contacted"]==1
+    assert svc.get_management(owner,owner=True)["items"][0]["attention_progress"]["not_visited"]==1
+    portfolio=crm.portfolio(seller,"all")
+    assert {x["client_id"] for x in portfolio["items"]}=={101,102,103,106}
+    assert [x["client_id"] for x in crm.portfolio(seller,"inactive")["items"]]==[101]
+    assert {x["client_id"] for x in crm.portfolio(seller,"no_history")["items"]}=={103,106}
+    assert [x["client_id"] for x in crm.portfolio(seller,"all","102")["items"]]==[102]
+    profile=crm.profile(seller,101)
+    assert profile["stats"]["last_purchase"]==date(2026,10,1)
+    assert profile["stats"]["purchases_180d"]==2
+    assert profile["habitual"][0]["product_type"]=="Bebidas"
+    assert profile["not_recent"][0]["variant"]=="1 litro"
+    assert len(profile["recent_purchases"])==2
+    with pytest.raises(HTTPException) as exc:crm.profile(seller,104)
+    assert exc.value.status_code==404
+    assert crm.profile(other,104)["stats"]["purchases_30d"]==1
+    with closing(service()) as conn,conn.cursor() as cur:
+        cur.execute("SELECT estado FROM bsale.visitas ORDER BY id")
+        assert cur.fetchall()==[("pendiente",),("visitado",)]
