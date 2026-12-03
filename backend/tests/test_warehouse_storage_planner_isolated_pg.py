@@ -155,3 +155,45 @@ def test_bl_short_codes_preserve_ids_geometry_and_plans(lab):
     saved=svc.save_plan(PlanSave(id=old["id"],expected_row_version=updated["row_version"],name=updated["name"],
                                  counts=updated["document"]["counts"],slots=updated["document"]["slots"]),"lab")
     assert saved["row_version"]==updated["row_version"]+1
+
+
+def test_enable_bl01a_preserves_other_positions_and_saved_plans(lab):
+    svc,fid,_=lab
+    # Allow independent execution of this test as well as the full regression.
+    with psycopg2.connect(DSN) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET warehouse.pallets_lab='on'")
+            cur.execute((SQL/"012_bl_short_position_codes_AWAITING_APPROVAL.sql").read_text(encoding="utf-8"))
+    before=svc.locations(fid)
+    rev=before["revision"]["id"]
+    ver=before["revision"]["row_version"]
+    ids={p["id"] for p in before["items"]}
+    assert len(ids)==59
+    d=body((svc,fid,before))
+    plan=svc.save_plan(PlanSave(**d),"lab")
+    with psycopg2.connect(DSN) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT physical_element_id,code_snap,x_m,y_m,width_m,depth_m FROM warehouse.layout_elements WHERE revision_id=%s ORDER BY physical_element_id",(rev,))
+            geom=cur.fetchall()
+            pos=next(row[0] for row in geom if row[1]=="BL01A")
+            cur.execute("SET warehouse.pallets_lab='on'")
+            migration=(SQL/"013_enable_bl01a_AWAITING_APPROVAL.sql").read_text(encoding="utf-8")
+            cur.execute(migration)
+            cur.execute(migration)
+            cur.execute("SELECT physical_element_id,code_snap,x_m,y_m,width_m,depth_m FROM warehouse.layout_elements WHERE revision_id=%s ORDER BY physical_element_id",(rev,))
+            assert cur.fetchall()==geom
+            cur.execute("SELECT element_type_snap FROM warehouse.layout_elements WHERE revision_id=%s AND code_snap='BL-SENS'",(rev,))
+            assert cur.fetchone()[0]=="unusable"
+            cur.execute("SELECT count(*) FROM warehouse.layout_audit WHERE floor_id=%s AND action='bl_enable_position_013'",(fid,))
+            assert cur.fetchone()[0]==1
+    after=svc.locations(fid)
+    assert after["revision"]["row_version"]==ver+1
+    assert {p["id"] for p in after["items"]}==ids|{pos}
+    assert {p["code"] for p in after["items"]}=={f"BL{i:02d}{d}" for i in range(1,13) for d in "ABCDE"}
+    updated=svc.get_plan(plan["id"])
+    assert updated["document"]["counts"]==plan["document"]["counts"]
+    assert updated["document"]["slots"]==[{**s,"revision_version":ver+1} for s in plan["document"]["slots"]]
+    assert updated["row_version"]==plan["row_version"]+1
+    new=body((svc,fid,after))
+    new["slots"][0]["position_id"]=pos
+    assert svc.save_plan(PlanSave(**new),"lab")["document"]["slots"][0]["position_id"]==pos
