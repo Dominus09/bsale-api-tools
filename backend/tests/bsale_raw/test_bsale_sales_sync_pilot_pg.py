@@ -1,0 +1,196 @@
+"""Real PostgreSQL disposable QA. No access to live Bsale or production DB."""
+from contextlib import closing
+from datetime import date,datetime,timezone
+from decimal import Decimal
+import os
+from pathlib import Path
+
+import psycopg2
+import pytest
+
+from backend.jobs.audit_bsale_sales import Header
+from backend.services.bsale_raw import sales_sync as m
+from backend.services.bsale_raw.core.document_bundle import build_header,build_child_rows,make_bundle
+from backend.services.bsale_raw.core.document_engine import document_pipeline_spec
+from backend.services.bsale_raw.core.snapshot import FetchedItem,Snapshot,SnapshotValidationError
+from backend.tests.bsale_raw.test_bsale_raw_document_point import header,detail,seller
+
+DAY=date(2026,11,30)
+TS=int(datetime(2026,11,30,tzinfo=timezone.utc).timestamp())
+SQL=Path(__file__).resolve().parents[2]/"sql"/"bsale_raw"
+
+
+@pytest.fixture
+def conn():
+    if os.environ.get("LQ_SALES_RAW_PG_QA")!="1":
+        pytest.skip("Isolated PG QA opt-in required")
+    db=psycopg2.connect(host="127.0.0.1",port=55433,dbname="lq_sales_raw_qa",
+                        user="lq_qa",password="qa_only_not_production",connect_timeout=5)
+    try:
+        with db,db.cursor() as cur:
+            cur.execute("SELECT current_database()")
+            assert cur.fetchone()[0]=="lq_sales_raw_qa"
+            cur.execute("DROP SCHEMA IF EXISTS bsale_raw CASCADE")
+            cur.execute("DROP SCHEMA IF EXISTS bsale CASCADE")
+            cur.execute("CREATE SCHEMA bsale")
+            cur.execute("CREATE TABLE bsale.companies(company_id bigint primary key)")
+            cur.execute("INSERT INTO bsale.companies VALUES(1),(3)")
+        for name in ("001_schema_sources.sql","002_sync_control.sql","006_documents.sql",
+                     "proposals/013_sales_sync_pilot_PROPOSED.sql"):
+            db.autocommit=True
+            with db.cursor() as cur:
+                cur.execute((SQL/name).read_text())
+            db.autocommit=False
+        yield db
+    finally:
+        db.close()
+
+
+def fetch_one(conn,sql,params=()):
+    with conn,conn.cursor() as cur:
+        cur.execute(sql,params)
+        return cur.fetchone()
+
+
+def fake_bundle(kind,expected,tax_amount=190,now=None):
+    doc=expected.id
+    now=now or datetime.now(timezone.utc)
+    spec,children=document_pipeline_spec("documents")
+    h=header(doc=doc,type_id=kind,emissionDate=TS,totalAmount=int(expected.amount),state=expected.state)
+    h["client"]["id"]=str(expected.client_id)
+    typed=build_header(spec,doc,h,frozenset(m.TYPES))
+    parts={}
+    for name,rows in {"details":[detail(1,201,doc=doc,qty=2)],
+                      "references":[],"sellers":[seller(77),seller(78)]}.items():
+        snap=Snapshot(items=[FetchedItem(r,now) for r in rows],api_count=len(rows),pages=1)
+        parts[name]=build_child_rows(name,children[name],doc,snap)
+    b=make_bundle(company_id=3,document_id=doc,header=h,typed=typed,children=parts,
+                  attributes=[],api_fetched_at=now,children_fetched_at=now)
+    tax={99:{"id":99,"tax":{"id":1},"totalAmount":tax_amount,"exemptAmount":0}}
+    return b,tax
+
+
+@pytest.fixture
+def api(monkeypatch):
+    class Api:
+        rows={1:{101:Header(101,0,77,Decimal(11900))},
+              6:{201:Header(201,0,77,Decimal(11900))},
+              9:{301:Header(301,1,77,Decimal(11900))}}
+        failed=set()
+        tax_amount=190
+        calls=[]
+        def inventory(self,client,day,kind):
+            assert day==DAY
+            return dict(self.rows[kind]),{}
+        def get_bundle(self,client,day,kind,expected):
+            self.calls.append(expected.id)
+            if expected.id in self.failed:
+                raise RuntimeError("test failure, not logged")
+            return fake_bundle(kind,expected,self.tax_amount)
+    a=Api()
+    monkeypatch.setattr(m,"inventory",a.inventory)
+    monkeypatch.setattr(m,"get_bundle",a.get_bundle)
+    return a
+
+
+def run(conn,limit=25,refresh=False):
+    return m.process_day(conn,object(),DAY,max_documents=limit,refresh=refresh)
+
+
+def test_resume_and_idempotence(conn,api):
+    partial=run(conn,1)
+    assert sum(r["complete"] for r in partial)==1
+    assert sum(r["pending"] for r in partial)==2
+    # Simulate death after committed claim. No new worker overlaps the old session.
+    with conn,conn.cursor() as cur:
+        cur.execute("UPDATE bsale_raw.sales_sync_documents SET status='processing' WHERE document_id=201")
+    done=run(conn)
+    assert len(done)==3 and all(r["status"]=="complete" for r in done)
+    assert api.calls==[101,201,301]
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.documents")==(3,)
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.document_details")==(3,)
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.document_sellers")==(6,)
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.sales_document_meta")==(3,)
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.sales_document_change_log")==(3,)
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.document_change_log")==(0,)
+    assert fetch_one(conn,"SELECT state FROM bsale_raw.documents WHERE bsale_id=301")==(1,)
+    assert all(r["status"]=="complete" for r in run(conn))
+    assert api.calls==[101,201,301]
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.sales_document_change_log")==(3,)
+
+
+def test_failure_is_recoverable_and_atomic(conn,api,monkeypatch):
+    orig=m.PgRawTx.replace_document_children
+    def fail_after_write(self,spec,name,bundle,**kwargs):
+        n=orig(self,spec,name,bundle,**kwargs)
+        if bundle.document_id==201 and name=="details":
+            raise RuntimeError("simulated interrupted DB transaction")
+        return n
+    monkeypatch.setattr(m.PgRawTx,"replace_document_children",fail_after_write)
+    rows=run(conn)
+    assert rows[1]["errors"]==1 and rows[1]["status"]!="complete"
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.documents WHERE bsale_id=201")==(0,)
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.document_details WHERE document_id=201")==(0,)
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.sales_document_meta WHERE document_id=201")==(0,)
+    monkeypatch.setattr(m.PgRawTx,"replace_document_children",orig)
+    with conn,conn.cursor() as cur:
+        cur.execute("UPDATE bsale_raw.sales_sync_documents SET retry_at=clock_timestamp() WHERE document_id=201")
+    assert all(r["status"]=="complete" for r in run(conn))
+    assert fetch_one(conn,"SELECT attempts FROM bsale_raw.sales_sync_documents WHERE document_id=201")==(2,)
+
+
+def test_tax_only_change_and_tampering_detected(conn,api):
+    assert all(r["status"]=="complete" for r in run(conn))
+    old=fetch_one(conn,"SELECT base_version_hash,sales_version_hash FROM bsale_raw.sales_document_meta WHERE document_id=101")
+    api.tax_amount=200
+    assert all(r["status"]=="complete" for r in run(conn,refresh=True))
+    new=fetch_one(conn,"SELECT base_version_hash,sales_version_hash FROM bsale_raw.sales_document_meta WHERE document_id=101")
+    assert old[0]==new[0] and old[1]!=new[1]
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.sales_document_change_log")==(6,)
+    with conn,conn.cursor() as cur:
+        cur.execute("DELETE FROM bsale_raw.document_details WHERE document_id=201")
+    rows=run(conn)
+    assert rows[1]["status"]=="blocked" and rows[1]["pending"]==1
+    assert all(r["status"]=="complete" for r in run(conn))
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.document_details WHERE document_id=201")==(1,)
+
+
+def test_api_removal_never_silently_deletes_raw(conn,api):
+    assert all(r["status"]=="complete" for r in run(conn))
+    api.rows[1]={}
+    rows=run(conn)
+    assert rows[0]["status"]=="blocked" and rows[0]["last_error"]=="RAW_ID_SET_MISMATCH"
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.documents WHERE bsale_id=101")==(1,)
+
+
+def test_worker_lock_and_budget(conn,api):
+    with m.company_worker(conn):
+        with closing(psycopg2.connect(host="127.0.0.1",port=55433,dbname="lq_sales_raw_qa",
+              user="lq_qa",password="qa_only_not_production",connect_timeout=5)) as other:
+            with pytest.raises(RuntimeError):
+                with m.company_worker(other):
+                    pytest.fail("Concurrent worker allowed")
+    class Client:
+        def get_json(self,*a,**kw):return {}
+    bounded=m.BoundedClient(Client(),max_gets=1)
+    assert bounded.get_json("x")=={}
+    with pytest.raises(m.BudgetExceeded):bounded.get_json("x")
+
+
+def test_scope_mismatch_fails_without_write(conn,api,monkeypatch):
+    orig=api.get_bundle
+    from dataclasses import replace
+    def wrong(client,day,kind,expected):
+        b,t=orig(client,day,kind,expected)
+        return (replace(b,company_id=1),t) if expected.id==201 else (b,t)
+    monkeypatch.setattr(m,"get_bundle",wrong)
+    rows=run(conn)
+    assert rows[1]["errors"]==1
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.documents WHERE company_id=1 OR bsale_id=201")==(0,)
+
+
+def test_manifest_safety():
+    with pytest.raises(SnapshotValidationError):
+        m.validate_manifest({1:Header(1,0,None,None)})
+    with pytest.raises(m.WindowTooLarge):
+        m.validate_manifest({i:Header(i,0,None,Decimal(1)) for i in range(1,252)})
