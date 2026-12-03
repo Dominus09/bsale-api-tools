@@ -92,3 +92,33 @@ Consultar con el mismo rango y --status en lugar de --apply, sin API ni escritur
 Prueba real 28–30 noviembre: 43/45 documentos guardados, 29 sin documentos, 30 omitido por conciliación registrada. Dos facturas (3999928/3999929) fallaron en comparación del hash de cabecera antes/después de descargar hijos, sin conocer todavía los campos reales que cambiaron. No se relaja la validación: reintento completo único de la observación ante ese error específico (mantiene manifiesto y presupuesto), persistente → cola de error existente. Diagnóstico con nombres de campos permitidos, cantidad de otros y ubicación de código, sin valores/payloads. Avance por documento/etapa y resumen HTTP real con reintentos.
 
 Nuevo parámetro opcional --rps 1|2|3 en el runner por rangos, predeterminado 1 sin cambiar ningún cron ni limitador externo. Ensayar primero con 2 req/s en rango acotado bajo observación y verificar despachos, 429/5xx y tiempos antes de probar 3. El límite es local al proceso, no una cuota coordinada de la empresa. Un 429 observado en esta sesión pausa antes del próximo GET lógico aunque el cliente HTTP haya recuperado la respuesta; no elimina los reintentos internos acotados. Tras QA/merge/despliegue: repetir 28–30 noviembre con --apply --rps 2, no usar --recheck ni --refresh para esta recuperación. Sin migraciones/variables. Si persiste error de cabecera, revisar etiquetas seguras; no descartar campos sin verificar contrato real. Sin garantía de completitud futura y sin habilitar consumidores todavía.
+
+
+## Fase 1D: descargar todos los lotes elegibles del día
+
+Operador confirmó que al repetir noviembre recuperó los 31 documentos pendientes
+del 05-11 (inventario 81, primer lote 50). El runner por rangos ahora usa
+--max-documents como tamaño de lote lógico (1..50); por defecto continúa con los
+demás lotes del mismo inventario antes de la conciliación final. No modifica
+transacciones atómicas por documento ni el máximo de 250 documentos por tipo y día.
+--single-batch mantiene la conducta anterior para pruebas acotadas. El piloto
+de un día mantiene su límite original. No se repite inventario entre lotes ni se
+reclama el mismo ID fallido en la misma pasada, incluso si su retry_at vence.
+Si hay errores, presupuesto agotado o cambios en conciliación, se conservan
+pendientes para próxima ejecución, sin certificar el día incorrectamente.
+Los errores individuales no impiden trabajar fechas posteriores.
+
+Velocidad: usar los parámetros ya desplegados --rps 2 y después --rps 3 si no hay
+429/5xx ni degradación de operación. Límite oficial 3000 solicitudes/300s
+(https://docs.bsale.dev/FAQ/); el presupuesto es local y no mide otros crons.
+Mantener un solo proceso y pausa al observar 429. No se cambia el valor
+predeterminado de 1 req/s, no se añade concurrencia y se conservan los límites
+de tiempo/GET por ejecución. Tras validar y desplegar:
+
+    python -m backend.jobs.sync_bsale_sales_range --from 2026-11-01 --to 2026-11-30 --apply --rps 2 --max-gets 4800 --max-minutes 120
+
+Repetir con mismo rango sólo tras terminar ejecución anterior; no --refresh
+ni --recheck para reanudar. --rps 3 sólo tras comprobar métricas y operación.
+QA de día de 81 docs, reintento diferido y presupuesto compartido. La ejecución
+actual del operador no debe interrumpirse por un redeploy. Sin SQL ni variables
+nuevas, sin cambios en crons, OC, stock o PWA. Pendiente prueba en servidor.
