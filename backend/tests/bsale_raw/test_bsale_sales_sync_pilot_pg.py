@@ -194,3 +194,77 @@ def test_manifest_safety():
         m.validate_manifest({1:Header(1,0,None,None)})
     with pytest.raises(m.WindowTooLarge):
         m.validate_manifest({i:Header(i,0,None,Decimal(1)) for i in range(1,252)})
+
+
+def test_late_document_preserves_already_complete_ids(conn,api):
+    assert all(r["status"]=="complete" for r in run(conn))
+    api.rows[9][302]=Header(302,0,77,Decimal(11900))
+    assert all(r["status"]=="complete" for r in run(conn))
+    assert api.calls==[101,201,301,302]
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.sales_document_change_log")==(4,)
+    assert fetch_one(conn,"SELECT attempts FROM bsale_raw.sales_sync_documents WHERE document_id=301")==(1,)
+
+
+def test_range_resumes_and_recheck_preserves_unchanged(conn,api,monkeypatch):
+    from datetime import timedelta
+    from backend.services.bsale_raw import sales_range as r
+    prior=DAY-timedelta(days=1)
+    orig=api.inventory
+    seen=[]
+    def inv(client,day,kind):
+        seen.append(day)
+        return ({},{}) if day==prior else orig(client,day,kind)
+    monkeypatch.setattr(m,"inventory",inv)
+    class Client:
+        can_continue=True
+        stop_reason=None
+    client=Client()
+    first=r.run_range(conn,client,prior,DAY,max_documents=1,emit=lambda s:None)
+    assert not first.complete and first.days[0].complete
+    assert first.days[1].stored==1 and first.days[1].expected==3
+    seen.clear()
+    second=r.run_range(conn,client,prior,DAY,emit=lambda s:None)
+    assert second.complete and second.skipped==1
+    assert set(seen)=={DAY} and api.calls==[101,201,301]
+    seen.clear()
+    third=r.run_range(conn,client,prior,DAY,emit=lambda s:None)
+    assert third.complete and third.skipped==2 and seen==[]
+    # A stored complete day is not assumed to have no subsequent API changes.
+    api.rows[9][302]=Header(302,0,77,Decimal(11900))
+    recheck=r.run_range(conn,client,prior,DAY,recheck=True,emit=lambda s:None)
+    assert recheck.complete and recheck.days[1].stored==4
+    assert api.calls==[101,201,301,302]
+
+
+def test_range_budget_and_fatal_http_stops_all_days(conn,api,monkeypatch):
+    from datetime import timedelta
+    from backend.services.bsale_raw import sales_range as r
+    from backend.services.bsale.http_client import BsaleHttpError
+    class Http:
+        def get_json(self,*a,**kw):
+            raise BsaleHttpError("SECRET",endpoint="/documents",status=429)
+    client=r.RangeClient(Http())
+    original=api.inventory
+    def inv(client,day,kind):
+        return original(client,day,kind)
+    monkeypatch.setattr(m,"inventory",inv)
+    def fetch(client,*args):
+        return client.get_json("documents")
+    monkeypatch.setattr(m,"get_bundle",fetch)
+    result=r.run_range(conn,client,DAY,DAY+timedelta(days=1),emit=lambda s:None)
+    assert not result.complete and result.stop_reason=="HTTP_429"
+    assert result.days[0].errors==1 and result.days[1].windows==0
+    assert client.remaining==2399
+    with pytest.raises(m.BudgetExceeded):client.get_json("documents")
+    assert client.remaining==2399
+    label=fetch_one(conn,"SELECT last_error FROM bsale_raw.sales_sync_documents WHERE status='error'")[0]
+    assert "SECRET" not in label and "HTTP=429" in label
+
+
+def test_range_does_not_certify_missing_windows_and_validates_bounds(conn):
+    from datetime import timedelta
+    from backend.services.bsale_raw import sales_range as r
+    rows=r.read_progress(conn,DAY,DAY)
+    assert len(rows)==1 and not rows[0].complete and rows[0].windows==0
+    with pytest.raises(ValueError):r.days_between(DAY,DAY-timedelta(days=1))
+    with pytest.raises(ValueError):r.days_between(DAY,DAY+timedelta(days=366))

@@ -5,6 +5,8 @@ on:
     paths:
       - 'backend/jobs/audit_bsale_sales.py'
       - 'backend/jobs/sync_bsale_sales_pilot.py'
+      - 'backend/jobs/sync_bsale_sales_range.py'
+      - 'backend/services/bsale_raw/sales_range.py'
       - 'backend/services/bsale_raw/sales_sync.py'
       - 'backend/sql/bsale_raw/proposals/013_sales_sync_pilot_PROPOSED.sql'
       - 'backend/tests/bsale_raw/test_bsale_sales_sync_pilot_pg.py'

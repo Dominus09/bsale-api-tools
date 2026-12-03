@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import date
 import time
+import traceback
 from typing import Any
 
 from psycopg2.extras import Json, execute_values
@@ -52,7 +53,14 @@ class BoundedClient:
 def error_label(exc):
     status=getattr(exc,"status",None)
     # No exception body, SQL error details, PII or secrets.
-    return type(exc).__name__+(f" HTTP={status}" if isinstance(status,int) else "")
+    label=type(exc).__name__+(f" HTTP={status}" if isinstance(status,int) else "")
+    # Source-code stage only, never exception messages or untrusted payloads.
+    known={"snapshot.py","document_bundle.py","probe_bsale_sales.py","sales_sync.py"}
+    for frame in reversed(traceback.extract_tb(exc.__traceback__)):
+        name=frame.filename.rsplit("/",1)[-1]
+        if name in known:
+            return f"{label} [{name}:{frame.name}:{frame.lineno}]"
+    return label
 
 
 def sales_hash(base_hash,tax_rows):
@@ -115,15 +123,21 @@ def prepare_window(conn,day,kind,headers,refresh=False):
         previous={r[0]:Header(*r) for r in cur.fetchall()}
         changed=previous!=headers
         if changed or refresh:
-            cur.execute("""UPDATE bsale_raw.sales_sync_documents SET active=false WHERE window_id=%s""",(wid,))
-            if headers:
+            # Preserve unchanged active documents, including their completed versions
+            # and retry history. Removed IDs remain visible but inactive; reappearance
+            # must be fetched again. Explicit refresh intentionally reloads everything.
+            cur.execute("""UPDATE bsale_raw.sales_sync_documents SET active=false
+                WHERE window_id=%s AND active AND document_id<>ALL(%s::bigint[])""",
+                (wid,list(headers)))
+            reload=[h for h in headers.values() if refresh or previous.get(h.id)!=h]
+            if reload:
                 execute_values(cur,"""INSERT INTO bsale_raw.sales_sync_documents
                     (window_id,document_id,expected_state,expected_client_id,expected_amount)
                     VALUES %s ON CONFLICT(window_id,document_id) DO UPDATE SET active=true,
                     expected_state=EXCLUDED.expected_state,expected_client_id=EXCLUDED.expected_client_id,
                     expected_amount=EXCLUDED.expected_amount,status='pending',attempts=0,
                     last_attempt_at=NULL,retry_at=NULL,last_error=NULL,version_hash=NULL,completed_at=NULL""",
-                    [(wid,h.id,h.state,h.client_id,h.amount) for h in headers.values()],page_size=250)
+                    [(wid,h.id,h.state,h.client_id,h.amount) for h in reload],page_size=250)
         # A previously interrupted claim cannot have a surviving worker using the same session lock.
         cur.execute("""UPDATE bsale_raw.sales_sync_documents SET status='pending',retry_at=NULL
             WHERE window_id=%s AND active AND status='processing'""",(wid,))
@@ -327,40 +341,45 @@ def finish_window(conn,wid,day,kind,headers):
 
 
 def process_day(conn,client,day,max_documents=25,refresh=False):
-    """Caller supplies configured client; one closed day, all three tested types."""
+    """Manual pilot; one company lock, one closed day."""
+    with company_worker(conn):
+        return _process_day_locked(conn,client,day,max_documents,refresh)
+
+
+def _process_day_locked(conn,client,day,max_documents=25,refresh=False):
+    """Internal worker. Caller MUST hold company_worker on this connection."""
     if not 1<=max_documents<=50:
         raise ValueError("Document batch outside pilot limits")
-    with company_worker(conn):
-        manifests={}
-        for kind in TYPES:
-            headers,_=inventory(client,day,kind)
-            wid=prepare_window(conn,day,kind,headers,refresh)
-            manifests[kind]=(wid,headers)
-        attempted=0
-        while attempted<max_documents:
-            task=claim(conn,day)
-            if task is None:
-                break
-            wid,kind,expected=task
-            attempted+=1
-            try:
-                bundle,taxes=get_bundle(client,day,kind,expected)
-                save_bundle(conn,wid,kind,expected,day,bundle,taxes)
-            except Exception as exc:
-                fail_claim(conn,wid,expected.id,exc)
-                if isinstance(exc,BudgetExceeded) or getattr(exc,"status",None) in (401,403,429):
-                    return status_rows(conn,day)
-        for row in status_rows(conn,day):
-            kind=row["kind"]
-            if row["complete"]!=row["expected"] or row["pending"] or row["processing"] or row["errors"]:
-                continue
-            wid,original=manifests[kind]
-            try:
-                latest,_=inventory(client,day,kind)
-            except BudgetExceeded:
-                break
-            if latest!=original:
-                prepare_window(conn,day,kind,latest)
-                continue
-            finish_window(conn,wid,day,kind,latest)
-        return status_rows(conn,day)
+    manifests={}
+    for kind in TYPES:
+        headers,_=inventory(client,day,kind)
+        wid=prepare_window(conn,day,kind,headers,refresh)
+        manifests[kind]=(wid,headers)
+    attempted=0
+    while attempted<max_documents:
+        task=claim(conn,day)
+        if task is None:
+            break
+        wid,kind,expected=task
+        attempted+=1
+        try:
+            bundle,taxes=get_bundle(client,day,kind,expected)
+            save_bundle(conn,wid,kind,expected,day,bundle,taxes)
+        except Exception as exc:
+            fail_claim(conn,wid,expected.id,exc)
+            if isinstance(exc,BudgetExceeded) or getattr(exc,"status",None) in (401,403,429):
+                return status_rows(conn,day)
+    for row in status_rows(conn,day):
+        kind=row["kind"]
+        if row["complete"]!=row["expected"] or row["pending"] or row["processing"] or row["errors"]:
+            continue
+        wid,original=manifests[kind]
+        try:
+            latest,_=inventory(client,day,kind)
+        except BudgetExceeded:
+            break
+        if latest!=original:
+            prepare_window(conn,day,kind,latest)
+            continue
+        finish_window(conn,wid,day,kind,latest)
+    return status_rows(conn,day)
