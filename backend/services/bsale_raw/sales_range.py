@@ -126,10 +126,13 @@ class RangeResult:
         return all(row.complete for row in self.days) and self.stop_reason is None
 
 
-def run_range(conn,client,start,end,*,max_documents=50,recheck=False,emit=print):
-    """Each date is attempted once per run; pending dates remain visible and resumable.
-    API inventory/DB failures stop the range; document-level errors do not block
-    unrelated dates. Authentication/rate limit errors stop ALL further requests.
+def run_range(conn,client,start,end,*,max_documents=50,recheck=False,emit=print,single_batch=False):
+    """Drain eligible documents per day within a run-wide budget by default.
+
+    The batch size is not a daily cap unless single_batch is explicitly set.
+    Pending/blocked dates remain resumable; document-level failures do not block
+    unrelated dates or spin on the same ID. Inventory/DB errors and auth/rate
+    limit errors stop the run. No separate HTTP budgets between batches.
     """
     if not 1<=max_documents<=50:
         raise ValueError("Invalid per-day document batch")
@@ -146,7 +149,8 @@ def run_range(conn,client,start,end,*,max_documents=50,recheck=False,emit=print)
                 stop=client.stop_reason or "BUDGET"
                 break
             try:
-                _process_day_locked(conn,client,row.day,max_documents,False,emit=emit)
+                _process_day_locked(conn,client,row.day,max_documents,False,emit=emit,
+                                    drain_day=not single_batch)
                 processed+=1
                 current=read_progress(conn,row.day,row.day)[0]
                 emit(compact_day(current))
@@ -160,5 +164,11 @@ def run_range(conn,client,start,end,*,max_documents=50,recheck=False,emit=print)
             if client.stop_reason:
                 stop=client.stop_reason
                 break
+            if not client.can_continue:
+                # Exhaustion between logical GETs may not have raised an
+                # exception yet. Report an explicit pause if work remains.
+                break
         progress=read_progress(conn,start,end)
+        if stop is None and not all(row.complete for row in progress) and not client.can_continue:
+            stop=client.stop_reason or "BUDGET"
     return RangeResult(progress,processed,skipped,stop)

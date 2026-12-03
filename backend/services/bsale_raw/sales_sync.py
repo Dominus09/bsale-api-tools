@@ -149,7 +149,7 @@ def prepare_window(conn,day,kind,headers,refresh=False):
         return wid
 
 
-def claim(conn,day):
+def claim(conn,day,exclude_ids=()):
     with transaction(conn) as cur:
         cur.execute("""SELECT q.window_id,w.document_type_id,q.document_id,q.expected_state,
                 q.expected_client_id,q.expected_amount
@@ -157,8 +157,9 @@ def claim(conn,day):
             WHERE w.company_id=%s AND w.office_id=%s AND w.emission_date=%s AND w.document_type_id=ANY(%s)
             AND w.status='loading' AND q.active AND q.status IN ('pending','error')
             AND (q.retry_at IS NULL OR q.retry_at<=clock_timestamp())
+            AND NOT (q.document_id=ANY(%s::bigint[]))
             ORDER BY q.attempts,w.document_type_id,q.document_id
-            LIMIT 1 FOR UPDATE OF q""",(COMPANY,OFFICE,day,list(TYPES)))
+            LIMIT 1 FOR UPDATE OF q""",(COMPANY,OFFICE,day,list(TYPES),list(exclude_ids)))
         row=cur.fetchone()
         if row is None:
             return None
@@ -362,8 +363,15 @@ def process_day(conn,client,day,max_documents=25,refresh=False,*,emit=None):
         return _process_day_locked(conn,client,day,max_documents,refresh,emit=emit)
 
 
-def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=None):
-    """Internal worker. Caller MUST hold company_worker on this connection."""
+def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=None,drain_day=False):
+    """Internal worker. Caller MUST hold company_worker on this connection.
+
+    The pilot retains a hard per-call document cap. The range runner may drain
+    every eligible ID in the discovered manifest, in logical batches of at
+    most max_documents, using the same HTTP budget, lock and short transactions.
+    Each ID is claimed at most once per day/pass, even if retry_at expires.
+    A failed or newly changed manifest remains visible for a subsequent pass.
+    """
     if not 1<=max_documents<=50:
         raise ValueError("Document batch outside pilot limits")
     manifests={}
@@ -376,14 +384,25 @@ def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=No
     if emit:
         emit(f"{day} | INVENTARIO LISTO | docs={sum(len(h) for _,h in manifests.values())}")
     attempted=0
-    while attempted<max_documents:
-        task=claim(conn,day)
+    seen=set()
+    discovered=sum(len(h) for _,h in manifests.values())
+    attempt_limit=discovered if drain_day else min(max_documents,discovered)
+    while attempted<attempt_limit:
+        # Do not claim a document if the run-wide budget is already exhausted.
+        if not getattr(client,"can_continue",True):
+            break
+        task=claim(conn,day,seen)
         if task is None:
             break
         wid,kind,expected=task
+        seen.add(expected.id)
         attempted+=1
+        batch=(attempted-1)//max_documents+1
+        in_batch=(attempted-1)%max_documents+1
         if emit:
-            emit(f"{day} | DOC {expected.id} | tipo={kind} | intento lote {attempted}/{max_documents}")
+            if in_batch==1:
+                emit(f"{day} | LOTE {batch} | total intentados antes={attempted-1} | inventario={discovered}")
+            emit(f"{day} | DOC {expected.id} | tipo={kind} | lote {batch} {in_batch}/{max_documents} | intentados dia={attempted}")
         try:
             bundle,taxes=fetch_stable_bundle(client,day,kind,expected,emit)
             save_bundle(conn,wid,kind,expected,day,bundle,taxes)

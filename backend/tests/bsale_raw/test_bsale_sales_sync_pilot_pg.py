@@ -219,7 +219,7 @@ def test_range_resumes_and_recheck_preserves_unchanged(conn,api,monkeypatch):
         can_continue=True
         stop_reason=None
     client=Client()
-    first=r.run_range(conn,client,prior,DAY,max_documents=1,emit=lambda s:None)
+    first=r.run_range(conn,client,prior,DAY,max_documents=1,emit=lambda s:None,single_batch=True)
     assert not first.complete and first.days[0].complete
     assert first.days[1].stored==1 and first.days[1].expected==3
     seen.clear()
@@ -329,3 +329,67 @@ def test_recovered_http_429_pauses_before_next_get():
     with pytest.raises(m.BudgetExceeded):
         client.get_json("x")
     assert raw.calls==1
+
+
+def test_range_drains_81_documents_in_two_batches_without_reinventory(conn,api,monkeypatch):
+    from backend.services.bsale_raw import sales_range as r
+    api.rows={1:{},6:{i:Header(i,0,77,Decimal(11900)) for i in range(1000,1081)},9:{}}
+    inventory_calls=[]
+    orig=api.inventory
+    def inv(client,day,kind):
+        inventory_calls.append((day,kind))
+        return orig(client,day,kind)
+    monkeypatch.setattr(m,"inventory",inv)
+    class Client:
+        can_continue=True
+        stop_reason=None
+    logs=[]
+    result=r.run_range(conn,Client(),DAY,DAY,emit=logs.append)
+    assert result.complete
+    assert result.days[0].stored==result.days[0].expected==81
+    assert len(api.calls)==len(set(api.calls))==81
+    assert len(inventory_calls)==6 # three manifests, three final checks
+    assert any("| LOTE 2 |" in line for line in logs)
+    assert sum("CONCILIACION FINAL" in line for line in logs)==1
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.sales_document_meta")==(81,)
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.document_change_log")==(0,)
+
+
+def test_range_drains_other_documents_but_never_reclaims_error_in_same_pass(conn,api,monkeypatch):
+    from backend.services.bsale_raw import sales_range as r
+    api.failed={201}
+    orig=m.fail_claim
+    def immediate_retry(connection,wid,doc_id,exc):
+        orig(connection,wid,doc_id,exc)
+        with connection,connection.cursor() as cur:
+            cur.execute("UPDATE bsale_raw.sales_sync_documents SET retry_at=clock_timestamp() WHERE window_id=%s AND document_id=%s",(wid,doc_id))
+    monkeypatch.setattr(m,"fail_claim",immediate_retry)
+    class Client:
+        can_continue=True
+        stop_reason=None
+    result=r.run_range(conn,Client(),DAY,DAY,max_documents=1,emit=lambda s:None)
+    assert not result.complete and result.days[0].stored==2 and result.days[0].errors==1
+    assert api.calls==[101,201,301]
+    api.failed.clear()
+    result=r.run_range(conn,Client(),DAY,DAY,max_documents=1,emit=lambda s:None)
+    assert result.complete and api.calls==[101,201,301,201]
+
+
+def test_range_shared_budget_stops_between_batches_and_resumes(conn,api,monkeypatch):
+    from backend.services.bsale_raw import sales_range as r
+    original=api.get_bundle
+    class HTTP:
+        def get_json(self,*a,**kw):
+            return {}
+    client=r.RangeClient(HTTP(),max_gets=2)
+    def fetch(c,day,kind,expected):
+        c.get_json("fixture")
+        return original(c,day,kind,expected)
+    monkeypatch.setattr(m,"get_bundle",fetch)
+    first=r.run_range(conn,client,DAY,DAY,max_documents=1,emit=lambda s:None)
+    assert not first.complete and first.days[0].stored==2
+    assert first.days[0].pending==1 and first.days[0].processing==first.days[0].errors==0
+    assert client.remaining==0 and first.stop_reason=="BUDGET"
+    next_client=r.RangeClient(HTTP(),max_gets=20)
+    second=r.run_range(conn,next_client,DAY,DAY,max_documents=1,emit=lambda s:None)
+    assert second.complete and api.calls==[101,201,301]
