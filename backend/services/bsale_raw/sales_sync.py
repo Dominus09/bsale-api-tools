@@ -23,6 +23,11 @@ from backend.services.bsale_raw.core.store import PgRawTx, advisory_lock_keys
 from backend.services.bsale_raw.core.snapshot import SnapshotValidationError
 
 MAX_LOGICAL_GETS=350
+MAX_WINDOW_DOCS=250  # Pilot safeguard: larger days require partitioned verification.
+
+
+class WindowTooLarge(RuntimeError):
+    pass
 
 
 class BudgetExceeded(RuntimeError):
@@ -85,8 +90,10 @@ def company_worker(conn):
 
 
 def validate_manifest(headers):
+    if len(headers)>MAX_WINDOW_DOCS:
+        raise WindowTooLarge('Pilot window requires subdivision')
     for key,h in headers.items():
-        if key!=h.id or key<=0 or h.state not in (0,1) or h.amount is None:
+        if key!=h.id or key<=0 or h.state not in (0,1) or h.amount is None or not h.amount.is_finite():
             raise SnapshotValidationError("Inventory has missing or invalid mandatory header fields")
 
 
@@ -297,7 +304,11 @@ def finish_window(conn,wid,day,kind,headers):
         bad=[]
         if raw_ids==headers.keys():
             for expected in headers.values():
-                if not verify_stored_document(cur,wid,expected,kind,day):
+                try:
+                    ok=verify_stored_document(cur,wid,expected,kind,day)
+                except (TypeError,ValueError,KeyError,AttributeError):
+                    ok=False
+                if not ok:
                     bad.append(expected.id)
         else:
             bad=sorted(headers.keys()-raw_ids)
