@@ -21,6 +21,27 @@ HISTORY_END = date(2026, 12, 31)
 DAY = timedelta(days=1)
 
 
+class CronBudget(RangeClient):
+    """One sequential worker, one session, one deadline across all phases."""
+    def __init__(self, client, bucket):
+        super().__init__(client, max_seconds=600, max_gets=550)
+        self.started = self.deadline - 600
+        self.bucket = bucket
+        self.history_started = False
+
+    def begin_history(self, now):
+        if self.history_started or not self.can_continue or not 1 <= now.hour < 6:
+            return
+        until_six = (now.replace(hour=6, minute=0, second=0, microsecond=0) - now).total_seconds()
+        self.deadline = min(self.deadline, self.started + until_six)
+        if not self.can_continue:
+            return
+        # Keep the token balance and all previous GETs, including retries in session stats.
+        self.bucket.config = RateLimitConfig(3.0, 1)
+        self.remaining += 1100
+        self.history_started = True
+
+
 def plan(conn, now):
     """Use Chilean calendar dates as Bsale emission labels, not UTC instants."""
     today = now.date()
@@ -63,6 +84,12 @@ def tick(conn, budget, now, emit=print):
     for day, mode in plan(conn, now):
         if not budget.can_continue:
             break
+        if mode == "HISTORICO" and not budget.history_started:
+            budget.begin_history(now)
+            if not budget.can_continue:
+                break
+            emit(f"HISTORICO | limite local={budget.bucket.config.requests_per_second:g} req/s"
+                 f" | GET restantes={budget.remaining}")
         try:
             _process_day_locked(conn, budget, day, 50, drain_day=True,
                                 provisional=mode == "HOY")
@@ -91,13 +118,13 @@ def main(argv=None):
                     raise RuntimeError("Unexpected database")
             with company_worker(conn):
                 source = source_company()
-                limiters = CompanyRateLimiters(
-                    lambda _: PriorityRateLimiter(TokenBucket(RateLimitConfig(1.0, 1))))
+                bucket = TokenBucket(RateLimitConfig(1.0, 1))
+                limiters = CompanyRateLimiters(lambda _: PriorityRateLimiter(bucket))
                 client = build_company_client(source, limiters, RequestPriority.P6_CLIENTS_CONFIG,
                                               connect_timeout=5, read_timeout=20, max_attempts=2)
                 with closing(client.session):
                     try:
-                        return tick(conn, RangeClient(client, max_seconds=600, max_gets=550), now)
+                        return tick(conn, CronBudget(client, bucket), now)
                     finally:
                         stats = client.session.stats
                         print(f"BC | HTTP={stats.requests} | 429={stats.http_429} | 5xx={stats.http_5xx}")

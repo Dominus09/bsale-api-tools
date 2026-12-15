@@ -154,8 +154,11 @@ migraciones, secretos adicionales ni cambios a OC, stock o legacy.
   runner de rangos si hay correcciones conocidas de cabecera.
 - Lock de ventas por empresa compartido con cargas manuales. Si está ocupado
   se omite el turno. Antes de una carga manual larga conviene pausar la tarea.
-  Tope local de 1 solicitud/s, 550 GET lógicos o 600 segundos para iniciar
-  consultas. Los reintentos pueden extender una consulta. Otras tareas de
+  HOY, CIERRE y REVISION usan 1 solicitud/s y hasta 550 GET lógicos.
+  Solo al entrar en HISTORICO entre 01:00 y 06:00 de Santiago se sube a
+  3 solicitudes/s y 1650 GET totales por turno, descontando el consumo previo.
+  Se mantienen el límite conjunto de 600 segundos, la sesión y el corte por 429.
+  El histórico deja de iniciar consultas a las 06:00. Los reintentos pueden extender una consulta. Otras tareas de
   Bsale consumen cuota aparte. BUDGET conserva avance hasta el próximo turno.
   HTTP 401/403/429, errores persistentes o bloqueos requieren revisar los logs
   y pausar si se repiten. Ante fallas de inventario se interrumpe el turno.
@@ -172,3 +175,13 @@ Para verificar los 730 días ejecutar por separado en el backend tras el cierre.
 python -m backend.jobs.sync_bsale_sales_range --from 2025-01-01 --to 2025-12-31 --status
 python -m backend.jobs.sync_bsale_sales_range --from 2026-01-01 --to 2026-12-31 --status
 ```
+
+### Estabilidad de la cabecera de ventas
+
+Se admite una renovación de firma en urlXml solo entre lecturas HTTPS del
+mismo recurso, con firma Signature, X-Amz-Signature o X-Goog-Signature en
+ambas. La comparación conserva ruta, host, parámetros ajenos a la firma y
+todos los demás campos. No se accede al enlace. RAW y su hash conservan la
+primera cabecera íntegra. Si falta la firma o cambia el recurso, se mantiene
+el reintento y luego el diagnóstico sin valores sensibles. Los registros con
+el nombre del campo por sí solos no identifican el tipo de cambio.

@@ -79,3 +79,34 @@ class CronTests(TestCase):
         read.assert_called_with(None, date(2026, 1, 1), day-7*cron.DAY)
         list(cron.plan(None, datetime(2028, 2, 1, 2)))
         read.assert_called_with(None, date(2026, 1, 1), day)
+
+    @patch.object(cron, "read_progress")
+    @patch.object(cron, "_process_day_locked")
+    def test_history_only_accelerates_once_and_shares_budget(self, process, read):
+        bucket = cron.TokenBucket(cron.RateLimitConfig(1, 1))
+        budget = cron.CronBudget(object(), bucket)
+        deadline = budget.deadline
+        rows = [DayProgress(date(2026, 9, d)) for d in (1, 2)]
+        read.side_effect = lambda conn, start, end: ([DayProgress(start)] if start == end else
+                                                   rows if start.year == 2026 else [])
+        seen = []
+        def consume(*args, **kwargs):
+            seen.append((bucket.config.requests_per_second, budget.remaining))
+            budget.remaining -= 10
+        process.side_effect = consume
+        self.assertEqual(cron.tick(None, budget, self.now, emit=lambda _: None), 0)
+        self.assertEqual(seen, [(1, 550), (1, 540), (3, 1630), (3, 1620)])
+        self.assertEqual(budget.deadline, deadline)
+        self.assertEqual(bucket.config.burst, 1)
+
+    def test_history_cannot_restart_or_run_outside_window(self):
+        for hour, reason in [(0, None), (6, None), (15, None), (1, "HTTP_429_OBSERVED"),
+                             (4, "BUDGET")]:
+            bucket = cron.TokenBucket(cron.RateLimitConfig(1, 1))
+            budget = cron.CronBudget(object(), bucket)
+            budget.stop_reason = reason
+            budget.begin_history(self.now.replace(hour=hour))
+            self.assertEqual((bucket.config.requests_per_second, budget.remaining), (1, 550))
+        budget = cron.CronBudget(object(), bucket)
+        budget.begin_history(self.now.replace(hour=5, minute=59))
+        self.assertAlmostEqual(budget.deadline-budget.started, 60)

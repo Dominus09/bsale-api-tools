@@ -77,3 +77,36 @@ def test_probe_still_rejects_all_header_drift():
         get_bundle(c,DAY,6,expected)
     assert exc.value.fields==("totalAmount",)
     assert c.reads==2
+
+
+@pytest.mark.parametrize("key", ["Signature", "X-Amz-Signature", "X-Goog-Signature"])
+def test_xml_signature_rotation_preserves_raw_header(key):
+    c = Client(6)
+    c.header["urlXml"] = f"https://files.example/a.xml?id=1&{key}=old&Expires=11"
+    original = c.get_json
+    def rotating(url, params=None):
+        value = original(url, params)
+        if c.reads == 2:
+            value["urlXml"] = f"https://files.example/a.xml?id=1&{key}=new&Expires=12"
+        return value
+    c.get_json = rotating
+    expected = parse_header(c.header, day=DAY, document_type=6)
+    bundle, _ = get_bundle(c, DAY, 6, expected)
+    assert bundle.header == c.header
+    assert c.reads == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"urlXml": None}, {"urlXml": "https://files.example/b.xml?id=1&Signature=y"},
+    {"urlXml": "https://other.example/a.xml?id=1&Signature=y"},
+    {"urlXml": "https://files.example/a.xml?id=2&Signature=y"},
+    {"urlXml": "https://files.example/a.xml?id=1"},
+    {"urlXml": "http://files.example/a.xml?id=1&Signature=y"},
+    {"state": 1}, {"taxAmount": 2}, {"totalAmount": 2}, {"ted": "changed"},
+    {"unknown": True}, {"client": {"id": 2}}, {"urlPdf": "other"}
+])
+def test_xml_exception_never_masks_other_changes(change):
+    from backend.jobs.probe_bsale_sales import _same_sales_header
+    before = {"urlXml": "https://files.example/a.xml?id=1&Signature=x", "state": 0}
+    after = {**before, "urlXml": "https://files.example/a.xml?id=1&Signature=y", **change}
+    assert not _same_sales_header(before, after)
