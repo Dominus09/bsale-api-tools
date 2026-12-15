@@ -2,7 +2,7 @@
 
 ## Alcance y decisiones
 Piloto explícito empresa 3 / oficina 1 / tipos activos 1, 6, 9 (boleta, factura, nota de crédito).
-Cargar desde 2026-01-01 hasta el día de corte, después ampliar a 2025 y a todas las oficinas/empresas.
+Recuperar el histórico de Bodega Central de 2025 y 2026. Mantener la sincronización operativa diaria.
 El motor futuro debe ser parametrizable por empresa/oficina/rol documental validado; no reutilizar IDs de tipo entre empresas.
 No borrar, truncar ni reemplazar tablas operativas, crons, OC 33 o consumidores existentes. No reconstruir desde Excel/legacy como fuente.
 Los datos nuevos vendrán de la API a RAW; legacy sirve para comparar, no para certificar. PWA y compras leerán una capa analítica validada.
@@ -144,7 +144,8 @@ migraciones, secretos adicionales ni cambios a OC, stock o legacy.
   todos los documentos guardados. Comprueba errores y bloqueos por separado.
 - Entre las 01:00 y las 05:59 rota una fecha de los últimos siete días por
   ejecución, comenzando por ayer. Con el saldo completa días sin certificar
-  desde 2026-01-01 hasta hace ocho días, más recientes primero y dejando errores
+  desde 2025-01-01 hasta el menor entre hace ocho días y 2026-12-31. Procesa
+  primero las fechas más recientes y deja errores
   y bloqueos al final. Desde las 06:00 intenta cerrar ayer si sigue pendiente.
 - Compara ID, estado, cliente y total. Conserva los documentos sin cambios,
   respeta retry_at y detecta ausencias al conciliar sin borrar RAW. Los cambios
@@ -153,8 +154,11 @@ migraciones, secretos adicionales ni cambios a OC, stock o legacy.
   runner de rangos si hay correcciones conocidas de cabecera.
 - Lock de ventas por empresa compartido con cargas manuales. Si está ocupado
   se omite el turno. Antes de una carga manual larga conviene pausar la tarea.
-  Tope local de 1 solicitud/s, 550 GET lógicos o 600 segundos para iniciar
-  consultas. Los reintentos pueden extender una consulta. Otras tareas de
+  HOY, CIERRE y REVISION usan 1 solicitud/s y hasta 550 GET lógicos.
+  Solo al entrar en HISTORICO entre 01:00 y 06:00 de Santiago se sube a
+  3 solicitudes/s y 1650 GET totales por turno, descontando el consumo previo.
+  Se mantienen el límite conjunto de 600 segundos, la sesión y el corte por 429.
+  El histórico deja de iniciar consultas a las 06:00. Los reintentos pueden extender una consulta. Otras tareas de
   Bsale consumen cuota aparte. BUDGET conserva avance hasta el próximo turno.
   HTTP 401/403/429, errores persistentes o bloqueos requieren revisar los logs
   y pausar si se repiten. Ante fallas de inventario se interrumpe el turno.
@@ -162,3 +166,22 @@ migraciones, secretos adicionales ni cambios a OC, stock o legacy.
 - Verificar días cerrados con sync_bsale_sales_range --status indicando
   --from y --to. Revisar progreso nocturno y errores en Coolify. Si el proceso
   se interrumpe, el siguiente turno recupera los claims según el lock existente.
+
+El límite de años aplica a HISTORICO. HOY, CIERRE y REVISION siguen activos
+al cambiar de año. El 31 de diciembre pasa a revisión al comenzar enero.
+Para verificar los 730 días ejecutar por separado en el backend tras el cierre.
+
+```sh
+python -m backend.jobs.sync_bsale_sales_range --from 2025-01-01 --to 2025-12-31 --status
+python -m backend.jobs.sync_bsale_sales_range --from 2026-01-01 --to 2026-12-31 --status
+```
+
+### Estabilidad de la cabecera de ventas
+
+Se admite una renovación de firma en urlXml solo entre lecturas HTTPS del
+mismo recurso, con firma Signature, X-Amz-Signature o X-Goog-Signature en
+ambas. La comparación conserva ruta, host, parámetros ajenos a la firma y
+todos los demás campos. No se accede al enlace. RAW y su hash conservan la
+primera cabecera íntegra. Si falta la firma o cambia el recurso, se mantiene
+el reintento y luego el diagnóstico sin valores sensibles. Los registros con
+el nombre del campo por sí solos no identifican el tipo de cambio.

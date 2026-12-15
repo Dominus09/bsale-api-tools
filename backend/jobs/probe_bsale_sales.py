@@ -10,6 +10,7 @@ import argparse
 from contextlib import closing
 from datetime import date,datetime,timezone
 import sys
+from urllib.parse import urlsplit
 
 from backend.jobs.audit_bsale_sales import (
     COMPANY,OFFICE,TYPES,amount_value,inventory,parse_header,read_connection,
@@ -87,6 +88,44 @@ class HeaderChangedDuringFetch(SnapshotValidationError):
         return ",".join(self.fields) or "-"
 
 
+# Compare only on the two reads. Never strip anything from the stored RAW payload.
+_XML_AUTH_KEYS = frozenset({
+    "Signature", "Expires", "AWSAccessKeyId", "Key-Pair-Id", "Policy",
+    "X-Amz-Signature", "X-Amz-Date", "X-Amz-Expires", "X-Amz-Credential",
+    "X-Amz-Security-Token", "X-Goog-Signature", "X-Goog-Date", "X-Goog-Expires",
+    "X-Goog-Credential",
+})
+
+
+def _xml_resource(value):
+    if not isinstance(value, str) or any(c.isspace() for c in value):
+        return None
+    try:
+        link = urlsplit(value)
+        if (link.scheme != "https" or not link.hostname or link.username is not None
+                or link.port not in (None, 443) or link.path in ("", "/") or "#" in value):
+            return None
+    except ValueError:
+        return None
+    # Preserve even the order and encoding of non-authentication parameters.
+    params = link.query.split("&")
+    if not any(p.partition("=")[0] in ("Signature", "X-Amz-Signature", "X-Goog-Signature")
+               and p.partition("=")[2] for p in params):
+        return None
+    return value.partition("?")[0], tuple(p for p in params if p.partition("=")[0] not in _XML_AUTH_KEYS)
+
+
+def _same_sales_header(before, after):
+    if payload_hash(before) == payload_hash(after):
+        return True
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    resource = _xml_resource(before.get("urlXml"))
+    if resource is None or resource != _xml_resource(after.get("urlXml")):
+        return False
+    return payload_hash(before) == payload_hash({**after, "urlXml": before["urlXml"]})
+
+
 def get_bundle(client,day,kind,expected):
     spec,child_specs=document_pipeline_spec("documents")
     doc_id=expected.id
@@ -106,7 +145,7 @@ def get_bundle(client,day,kind,expected):
         client,f"{API}/documents/{doc_id}/attributes.json",max_pages=MAX_CHILD_PAGES))
     tax_rows=taxes(client,header,doc_id)
     final_header=client.get_json(path)
-    if payload_hash(final_header)!=payload_hash(header):
+    if not _same_sales_header(header, final_header):
         raise HeaderChangedDuringFetch(header,final_header)
     bundle=make_bundle(company_id=COMPANY,document_id=doc_id,header=header,typed=typed,
         children=children,attributes=attrs,api_fetched_at=fetched_at,children_fetched_at=utc_now())
