@@ -16,7 +16,8 @@ from backend.services.bsale_raw.sales_sync import (
     BudgetExceeded, SalesWorkerBusy, _process_day_locked, company_worker, error_label, transaction,
 )
 
-START = date(2026, 1, 1)
+START = date(2025, 1, 1)
+HISTORY_END = date(2026, 12, 31)
 DAY = timedelta(days=1)
 
 
@@ -41,12 +42,13 @@ def plan(conn, now):
     if recent >= START:
         yield recent, "REVISION"
 
-    end = today - DAY*8
+    # Bound only the historical recovery. Live sales continue across New Year.
+    end = min(HISTORY_END, today - DAY*8)
     pending = []
     # read_progress accepts at most 366 days.
     first = START
     while first <= end:
-        last = min(end, first + DAY*365)
+        last = min(end, date(first.year, 12, 31))
         pending.extend(r for r in read_progress(conn, first, last) if not r.complete)
         first = last + DAY
     # Prefer normal/resumable work over persistent errors and blocked dates.

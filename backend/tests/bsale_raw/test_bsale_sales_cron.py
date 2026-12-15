@@ -18,18 +18,18 @@ class CronTests(TestCase):
         read.return_value = [DayProgress(self.today - cron.DAY)]
         self.assertEqual(list(cron.plan(None, self.now.replace(hour=8)))[1],
                          (date(2026, 12, 14), "CIERRE"))
-        self.assertEqual(list(cron.plan(None, datetime(2026, 1, 1, 1))), [(cron.START, "HOY")])
+        self.assertEqual(list(cron.plan(None, datetime(2025, 1, 1, 1))), [(cron.START, "HOY")])
 
     @patch.object(cron, "read_progress")
     def test_rotation_and_priorities(self, read):
-        read.return_value = [DayProgress(date(2026, 11, 1), 3, 3),
+        read.side_effect = lambda conn, start, end: [] if start.year == 2025 else [DayProgress(date(2026, 11, 1), 3, 3),
                              DayProgress(date(2026, 10, 1), blocked=1),
                              DayProgress(date(2026, 9, 1))]
         for i in range(7):
             steps = list(cron.plan(None, self.now + timedelta(minutes=i*15)))
             self.assertEqual(steps, [(self.today, "HOY"), (self.today-cron.DAY*(i+1), "REVISION"),
                                      (date(2026, 9, 1), "HISTORICO"), (date(2026, 10, 1), "HISTORICO")])
-        read.assert_called_with(None, cron.START, self.today-cron.DAY*8)
+        read.assert_called_with(None, date(2026, 1, 1), self.today-cron.DAY*8)
 
     @patch.object(cron, "read_progress")
     @patch.object(cron, "_process_day_locked")
@@ -56,10 +56,26 @@ class CronTests(TestCase):
         source.assert_not_called()
         connect.return_value.close.assert_called_once()
 
-    @patch.object(cron, "read_progress", return_value=[])
-    def test_cross_year_ranges_are_bounded(self, read):
-        list(cron.plan(None, datetime(2028, 2, 1, 2)))
-        self.assertEqual(read.call_count, 3)
+    @patch.object(cron, "read_progress")
+    def test_only_2025_and_2026_history_but_live_sales_continue(self, read):
+        def all_missing(conn, start, end):
+            return [DayProgress(start + cron.DAY*i) for i in range((end-start).days+1)]
+        read.side_effect = all_missing
+        steps = list(cron.plan(None, datetime(2027, 1, 8, 1)))
+        self.assertEqual(steps[:2], [(date(2027, 1, 8), "HOY"), (date(2027, 1, 7), "REVISION")])
+        self.assertEqual(steps[2:], [(date(2026, 12, 31)-i*cron.DAY, "HISTORICO")
+                                     for i in range(730)])
+        self.assertEqual(read.call_count, 2)
         for call in read.call_args_list:
             _, start, end = call.args
             self.assertLessEqual((end-start).days, 365)
+
+    @patch.object(cron, "read_progress", return_value=[])
+    def test_december_31_transitions_from_live_to_review_to_history(self, read):
+        day = date(2026, 12, 31)
+        self.assertEqual(list(cron.plan(None, datetime(2026, 12, 31, 1)))[0], (day, "HOY"))
+        read.assert_called_with(None, date(2026, 1, 1), day-8*cron.DAY)
+        self.assertEqual(list(cron.plan(None, datetime(2027, 1, 1, 1)))[1], (day, "REVISION"))
+        read.assert_called_with(None, date(2026, 1, 1), day-7*cron.DAY)
+        list(cron.plan(None, datetime(2028, 2, 1, 2)))
+        read.assert_called_with(None, date(2026, 1, 1), day)
