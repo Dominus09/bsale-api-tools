@@ -1005,11 +1005,12 @@ export function startSalesToday(expectedDate: string) {
 export function markSalesAttention(journeyId:number,clientId:number,date:string,status:SalesAttentionStatus,expected:SalesAttentionStatus|null){
   return apiFetch<SalesToday>(`/distribuidora/pwa/sales/journeys/${journeyId}/clients/${clientId}/attention`,{method:"PUT",cache:"no-store",body:JSON.stringify({expected_date:date,status,expected_status:expected})})
 }
-export type SalesClientStats={last_purchase:string|null;days_without_purchase:number|null;purchases_180d:number;purchases_30d:number;billed_30d:number|string}
+export type SalesClientStats={last_purchase:string|null;days_without_purchase:number|null;purchases_180d:number;purchases_30d:number;credits_30d:number;credit_net_30d:number|string|null;credit_gross_30d:number|string;net_30d:number|string|null;gross_30d:number|string}
 export type SalesPortfolioClient=SalesClientStats&{client_id:number;display_name:string;city:string|null;phone:string|null}
-export type SalesPortfolio={items:SalesPortfolioClient[];has_more:boolean;offset:number;date:string;history_from:string;source:string;recovery_days:number}
+export type SalesCoverage={closed:number;expected:number;recent_complete:boolean}
+export type SalesPortfolio={coverage:SalesCoverage;items:SalesPortfolioClient[];has_more:boolean;offset:number;date:string;history_from:string;source:string;recovery_days:number}
 export type SalesProductHistory={variant_id:number;product_name:string|null;product_type:string|null;variant:string|null;sku:string|null;purchases:number;units:number|string;last_purchase:string}
-export type SalesClientProfile={client:{client_id:number;display_name:string;city:string|null;phone:string|null;observations:string|null};stats:SalesClientStats;recent_purchases:{purchase_date:string;document_type_id:number;number:number|null;amount:number|string}[];habitual:SalesProductHistory[];not_recent:SalesProductHistory[];date:string;history_from:string;source:string}
+export type SalesClientProfile={coverage:SalesCoverage;client:{client_id:number;display_name:string;city:string|null;phone:string|null;observations:string|null};stats:SalesClientStats;recent_purchases:{purchase_date:string;document_type_id:number;number:number|null;amount:number|string;net:number|string|null}[];habitual:SalesProductHistory[];not_recent:SalesProductHistory[];date:string;history_from:string;source:string}
 export function getSalesPortfolio(mode:"all"|"inactive"|"no_history",q:string,offset:number,signal?:AbortSignal){
   return apiFetch<SalesPortfolio>("/distribuidora/pwa/sales/clients?"+new URLSearchParams({mode,q,offset:String(offset)}),{cache:"no-store",signal})
 }

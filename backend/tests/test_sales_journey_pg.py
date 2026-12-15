@@ -71,19 +71,35 @@ def database():
             sql=(Path(__file__).resolve().parents[1]/"sql"/"073_sales_simple_attention_PROPOSED.sql").read_text()
             cur.execute(sql);cur.execute(sql)
             cur.execute("""
-                CREATE SCHEMA distribuidora;
-                CREATE TABLE distribuidora.v_sales(document_id bigint PRIMARY KEY,client_id bigint,
-                    emission_date timestamptz,document_type_id integer,is_sale integer,total_amount_sales numeric,number bigint);
-                INSERT INTO distribuidora.v_sales VALUES
-                    (1,101,'2026-09-01 UTC',6,1,100000,11),
-                    (2,101,'2026-10-01 UTC',6,1,120000,12),
-                    (3,102,'2026-11-25 UTC',1,1,25000,13),
-                    (4,104,'2026-11-28 UTC',6,1,500000,14),
-                    (5,101,'2026-11-28 UTC',9,0,0,15);
-                CREATE TABLE distribuidora.document_details(document_id bigint,variant_id bigint,
-                    variant_description text,variant_code text,quantity numeric);
-                INSERT INTO distribuidora.document_details VALUES(1,201,'Botella 1L','SKU201',6),
-                    (2,201,'Botella 1L','SKU201',12),(4,202,'Otro','SKU202',20);
+                CREATE SCHEMA bsale_raw;
+                CREATE TABLE bsale_raw.documents(company_id int,office_id int,bsale_id int,client_id int,
+                    document_type_id int,emission_date date,state int,missing_since timestamptz,
+                    total_amount numeric,payload jsonb,number bigint,version_hash text DEFAULT 'a',
+                    details_complete boolean DEFAULT true);
+                INSERT INTO bsale_raw.documents VALUES
+                    (3,1,1,101,6,'2026-09-01',0,NULL,100000,'{"netAmount":80000}',11),
+                    (3,1,2,101,6,'2026-10-01',0,NULL,120000,'{"netAmount":100000}',12),
+                    (3,1,3,102,1,'2026-11-25',0,NULL,25000,'{"netAmount":21000}',13),
+                    (3,1,4,104,6,'2026-11-28',0,NULL,500000,'{"netAmount":420000}',14),
+                    (3,1,5,101,9,'2026-11-28',0,NULL,1200,'{"netAmount":1000}',15),
+                    (3,1,6,102,9,'2026-11-29',0,NULL,3000,'{"netAmount":2400}',16),
+                    (3,1,7,102,6,'2026-11-30',1,NULL,3000,'{}',17),
+                    (3,2,8,102,6,'2026-11-30',0,NULL,3000,'{}',18),
+                    (1,1,9,102,6,'2026-11-30',0,NULL,3000,'{}',19),
+                    (3,1,10,102,6,'2026-11-30',0,now(),3000,'{}',20);
+                CREATE TABLE bsale_raw.sales_sync_windows(company_id int,office_id int,document_type_id int,
+                    emission_date date,status text);
+                INSERT INTO bsale_raw.sales_sync_windows SELECT 3,1,k,'2026-09-01'::date+i,'complete'
+                    FROM generate_series(0,90) i CROSS JOIN unnest(ARRAY[1,6,9]) k;
+                CREATE TABLE bsale_raw.document_details(company_id int,document_id bigint,variant_id bigint,
+                    document_version_hash text,quantity numeric,payload jsonb);
+                INSERT INTO bsale_raw.document_details VALUES (3,1,201,'a',6,'{}'),(3,2,201,'a',12,'{}'),
+                    (1,2,201,'a',999,'{}'),(3,2,201,'stale',20,'{}'),(3,4,202,'a',20,'{}');
+                CREATE TABLE bsale_raw.document_sellers(company_id int,document_id int,user_id int);
+                CREATE TABLE bsale.clients(company_id int,bsale_id int,nombre_fantasia text,company text,
+                    first_name text,last_name text,city text,municipality text);
+                INSERT INTO bsale.clients(company_id,bsale_id,municipality) VALUES(3,101,' Quellón '),(3,102,'Quellon');
+                INSERT INTO bsale_raw.document_sellers VALUES(3,1,80),(3,2,80),(3,3,59),(3,3,85),(3,5,80),(3,6,59);
                 CREATE TABLE bsale.variants(company_id bigint,bsale_id bigint,product_id bigint,description text,code text);
                 CREATE TABLE bsale.products(company_id bigint,bsale_id bigint,product_type_id bigint,name text);
                 CREATE TABLE bsale.product_types(company_id bigint,bsale_id bigint,name text);
@@ -201,7 +217,15 @@ def test_simple_attention_and_client_tools(service,monkeypatch):
     assert profile["stats"]["purchases_180d"]==2
     assert profile["habitual"][0]["product_type"]=="Bebidas"
     assert profile["not_recent"][0]["variant"]=="1 litro"
-    assert len(profile["recent_purchases"])==2
+    assert len(profile["recent_purchases"])==3
+    assert profile["stats"]["net_30d"]==-1000 and profile["stats"]["purchases_30d"]==0
+    assert profile["habitual"][0]["units"]==18
+    assert profile["coverage"]["closed"]==91
+    assert profile["source"]=="bsale_raw.documents"
+    stats=crm.profile(seller,102)["stats"]
+    assert stats["last_purchase"]==date(2026,11,25)
+    assert stats["net_30d"]==18600 and stats["gross_30d"]==22000 and stats["credits_30d"]==1
+    assert next(x for x in portfolio["items"] if x["client_id"]==102)["net_30d"]==18600
     with pytest.raises(HTTPException) as exc:crm.profile(seller,104)
     assert exc.value.status_code==404
     assert crm.profile(other,104)["stats"]["purchases_30d"]==1
@@ -275,18 +299,26 @@ def test_owner_suggestions_exclude_active_and_deduplicate(service,monkeypatch):
     from backend.services import sales_rutero as routes
     monkeypatch.setenv("AUTH_OWNER_USER_IDS","1")
     with closing(service()) as conn,conn,conn.cursor() as cur:
-        cur.execute("""CREATE SCHEMA bsale_raw;
-            CREATE TABLE bsale_raw.documents(company_id int,office_id int,bsale_id int,client_id int,
-                document_type_id int,emission_date date,state int,missing_since timestamptz);
-            CREATE TABLE bsale_raw.document_sellers(company_id int,document_id int,user_id int);
-            CREATE TABLE bsale.clients(company_id int,bsale_id int,nombre_fantasia text,company text,
-                first_name text,last_name text,city text);
-            INSERT INTO bsale_raw.documents VALUES (3,1,1,101,1,'2026-11-10',0,NULL),
-                (3,1,2,200,6,'2026-11-30',0,NULL),(3,1,3,300,9,'2026-11-20',0,NULL);
-            INSERT INTO bsale_raw.document_sellers VALUES(3,1,80),(3,2,85),(3,2,59),(3,3,89);""")
+        cur.execute("""INSERT INTO bsale_raw.documents VALUES (3,1,52,200,6,'2026-11-30',0,NULL,1200,'{}',52),
+                (3,1,53,300,9,'2026-11-20',0,NULL,1200,'{}',53);
+            INSERT INTO bsale_raw.document_sellers VALUES(3,52,85),(3,52,59),(3,53,89);""")
     result=routes.candidates({"id":1})["items"]
     assert len(result)==1 and result[0]["id"]==200 and result[0]["purchases"]==1
     assert result[0]["codes"]==["vendedor_1","vendedor_3"]
     with pytest.raises(HTTPException) as denied:
         routes.candidates({"id":2})
     assert denied.value.status_code==403
+
+
+def test_quellon_cohorts_and_incomplete_month(service,monkeypatch):
+    from backend.services import sales_rutero as routes
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS","1")
+    with pytest.raises(HTTPException) as denied:
+        routes.quellon({"id":2})
+    assert denied.value.status_code==403
+    rows=routes.quellon({"id":1})["months"]
+    assert len(rows)==3 and rows[1]["retained"]==1
+    assert rows[2]["buyers"]==1 and rows[2]["left"]==1 and rows[2]["added"]==1
+    assert rows[2]["gross"]==20800 and rows[2]["net"]==17600
+    monkeypatch.setattr(svc,"today",lambda:date(2027,1,1))
+    assert "gross" not in routes.quellon({"id":1})["months"][-1]

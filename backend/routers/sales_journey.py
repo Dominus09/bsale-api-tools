@@ -93,3 +93,9 @@ def achao(body: sales_rutero.Schedule, response: Response, user: dict=Depends(re
 def route_candidates(response: Response, user: dict=Depends(require_management_access)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_rutero.candidates(user)
+
+
+@router.get("/distribuidora/sales-management/quellon")
+def route_quellon(response: Response, user: dict=Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_rutero.quellon(user)

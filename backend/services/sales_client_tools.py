@@ -1,4 +1,4 @@
-"""Seller-scoped read-only client tools over the established synchronized sales view.
+"""Seller-scoped read-only client tools over the BC RAW documents.
 
 No fixed sales-person IDs, inferred identity, costs/margins, RAW payload or sales writes.
 The assigned active portfolio is the authorization boundary, including phone-only clients.
@@ -13,24 +13,59 @@ from backend.services import sales_journey as j
 
 HISTORY_DAYS=180
 RECOVERY_DAYS=30
-SOURCE="distribuidora.v_sales"
+SOURCE="bsale_raw.documents"
 NAME="""COALESCE(NULLIF(BTRIM(r.nombre_fantasia),''),NULLIF(BTRIM(r.company),''),
     NULLIF(BTRIM(CONCAT_WS(' ',r.first_name,r.last_name)),''),'Cliente '||r.bsale_id::text)"""
 CITY="COALESCE(NULLIF(BTRIM(r.city),''),r.municipality)"
-DAY="(v.emission_date AT TIME ZONE 'UTC')::date"
+SCOPE = """v.company_id=3 AND v.office_id=1 AND v.state=0 AND v.missing_since IS NULL
+    AND v.document_type_id IN (1,6,9)"""
+NET = "NULLIF(v.payload->>'netAmount','')::numeric"
+
+
+def coverage(cur, start, day):
+    cur.execute("""SELECT count(*) AS days, count(*) FILTER (WHERE emission_date >= %s) AS recent
+        FROM (SELECT emission_date FROM bsale_raw.sales_sync_windows
+              WHERE company_id=3 AND office_id=1 AND document_type_id IN (1,6,9)
+              AND status='complete' AND emission_date BETWEEN %s AND %s
+              GROUP BY emission_date HAVING count(DISTINCT document_type_id)=3) w""",
+                (day-timedelta(days=30), start, day-timedelta(days=1)))
+    row = cur.fetchone()
+    return {"closed": row["days"], "expected": (day-start).days,
+            "recent_complete": row["recent"] == 30}
+
+
+# Include today provisionally. NC reduce values by emission date, never advance recency.
+STATS = """
+    MAX(emission_date) FILTER (WHERE kind<>9) AS last_purchase,
+    COUNT(*) FILTER (WHERE kind<>9) AS purchases_180d,
+    COUNT(*) FILTER (WHERE kind<>9 AND recent) AS purchases_30d,
+    COUNT(*) FILTER (WHERE kind=9 AND recent) AS credits_30d,
+    CASE WHEN COUNT(*) FILTER (WHERE recent AND net IS NULL)=0 THEN
+        COALESCE(SUM(CASE WHEN kind=9 THEN -net ELSE net END) FILTER (WHERE recent),0)
+    END AS net_30d,
+    CASE WHEN COUNT(*) FILTER (WHERE recent AND kind=9 AND net IS NULL)=0 THEN
+        COALESCE(SUM(net) FILTER (WHERE recent AND kind=9),0)
+    END AS credit_net_30d,
+    COALESCE(SUM(gross) FILTER (WHERE recent AND kind=9),0) AS credit_gross_30d,
+    COALESCE(SUM(CASE WHEN kind=9 THEN -gross ELSE gross END) FILTER (WHERE recent),0) AS gross_30d
+"""
+DOCS = f"""SELECT v.client_id,v.emission_date,v.document_type_id AS kind,
+                v.emission_date>%s AS recent, {NET} AS net,v.total_amount AS gross
+           FROM bsale_raw.documents v WHERE {SCOPE} AND v.emission_date BETWEEN %s AND %s"""
+
 
 @contextmanager
 def client_scope(user):
     try:
         with closing(j.get_connection()) as conn, conn.cursor() as cur:
-            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '6s'")
             j._scope(cur,j.uid(user),seller=True)
             j._require_ready(cur)
             link=j._seller_link(cur,j.uid(user))
             if not link:
                 raise HTTPException(403,"Cuenta sin vendedor vinculado.")
-            cur.execute("SELECT to_regclass('distribuidora.v_sales') IS NOT NULL")
+            cur.execute("SELECT to_regclass('bsale_raw.documents') IS NOT NULL")
             if not cur.fetchone()[0]:
                 raise HTTPException(503,"Historial de compras no disponible.")
             yield conn,link[0],j.today()
@@ -52,29 +87,19 @@ def portfolio(user,mode="all",q="",offset=0):
                     AND LOWER(BTRIM(r.vendedor))=%s
                     AND (COALESCE({NAME},'') ILIKE %s OR COALESCE({CITY},'') ILIKE %s
                          OR r.bsale_id::text ILIKE %s)
-            ), history AS (
-                SELECT p.client_id,MAX({DAY}) AS last_purchase,
-                       COUNT(*) AS purchases_180d,
-                       COUNT(*) FILTER (WHERE {DAY}>%s) AS purchases_30d,
-                       COALESCE(SUM(v.total_amount_sales) FILTER(WHERE {DAY}>%s),0) AS billed_30d
-                FROM portfolio p JOIN distribuidora.v_sales v ON v.client_id=p.client_id
-                WHERE v.is_sale=1 AND v.document_type_id IN (1,6)
-                    AND {DAY} BETWEEN %s AND %s
-                GROUP BY p.client_id
-            ), data AS (
-                SELECT p.*,h.last_purchase,COALESCE(h.purchases_180d,0) AS purchases_180d,
-                    COALESCE(h.purchases_30d,0) AS purchases_30d,COALESCE(h.billed_30d,0) AS billed_30d
-                FROM portfolio p LEFT JOIN history h USING(client_id)
+            ), docs AS ({DOCS}), data AS (
+                SELECT p.*, {STATS} FROM portfolio p LEFT JOIN docs d USING(client_id)
+                GROUP BY p.client_id,p.display_name,p.city,p.phone
             )
             SELECT * FROM data WHERE {conditions[mode]}
             ORDER BY last_purchase ASC NULLS LAST,display_name,client_id LIMIT 101 OFFSET %s
-        """,(code,search,search,search,cutoff,cutoff,start,day,*([cutoff] if mode=="inactive" else []),offset))
+        """,(code,search,search,search,cutoff,start,day,*([cutoff] if mode=="inactive" else []),offset))
         rows=[dict(r) for r in cur.fetchall()]
         for row in rows:
             last=row["last_purchase"]
             row["days_without_purchase"]=(day-last).days if last else None
         return {"items":rows[:100],"has_more":len(rows)>100,"offset":offset,"date":day,
-                "history_from":start,"source":SOURCE,"recovery_days":RECOVERY_DAYS}
+                "coverage":coverage(cur,start,day),"history_from":start,"source":SOURCE,"recovery_days":RECOVERY_DAYS}
 
 def profile(user,client_id):
     with client_scope(user) as (conn,code,day),conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -87,30 +112,27 @@ def profile(user,client_id):
             raise HTTPException(404,"Cliente no pertenece a tu cartera activa.")
         start=day-timedelta(days=HISTORY_DAYS-1)
         cutoff=day-timedelta(days=RECOVERY_DAYS)
-        cur.execute(f"""SELECT MAX({DAY}) AS last_purchase,COUNT(*) AS purchases_180d,
-            COUNT(*) FILTER(WHERE {DAY}>%s) AS purchases_30d,
-            COALESCE(SUM(v.total_amount_sales) FILTER(WHERE {DAY}>%s),0) AS billed_30d
-            FROM distribuidora.v_sales v WHERE v.client_id=%s AND v.is_sale=1
-            AND v.document_type_id IN (1,6) AND {DAY} BETWEEN %s AND %s""",
-            (cutoff,cutoff,client_id,start,day))
+        cur.execute(f"""WITH docs AS ({DOCS}) SELECT {STATS} FROM docs WHERE client_id=%s""",
+                    (cutoff,start,day,client_id))
         stats=dict(cur.fetchone())
         last=stats["last_purchase"]
         stats["days_without_purchase"]=(day-last).days if last else None
-        cur.execute(f"""SELECT {DAY} AS purchase_date,v.document_type_id,v.number,
-                     v.total_amount_sales AS amount
-            FROM distribuidora.v_sales v WHERE v.client_id=%s AND v.is_sale=1
-            AND v.document_type_id IN (1,6) AND {DAY} BETWEEN %s AND %s
-            ORDER BY v.emission_date DESC,v.document_id DESC LIMIT 10""",(client_id,start,day))
+        cur.execute(f"""SELECT v.emission_date AS purchase_date,v.document_type_id,v.number,
+                     v.total_amount AS amount,{NET} AS net
+            FROM bsale_raw.documents v WHERE v.client_id=%s AND {SCOPE}
+            AND v.emission_date BETWEEN %s AND %s
+            ORDER BY v.emission_date DESC,v.bsale_id DESC LIMIT 10""",(client_id,start,day))
         recent=[dict(r) for r in cur.fetchall()]
         # Stable SKU identity; catalog labels enrich actual purchase lines. No payload exposed.
         cur.execute(f"""WITH lines AS (
-            SELECT dd.variant_id,MAX(dd.variant_description) AS history_label,MAX(dd.variant_code) AS history_code,
-                COUNT(DISTINCT v.document_id) AS purchases,COALESCE(SUM(dd.quantity),0) AS units,
-                MAX({DAY}) AS last_purchase
-            FROM distribuidora.v_sales v
-            JOIN distribuidora.document_details dd ON dd.document_id=v.document_id
-            WHERE v.client_id=%s AND v.is_sale=1 AND v.document_type_id IN (1,6)
-                AND {DAY} BETWEEN %s AND %s AND dd.variant_id IS NOT NULL AND dd.quantity>0
+            SELECT dd.variant_id,MAX(dd.payload->>'variantDescription') AS history_label,MAX(dd.payload->>'variantCode') AS history_code,
+                COUNT(DISTINCT v.bsale_id) AS purchases,COALESCE(SUM(dd.quantity),0) AS units,
+                MAX(v.emission_date) AS last_purchase
+            FROM bsale_raw.documents v
+            JOIN bsale_raw.document_details dd ON dd.company_id=v.company_id AND dd.document_id=v.bsale_id
+                AND dd.document_version_hash=v.version_hash
+            WHERE v.client_id=%s AND {SCOPE} AND v.details_complete AND v.document_type_id IN (1,6)
+                AND v.emission_date BETWEEN %s AND %s AND dd.variant_id IS NOT NULL AND dd.quantity>0
             GROUP BY dd.variant_id
         ), enriched AS (
             SELECT l.*,p.name AS product_name,pt.name AS product_type,
@@ -125,6 +147,7 @@ def profile(user,client_id):
         products=[dict(r) for r in cur.fetchall()]
         # Show only the most frequently purchased SKUs as suggestions, not assumed lost sales.
         habitual=products[:10]
-        discontinued=[p for p in products if p["purchases"]>=2 and p["last_purchase"]<=cutoff][:10]
-        return {"client":dict(item),"stats":stats,"recent_purchases":recent,"habitual":habitual,
+        cov=coverage(cur,start,day)
+        discontinued=[p for p in products if p["purchases"]>=2 and p["last_purchase"]<=cutoff][:10] if cov["recent_complete"] else []
+        return {"coverage":cov,"client":dict(item),"stats":stats,"recent_purchases":recent,"habitual":habitual,
                 "not_recent":discontinued,"date":day,"history_from":start,"source":SOURCE}

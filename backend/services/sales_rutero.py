@@ -175,3 +175,62 @@ def candidates(user):
                     "items":[dict(zip(fields,row)) for row in cur.fetchall()]}
     except PgError:
         raise HTTPException(503, "No se pudo consultar el histórico de ventas RAW.") from None
+
+
+def quellon(user):
+    """Only compare consecutive certified calendar months. Use current client municipality."""
+    from backend.auth.hierarchy import is_owner
+    if not is_owner(user):
+        raise HTTPException(403, "Solo el propietario puede consultar este resumen.")
+    end = j.today().replace(day=1)
+    start = end
+    for _ in range(3):
+        start = (start - timedelta(days=1)).replace(day=1)
+    try:
+        with closing(j.get_connection()) as conn, conn, conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            cur.execute("SET LOCAL statement_timeout = '8s'")
+            j._scope(cur, j.uid(user), seller=False)
+            cur.execute("""SELECT emission_date FROM bsale_raw.sales_sync_windows
+                WHERE company_id=3 AND office_id=1 AND document_type_id IN (1,6,9)
+                AND emission_date>=%s AND emission_date<%s AND status='complete'
+                GROUP BY emission_date HAVING count(DISTINCT document_type_id)=3""",(start,end))
+            days = {r[0] for r in cur.fetchall()}
+            cur.execute("""SELECT date_trunc('month',d.emission_date)::date, d.client_id,
+                bool_or(d.document_type_id<>9),
+                sum(CASE WHEN d.document_type_id=9 THEN -d.total_amount ELSE d.total_amount END),
+                sum((CASE WHEN d.document_type_id=9 THEN -1 ELSE 1 END) *
+                    NULLIF(d.payload->>'netAmount','')::numeric),
+                bool_and(NULLIF(d.payload->>'netAmount','') IS NOT NULL)
+                FROM bsale_raw.documents d
+                WHERE d.company_id=3 AND d.office_id=1 AND d.document_type_id IN (1,6,9)
+                  AND d.state=0 AND d.missing_since IS NULL AND d.emission_date>=%s AND d.emission_date<%s
+                  AND EXISTS (SELECT 1 FROM bsale.clients c WHERE c.company_id=3 AND c.bsale_id=d.client_id
+                    AND translate(lower(trim(c.municipality)),'ó','o')='quellon')
+                  AND EXISTS (SELECT 1 FROM bsale_raw.document_sellers s
+                    WHERE s.company_id=d.company_id AND s.document_id=d.bsale_id
+                    AND s.user_id IN (85,80,59,89))
+                GROUP BY 1,2""",(start,end))
+            rows = cur.fetchall()
+    except PgError:
+        raise HTTPException(503, "No se pudo consultar la cobertura de Quellón.") from None
+    months = []
+    previous = None
+    while start < end:
+        stop = (start + timedelta(days=32)).replace(day=1)
+        n = sum(start <= day < stop for day in days)
+        result = {"month":start.isoformat()[:7],"closed":n,"expected":(stop-start).days}
+        if n == result["expected"]:
+            group = [r for r in rows if r[0]==start]
+            buyers = {r[1] for r in group if r[2]}
+            result.update(buyers=len(buyers),gross=sum(r[3] for r in group),
+                          net=sum(r[4] for r in group) if all(r[5] for r in group) else None)
+            if previous is not None:
+                result.update(retained=len(buyers & previous), left=len(previous-buyers),
+                              added=len(buyers-previous))
+            previous = buyers
+        else:
+            previous = None
+        months.append(result)
+        start = stop
+    return {"months":months}

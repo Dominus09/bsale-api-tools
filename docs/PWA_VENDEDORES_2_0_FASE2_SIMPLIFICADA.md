@@ -1,10 +1,21 @@
 # Vendedores 2.0 — fase 2 simplificada, prioridad cartera y ventas
 
-Decisión 2 dic: apoyar al vendedor antes que fiscalizar. Se retira de este PR el borrador anterior de GPS, fotos obligatorias, resultados comerciales declarados y cierre. No aplicar antigua 073. Nueva 073 agrega una tabla de marcas de atención, sin GPS, evidencia, motivo ni cierre obligatorio. Visitado/no visitado o contactado/no contactado según canal, con pendiente separado y corrección por estado esperado. Cuenta/jornada propia, fecha servidor, sin writes legacy. Solo online en esta fase. No introducir variables ni R2.
+## Ficha comercial y cobertura RAW
 
-Mi cartera: clientes activos del rutero empresa 3, vinculados al vendedor autenticado; incluye telefónicos no programados. Consulta de solo lectura a distribuidora.v_sales (vista existente empresa 3 oficina 1), sin IDs fijos de vendedores, historial del cliente sin importar vendedor histórico. Facturas/boletas válidas según vista, 180 días; 30+ días desde última compra registrada; sin historial en 180 días no significa nunca compró. Monto facturado bruto, sin NC, no es venta neta. Ficha con últimos 10 documentos, top 10 productos por frecuencia documental, sugerencias de SKU comprados en >=2 documentos y sin compra registrada en 30 días (entre los 30 más frecuentes). Tipo/producto/variante y código de catálogo, fallback explícito. No compartir clientes fuera de cartera ni costos, márgenes, tokens o payload. Sin compras ficticias. No considerar 30 días como clasificación oficial de clientes recuperados.
+Solo clientes activos del vendedor autenticado. Historial de Bodega Central,
+empresa 3, oficina 1, independiente del vendedor histórico. Se leen 180 días
+incluido hoy, con cobertura de 179 días cerrados. Montos de 30 días incluido
+hoy, bruto de total_amount y neto de payload.netAmount, restando NC positivas
+por emisión. El neto faltante no se estima. La última compra y los productos
+usan solo tipos 1 y 6. Se excluyen anulados y ausentes. Cuando faltan días
+de los últimos 30 cerrados se suspenden sugerencias. Sin acceso a costos
+ni payloads completos desde el cliente. No calcular comisiones con esta ficha.
 
-Limitaciones: verificar cobertura, frescura y tiempos de v_sales y detalles en producción antes de uso general; no asumir cobertura RAW de facturas/boletas. Plan futuro: reconciliar con RAW cuando se compruebe completitud, medir frecuencia individual, validar stock/precios y recuperación real por meses, catálogo/ofertas/foco semanal. Sin GPS, fotos, offline persistente, cron nuevo, metas, reportes de control o cierre obligatorio en este piloto. Validar móvil y QA antes de aplicar nueva 073 e integrar. No tocar Choferes, crons, Bodega, app anterior.
+Quellón (solo OWNER) agrupa por comuna actual en bsale.clients y los cuatro
+vendedores de ruta. Compara los tres meses calendario previos, sin montos en
+meses incompletos. Un cliente que vuelve tras un mes no es necesariamente nuevo.
+Validar con el backend de destino lectura RAW y catálogos. Probar la PWA en
+móvil y verificar que la cuenta del vendedor solo vea su cartera.
 
 ## Rutero 2.0 · primer corte
 
@@ -27,5 +38,4 @@ bsale.rutero ni se activan trabajos automáticos.
   90 días cerrados para empresa 3 oficina 1 y vendedores Bsale 85/80/59/89.
   Se muestran clientes fuera del rutero activo, incluidos inactivos identificados.
   Validar sector y día en el editor existente. No asigna por nombre ni escribe
-  en el rutero. No garantiza primera compra histórica. El historial de producto
-  del piloto sigue en la fuente previa hasta migrar métricas y notas de crédito.
+  en el rutero. No garantiza primera compra histórica. La ficha y el historial de producto usan ventas RAW.
