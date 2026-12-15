@@ -393,3 +393,22 @@ def test_range_shared_budget_stops_between_batches_and_resumes(conn,api,monkeypa
     next_client=r.RangeClient(HTTP(),max_gets=20)
     second=r.run_range(conn,next_client,DAY,DAY,max_documents=1,emit=lambda s:None)
     assert second.complete and api.calls==[101,201,301]
+
+
+def test_cron_provisional_then_close_and_detect_changes(conn,api,monkeypatch):
+    from backend.jobs import sync_bsale_sales_cron as cron
+    from backend.services.bsale_raw.sales_range import RangeClient,read_progress
+    budget=RangeClient(object())
+    now=datetime(2026,11,30,15)
+    assert cron.tick(conn,budget,now)==0
+    assert not read_progress(conn,DAY,DAY)[0].complete
+    assert api.calls==[101,201,301]
+    assert cron.tick(conn,budget,now)==0
+    assert api.calls==[101,201,301]
+    api.rows[6][201]=Header(201,1,77,Decimal(11900))
+    api.rows[1][102]=Header(102,0,77,Decimal(11900))
+    monkeypatch.setattr(cron,"plan",lambda *_: [(DAY,"REVISION")])
+    assert cron.tick(conn,budget,datetime(2026,12,1,1))==0
+    assert sorted(api.calls[3:])==[102,201]
+    assert read_progress(conn,DAY,DAY)[0].complete
+    assert fetch_one(conn,"SELECT state FROM bsale_raw.documents WHERE bsale_id=201")==(1,)

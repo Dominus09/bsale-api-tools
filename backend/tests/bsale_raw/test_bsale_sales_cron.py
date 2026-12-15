@@ -1,0 +1,65 @@
+from contextlib import nullcontext
+from datetime import date, datetime, timedelta
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
+
+from backend.jobs import sync_bsale_sales_cron as cron
+from backend.services.bsale_raw.sales_range import DayProgress, RangeClient
+
+
+class CronTests(TestCase):
+    now = datetime(2026, 12, 15, 1)
+    today = now.date()
+
+    @patch.object(cron, "read_progress")
+    def test_local_date_and_catch_up(self, read):
+        read.return_value = [DayProgress(self.today - cron.DAY, 3, 3)]
+        self.assertEqual(list(cron.plan(None, self.now.replace(hour=23))), [(self.today, "HOY")])
+        read.return_value = [DayProgress(self.today - cron.DAY)]
+        self.assertEqual(list(cron.plan(None, self.now.replace(hour=8)))[1],
+                         (date(2026, 12, 14), "CIERRE"))
+        self.assertEqual(list(cron.plan(None, datetime(2026, 1, 1, 1))), [(cron.START, "HOY")])
+
+    @patch.object(cron, "read_progress")
+    def test_rotation_and_priorities(self, read):
+        read.return_value = [DayProgress(date(2026, 11, 1), 3, 3),
+                             DayProgress(date(2026, 10, 1), blocked=1),
+                             DayProgress(date(2026, 9, 1))]
+        for i in range(7):
+            steps = list(cron.plan(None, self.now + timedelta(minutes=i*15)))
+            self.assertEqual(steps, [(self.today, "HOY"), (self.today-cron.DAY*(i+1), "REVISION"),
+                                     (date(2026, 9, 1), "HISTORICO"), (date(2026, 10, 1), "HISTORICO")])
+        read.assert_called_with(None, cron.START, self.today-cron.DAY*8)
+
+    @patch.object(cron, "read_progress")
+    @patch.object(cron, "_process_day_locked")
+    def test_no_new_request_after_budget_or_rate_limit(self, process, read):
+        read.return_value = [DayProgress(self.today)]
+        for reason, code in [("BUDGET", 0), ("HTTP_429_OBSERVED", 1), ("HTTP_401", 1)]:
+            budget = RangeClient(object())
+            def stop(*args, **kwargs):
+                budget.stop_reason = reason
+            process.side_effect = stop
+            self.assertEqual(cron.tick(None, budget, self.now, emit=lambda _: None), code)
+            process.assert_called_once_with(None, budget, self.today, 50, drain_day=True, provisional=True)
+            process.reset_mock()
+
+    @patch.object(cron, "source_company")
+    @patch.object(cron, "company_worker", side_effect=cron.SalesWorkerBusy)
+    @patch.object(cron, "transaction")
+    @patch.object(cron, "get_connection")
+    def test_busy_skips_before_token_or_http(self, connect, transaction, worker, source):
+        cur = MagicMock()
+        cur.fetchone.return_value = ("analytics", self.now)
+        transaction.return_value = nullcontext(cur)
+        self.assertEqual(cron.main(["--apply"]), 0)
+        source.assert_not_called()
+        connect.return_value.close.assert_called_once()
+
+    @patch.object(cron, "read_progress", return_value=[])
+    def test_cross_year_ranges_are_bounded(self, read):
+        list(cron.plan(None, datetime(2028, 2, 1, 2)))
+        self.assertEqual(read.call_count, 3)
+        for call in read.call_args_list:
+            _, start, end = call.args
+            self.assertLessEqual((end-start).days, 365)

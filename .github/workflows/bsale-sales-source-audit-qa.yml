@@ -6,6 +6,8 @@ on:
       - 'backend/jobs/audit_bsale_sales.py'
       - 'backend/jobs/sync_bsale_sales_pilot.py'
       - 'backend/jobs/sync_bsale_sales_range.py'
+      - 'backend/jobs/sync_bsale_sales_cron.py'
+      - 'backend/tests/bsale_raw/test_bsale_sales_cron.py'
       - 'backend/services/bsale_raw/sales_range.py'
       - 'backend/services/bsale_raw/sales_sync.py'
       - 'backend/sql/bsale_raw/proposals/013_sales_sync_pilot_PROPOSED.sql'
@@ -30,7 +32,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest httpx
-      - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_sales_source_audit.py backend/tests/bsale_raw/test_bsale_sales_bundle_probe.py
+      - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_sales_source_audit.py backend/tests/bsale_raw/test_bsale_sales_bundle_probe.py backend/tests/bsale_raw/test_bsale_sales_cron.py
       - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_raw_document_point.py backend/tests/bsale_raw/test_bsale_raw_pipeline.py
   sales-postgres-pilot:
     runs-on: ubuntu-latest
@@ -60,3 +62,4 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest httpx
       - run: python -m pytest -q backend/tests/bsale_raw/test_bsale_sales_sync_pilot_pg.py
+

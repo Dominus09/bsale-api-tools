@@ -122,3 +122,43 @@ ni --recheck para reanudar. --rps 3 sólo tras comprobar métricas y operación.
 QA de día de 81 docs, reintento diferido y presupuesto compartido. La ejecución
 actual del operador no debe interrumpirse por un redeploy. Sin SQL ni variables
 nuevas, sin cambios en crons, OC, stock o PWA. Pendiente prueba en servidor.
+
+## Tarea incremental BC en Coolify
+
+Usar el backend que ya tiene RAW 013 y conexión a analytics. Una vez que
+termine la carga manual y se despliegue el cambio, ejecutar una vez en la
+terminal del contenedor y revisar el resumen antes de activar la tarea.
+
+```sh
+python -m backend.jobs.sync_bsale_sales_cron --apply
+```
+
+Crear una única tarea programada de Coolify con ese mismo comando, frecuencia
+`*/15 * * * *` y timeout de 14 minutos si está disponible. No iniciar otro
+scheduler en FastAPI. Para pausar, desactivar la tarea en Coolify. No requiere
+migraciones, secretos adicionales ni cambios a OC, stock o legacy.
+
+- Cada ejecución consulta la hora de America/Santiago en PostgreSQL. Revisa
+  hoy (provisional, ventanas loading) usando la etiqueta de fecha de emisión
+  Bsale con los filtros UTC existentes. HOY pendiente es normal incluso con
+  todos los documentos guardados. Comprueba errores y bloqueos por separado.
+- Entre las 01:00 y las 05:59 rota una fecha de los últimos siete días por
+  ejecución, comenzando por ayer. Con el saldo completa días sin certificar
+  desde 2026-01-01 hasta hace ocho días, más recientes primero y dejando errores
+  y bloqueos al final. Desde las 06:00 intenta cerrar ayer si sigue pendiente.
+- Compara ID, estado, cliente y total. Conserva los documentos sin cambios,
+  respeta retry_at y detecta ausencias al conciliar sin borrar RAW. Los cambios
+  exclusivos de detalle, impuestos o vendedor con cabecera idéntica requieren
+  refresco explícito. Para fechas antiguas certificadas usar --recheck del
+  runner de rangos si hay correcciones conocidas de cabecera.
+- Lock de ventas por empresa compartido con cargas manuales. Si está ocupado
+  se omite el turno. Antes de una carga manual larga conviene pausar la tarea.
+  Tope local de 1 solicitud/s, 550 GET lógicos o 600 segundos para iniciar
+  consultas. Los reintentos pueden extender una consulta. Otras tareas de
+  Bsale consumen cuota aparte. BUDGET conserva avance hasta el próximo turno.
+  HTTP 401/403/429, errores persistentes o bloqueos requieren revisar los logs
+  y pausar si se repiten. Ante fallas de inventario se interrumpe el turno.
+  Límite heredado de 250 documentos por tipo y fecha.
+- Verificar días cerrados con sync_bsale_sales_range --status indicando
+  --from y --to. Revisar progreso nocturno y errores en Coolify. Si el proceso
+  se interrumpe, el siguiente turno recupera los claims según el lock existente.
