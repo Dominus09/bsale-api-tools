@@ -1016,3 +1016,17 @@ export function getSalesPortfolio(mode:"all"|"inactive"|"no_history",q:string,of
 export function getSalesClientProfile(id:number,signal?:AbortSignal){
   return apiFetch<SalesClientProfile>("/distribuidora/pwa/sales/clients/"+id,{cache:"no-store",signal})
 }
+
+export type SalesCalls = {
+  date: string
+  items: {id:number; name:string; city:string|null; phone:string|null; phone_only:boolean|null;
+          attempts:number; reached:number; last_result:SalesAttentionStatus|null; last_at:string|null}[]
+}
+export function getSalesCalls(signal:AbortSignal) {
+  return apiFetch<SalesCalls>("/distribuidora/pwa/sales/calls", {signal,cache:"no-store"})
+}
+export function recordSalesCall(client_id:number,expected_date:string,status:SalesAttentionStatus,request_id:string) {
+  return apiFetch<SalesCalls>("/distribuidora/pwa/sales/calls", {
+    method:"POST",cache:"no-store",body:JSON.stringify({client_id,expected_date,status,request_id})
+  })
+}

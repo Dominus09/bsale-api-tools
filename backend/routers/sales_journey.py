@@ -67,3 +67,29 @@ def clients(response:Response,mode:Literal["all","inactive","no_history"]="all",
 def client_profile(client_id:int,response:Response,user:dict=Depends(require_seller)):
     response.headers["Cache-Control"]="private, no-store"
     return sales_client_tools.profile(user,client_id)
+
+from backend.services import sales_rutero
+
+
+@router.get("/distribuidora/pwa/sales/calls")
+def phone_list(response: Response, user: dict=Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_rutero.calls(user)
+
+
+@router.post("/distribuidora/pwa/sales/calls")
+def register_call(body: sales_rutero.PhoneCall, response: Response, user: dict=Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_rutero.calls(user, body)
+
+
+@router.put("/distribuidora/sales-management/achao")
+def achao(body: sales_rutero.Schedule, response: Response, user: dict=Depends(require_management_access)):
+    response.headers["Cache-Control"] = "no-store"
+    return sales_rutero.save_schedule(user, body)
+
+
+@router.get("/distribuidora/sales-management/candidates")
+def route_candidates(response: Response, user: dict=Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_rutero.candidates(user)

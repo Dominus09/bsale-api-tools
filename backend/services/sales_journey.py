@@ -95,7 +95,8 @@ def _coordinates(lat, lon):
 
 
 def _agenda(cur, seller_code: str, day: date):
-    # Reuse the exact existing operational weekday rule (including Saturday override).
+    from backend.services import sales_rutero
+    skipped = sales_rutero.skipped_cities(cur, seller_code, day)
     where, params = where_dia_operativo_r(dia_atencion_desde_fecha(day))
     cur.execute(f"""
         SELECT r.bsale_id,
@@ -111,7 +112,11 @@ def _agenda(cur, seller_code: str, day: date):
         ORDER BY COALESCE(r.orden_manual,r.orden_ruta,2147483647),r.bsale_id
     """, (COMPANY_ID, seller_code, *params))
     result = []
-    for i, row in enumerate(cur.fetchall(), 1):
+    for row in cur.fetchall():
+        city = (row[3] or "").strip().lower().replace("é", "e")
+        if city == "melinka" or (row[8] == "terreno" and city in skipped):
+            continue
+        i = len(result) + 1
         lat, lon = _coordinates(row[6], row[7])
         result.append(dict(client_bsale_id=int(row[0]), display_name=row[1], address=row[2],
                            city=row[3], phone=row[4], observations=row[5],
@@ -274,7 +279,9 @@ def _management_state(cur, *, owner: bool, day: date):
     for item in items:
         item["attention_progress"]=(sales_attention.progress(cur,item["journey_id"],item["planned"])
                                     if enabled and item["journey_id"] else None)
-    return {"date":day.isoformat(),"items":items,"eligible_users":_eligible_users(cur) if owner else [],
+    from backend.services import sales_rutero
+    rule = sales_rutero.team(cur,items,day,owner)
+    return {"achao":rule,"date":day.isoformat(),"items":items,"eligible_users":_eligible_users(cur) if owner else [],
             "can_assign":owner,"attention_enabled":enabled}
 
 

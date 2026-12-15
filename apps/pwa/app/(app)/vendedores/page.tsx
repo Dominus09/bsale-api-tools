@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
+import { SalesCallList } from "@/components/sales-calls"
 import { SalesClientTools, SalesProfile } from "@/components/sales-client-tools"
 import { setActiveModuleId } from "@/lib/modules"
 import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
@@ -20,7 +21,7 @@ export default function VendedoresPage() {
   const [search,setSearch] = useState("")
   const [online,setOnline] = useState(true)
   const starting = useRef(false)
-  const [view,setView]=useState<"agenda"|"clients">("agenda")
+  const [view,setView]=useState<"agenda"|"clients"|"calls">("agenda")
   const [profileId,setProfileId]=useState<number|null>(null)
   const version=useRef(0)
 
@@ -62,6 +63,7 @@ export default function VendedoresPage() {
     }catch(e){setError((e instanceof Error?e.message:"No se confirmó el cambio.")+" Actualiza la agenda antes de reintentar.")}
     finally{starting.current=false;setBusy(false)}
   }
+  if(view==="calls")return <SalesCallList online={online} onBack={()=>setView("agenda")}/>
   if(view==="clients")return <SalesClientTools onBack={()=>setView("agenda")}/>
   if(profileId!=null)return <SalesProfile id={profileId} onBack={()=>setProfileId(null)}/>
   const q=search.trim().toLowerCase()
@@ -81,6 +83,7 @@ export default function VendedoresPage() {
       {!data.planned?<p className="muted">No hay clientes programados para este día en el rutero.</p>:null}</>:null}
       <button type="button" className="btn btn-ghost" disabled={busy||loading||!online} onClick={()=>setRevision(v=>v+1)}>Actualizar agenda</button>
       {data?.seller?<button className="btn btn-primary" style={{width:"100%",marginTop:10}} disabled={!online||busy} onClick={()=>setView("clients")}>Mi cartera · Recuperar clientes</button>:null}
+      {data?.seller?<button className="btn btn-ghost" style={{width:"100%",marginTop:10}} disabled={!online||busy||data.legacy_activity} onClick={()=>setView("calls")}>Llamadas de la semana · Opcionales</button>:null}
       {data?.attention_progress?<><div className="meta-row"><span>Visitados / No visitados</span><strong>{data.attention_progress.visited} / {data.attention_progress.not_visited}</strong></div><div className="meta-row"><span>Contactados / No contactados</span><strong>{data.attention_progress.contacted} / {data.attention_progress.not_contacted}</strong></div><div className="meta-row"><span>Sin marcar</span><strong>{data.attention_progress.pending}</strong></div></>:null}
     </section>
     {data?.seller?<section className="card">

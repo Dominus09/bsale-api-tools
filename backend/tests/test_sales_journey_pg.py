@@ -208,3 +208,85 @@ def test_simple_attention_and_client_tools(service,monkeypatch):
     with closing(service()) as conn,conn.cursor() as cur:
         cur.execute("SELECT estado FROM bsale.visitas ORDER BY id")
         assert cur.fetchall()==[("pendiente",),("visitado",)]
+
+
+def test_calls_are_optional_scoped_repeatable_and_idempotent(service,monkeypatch):
+    from uuid import uuid4
+    from backend.services import sales_rutero as routes
+    user={"id":2}
+    if not svc.get_today(user)["seller"]:
+        svc.assign_seller({"id":1},"vendedor_1",2,None)
+    monkeypatch.setattr(svc,"today",lambda:date(2026,12,2))
+    assert svc.get_today(user)["planned"]==0
+    def call(client=106,status="done",key=None):
+        return routes.PhoneCall(client_id=client,request_id=key or uuid4(),status=status,expected_date=svc.today())
+    first=call(status="not_done")
+    routes.calls(user,first)
+    routes.calls(user,first)
+    rows=routes.calls(user,call())["items"]
+    phone=next(x for x in rows if x["id"]==106)
+    assert phone["attempts"]==2 and phone["reached"]==1 and phone["phone_only"]
+    with pytest.raises(HTTPException) as conflict:
+        routes.calls(user,call(key=first.request_id))
+    assert conflict.value.status_code==409
+    for client in (104,105):
+        with pytest.raises(HTTPException) as denied:
+            routes.calls(user,call(client))
+        assert denied.value.status_code==404
+    routes.calls(user,call(101))
+    assert svc.get_today(user)["journey"] is None
+    assert svc.get_management({"id":1},owner=True)["items"][0]["calls"]==3
+    monkeypatch.setattr(svc,"today",lambda:date(2026,12,7))
+    assert all(x["attempts"]==0 for x in routes.calls(user)["items"])
+    with pytest.raises(HTTPException) as stale:
+        routes.calls(user,first)
+    assert stale.value.status_code==409
+
+
+def test_island_anchor_and_owner(service,monkeypatch):
+    from backend.services import sales_rutero as routes
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS","1")
+    with closing(service()) as conn,conn,conn.cursor() as cur:
+        cur.execute("""INSERT INTO bsale.rutero(company_id,bsale_id,city,tipo_atencion,dia_atencion,vendedor,activo)
+            VALUES (3,501,' Achao ','terreno','Jueves','vendedor_3',true),
+            (3,502,'CURACO DE VÉLEZ','terreno','Jueves','vendedor_3',true),
+            (3,503,'Dalcahue','terreno','Jueves','vendedor_3',true),
+            (3,504,'Melinka ','terreno','Jueves','vendedor_2',true)""")
+        assert len(svc._agenda(cur,"vendedor_3",date(2026,12,24)))==3
+        assert not svc._agenda(cur,"vendedor_2",date(2026,12,24))
+    rule=routes.Schedule(revision=0,anchor_day=date(2026,12,24))
+    with pytest.raises(HTTPException) as denied:
+        routes.save_schedule({"id":2},rule)
+    assert denied.value.status_code==403
+    with pytest.raises(HTTPException) as invalid:
+        routes.save_schedule({"id":1},routes.Schedule(revision=0,anchor_day=DAY))
+    assert invalid.value.status_code==422
+    revision=routes.save_schedule({"id":1},rule)["achao"]["revision"]
+    with pytest.raises(HTTPException) as stale:
+        routes.save_schedule({"id":1},rule)
+    assert stale.value.status_code==409
+    with closing(service()) as conn,conn.cursor() as cur:
+        assert len(svc._agenda(cur,"vendedor_3",date(2027,1,7)))==3
+        assert [r["client_bsale_id"] for r in svc._agenda(cur,"vendedor_3",date(2026,12,31))]==[503]
+    routes.save_schedule({"id":1},routes.Schedule(revision=revision,anchor_day=None))
+
+
+def test_owner_suggestions_exclude_active_and_deduplicate(service,monkeypatch):
+    from backend.services import sales_rutero as routes
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS","1")
+    with closing(service()) as conn,conn,conn.cursor() as cur:
+        cur.execute("""CREATE SCHEMA bsale_raw;
+            CREATE TABLE bsale_raw.documents(company_id int,office_id int,bsale_id int,client_id int,
+                document_type_id int,emission_date date,state int,missing_since timestamptz);
+            CREATE TABLE bsale_raw.document_sellers(company_id int,document_id int,user_id int);
+            CREATE TABLE bsale.clients(company_id int,bsale_id int,nombre_fantasia text,company text,
+                first_name text,last_name text,city text);
+            INSERT INTO bsale_raw.documents VALUES (3,1,1,101,1,'2026-11-10',0,NULL),
+                (3,1,2,200,6,'2026-11-30',0,NULL),(3,1,3,300,9,'2026-11-20',0,NULL);
+            INSERT INTO bsale_raw.document_sellers VALUES(3,1,80),(3,2,85),(3,2,59),(3,3,89);""")
+    result=routes.candidates({"id":1})["items"]
+    assert len(result)==1 and result[0]["id"]==200 and result[0]["purchases"]==1
+    assert result[0]["codes"]==["vendedor_1","vendedor_3"]
+    with pytest.raises(HTTPException) as denied:
+        routes.candidates({"id":2})
+    assert denied.value.status_code==403
