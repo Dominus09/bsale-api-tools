@@ -399,7 +399,7 @@ def test_cron_provisional_then_close_and_detect_changes(conn,api,monkeypatch):
     from backend.jobs import sync_bsale_sales_cron as cron
     from backend.services.bsale_raw.sales_range import RangeClient,read_progress
     budget=RangeClient(object())
-    now=datetime(2026,11,30,15)
+    now=datetime(2026,11,30,0,15)  # Only today in this slot, before nightly review.
     assert cron.tick(conn,budget,now)==0
     assert not read_progress(conn,DAY,DAY)[0].complete
     assert api.calls==[101,201,301]
