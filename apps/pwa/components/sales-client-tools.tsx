@@ -1,0 +1,108 @@
+"use client"
+import {useEffect,useState} from "react"
+import {getSalesPortfolio,getSalesClientProfile,type SalesPortfolio,type SalesClientProfile,type SalesProductHistory} from "@/lib/api"
+
+const money=(n:number|string|null)=>n==null?"Sin neto":new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0}).format(Number(n))
+const fmt=(d:string|null)=>d?d.split("-").reverse().join("/"):"Sin compra registrada"
+const field={width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}
+export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
+  const [gross,setGross]=useState(false)
+  const [profile,setProfile]=useState<SalesClientProfile|null>(null)
+  const [error,setError]=useState("")
+  const [revision,setRevision]=useState(0)
+  useEffect(()=>{
+    const ctrl=new AbortController();setProfile(null);setError("")
+    void getSalesClientProfile(id,ctrl.signal).then(p=>{if(!ctrl.signal.aborted)setProfile(p)}).catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:"Historial no disponible.")})
+    return ()=>ctrl.abort()
+  },[id,revision])
+  function products(rows:SalesProductHistory[]){
+    return rows.length?rows.map(p=><article key={p.variant_id} style={{borderTop:"1px solid var(--border)",padding:"10px 0"}}>
+      <p className="muted">{p.product_type||"Tipo no disponible"}</p>
+      <strong>{p.product_name||p.variant||"Producto sin nombre registrado"}</strong>
+      {p.variant?<p>{p.variant}</p>:null}
+      <p className="muted">{p.sku||"Variante #"+p.variant_id} · {p.purchases} compras · {Number(p.units).toLocaleString("es-CL")} un.</p>
+      <p className="muted">Última compra: {fmt(p.last_purchase)}</p>
+    </article>):<p className="muted">No hay productos que cumplan este criterio en el historial consultado.</p>
+  }
+  return <div style={{display:"grid",gap:12}}>
+    <button className="btn btn-ghost" onClick={onBack}>← Volver</button>
+    {error?<section className="card"><p role="alert">{error}</p><button className="btn" onClick={()=>setRevision(v=>v+1)}>Reintentar</button></section>:null}
+    {!profile&&!error?<section className="card">Consultando historial…</section>:null}
+    {profile?<><section className="card">
+      <p className="module-picker-kicker">Mi cartera · ficha comercial</p>
+      <h2>{profile.client.display_name}</h2><p className="muted">{profile.client.city}</p>
+      {profile.client.phone?<a className="btn btn-ghost" href={"tel:"+profile.client.phone.replace(/[^+\d]/g,"")}>Llamar cliente</a>:null}
+      <div style={{marginTop:14,padding:16,borderRadius:16,background:"linear-gradient(125deg,#50132c,#27141e)",color:"white"}}>
+        <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:8}}>
+          <strong>Últimos 30 días</strong>
+          <div style={{display:"flex",padding:3,borderRadius:30,background:"rgba(0,0,0,.25)"}}>
+          {[false,true].map(b=><button key={String(b)} aria-pressed={gross===b} onClick={()=>setGross(b)}
+            style={{background:gross===b?"white":"transparent",color:gross===b?"#56132b":"white",border:0,borderRadius:25,padding:"10px 16px",fontWeight:650}}>{b?"Bruto":"Neto"}</button>)}</div>
+        </div>
+        <p style={{fontSize:"clamp(1.5rem,7vw,2rem)",fontWeight:750,margin:"16px 0 2px",fontVariantNumeric:"tabular-nums"}}>{money(gross?profile.stats.gross_30d:profile.stats.net_30d)}</p>
+        <span>Venta {gross?"bruta":"neta"} después de NC</span>
+        <div style={{borderTop:"1px solid #ffffff35",paddingTop:12,marginTop:14,fontSize:14}}>
+          {profile.stats.purchases_30d} documentos de venta · {profile.stats.credits_30d} NC por {money(gross?profile.stats.credit_gross_30d:profile.stats.credit_net_30d)}
+        </div>
+        <p style={{fontSize:13,color:"#ffdebb",marginBottom:0}}>{profile.coverage.recent_complete?"Hoy en curso":"Carga parcial · faltan días por conciliar"}</p>
+      </div>
+      <div className="meta-row"><span>Última compra registrada</span><strong>{fmt(profile.stats.last_purchase)}</strong></div>
+      <div className="meta-row"><span>Días desde esa compra</span><strong>{profile.stats.days_without_purchase??"—"}</strong></div>
+      <p className="muted">Bodega Central · Desde {fmt(profile.history_from)} · {profile.coverage.closed}/{profile.coverage.expected} días cerrados conciliados. Incluye las compras del cliente con otros vendedores.</p>
+      {profile.client.observations?<p>{profile.client.observations}</p>:null}
+    </section>
+    <section className="card"><h2>Qué ofrecer</h2><p className="muted">{profile.coverage.recent_complete?"Productos de al menos dos documentos de venta sin compra registrada en 30 días.":"Las sugerencias se habilitan al conciliar los últimos 30 días cerrados."}</p>{profile.coverage.recent_complete&&products(profile.not_recent)}</section>
+    <section className="card"><h2>Productos habituales</h2><p className="muted">Unidades facturadas en los últimos 180 días, sin descontar devoluciones.</p>{products(profile.habitual)}</section>
+    <section className="card"><h2>Últimos documentos</h2>
+      <p className="muted">Montos {gross?"brutos":"netos"} · Las notas de crédito se descuentan en su fecha de emisión.</p>
+      {profile.recent_purchases.length?profile.recent_purchases.map((p,i)=>{
+        const credit=p.document_type_id===9
+        const amount=gross?p.amount:p.net
+        return <div className="meta-row" key={i}><span>{credit?"Nota de crédito":p.document_type_id===6?"Factura":"Boleta"} {p.number??""}<br/><small className="muted">{fmt(p.purchase_date)}</small></span>
+          <strong style={{fontVariantNumeric:"tabular-nums"}}>{money(credit&&amount!=null?-Number(amount):amount)}</strong></div>
+      }):<p className="muted">Sin documentos en la ventana consultada.</p>}
+    </section></>:null}
+  </div>
+}
+export function SalesClientTools({onBack}:{onBack:()=>void}){
+  const [mode,setMode]=useState<"all"|"inactive"|"no_history">("all")
+  const [q,setQ]=useState("")
+  const [search,setSearch]=useState("")
+  const [offset,setOffset]=useState(0)
+  const [data,setData]=useState<SalesPortfolio|null>(null)
+  const [error,setError]=useState("")
+  const [selected,setSelected]=useState<number|null>(null)
+  const [revision,setRevision]=useState(0)
+  useEffect(()=>{
+    const ctrl=new AbortController();setData(null);setError("")
+    void getSalesPortfolio(mode,search,offset,ctrl.signal).then(v=>{if(!ctrl.signal.aborted)setData(v)}).catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:"Cartera no disponible.")})
+    return ()=>ctrl.abort()
+  },[mode,search,offset,revision])
+  if(selected!=null)return <SalesProfile id={selected} onBack={()=>setSelected(null)}/>
+  return <div style={{display:"grid",gap:12}}>
+    <button className="btn btn-ghost" onClick={onBack}>← Mi jornada</button>
+    <section className="card" style={{display:"grid",gap:10}}>
+      <p className="module-picker-kicker">Herramientas comerciales</p><h2>Mi cartera</h2>
+      <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+      {([["inactive","Última compra hace 30+ días"],["all","Todos"],["no_history","Sin compra registrada"]] as const).map(([k,label])=><button key={k} aria-pressed={mode===k} className={mode===k?"btn btn-primary":"btn"} onClick={()=>{setMode(k);setOffset(0)}}>{label}</button>)}
+      </div>
+      <form onSubmit={e=>{e.preventDefault();setSearch(q.trim());setOffset(0);setRevision(v=>v+1)}} style={{display:"flex",gap:8}}>
+        <input style={field} value={q} maxLength={100} onChange={e=>setQ(e.target.value)} placeholder="Buscar nombre o comuna" aria-label="Buscar cliente"/><button className="btn" type="submit">Buscar</button>
+      </form>
+      <p className="muted">Bodega Central · Últimos 180 días. {data&&<>Conciliados {data.coverage.closed} de {data.coverage.expected} días cerrados. Hoy en curso.</>}</p>
+      {error?<><p role="alert">{error}</p><button className="btn" onClick={()=>setRevision(v=>v+1)}>Reintentar</button></>:null}
+      {!data&&!error?<p>Consultando clientes…</p>:null}
+      {data?<>{!data.coverage.recent_complete&&<div role="status" className="banner">Carga parcial. Confirma la última compra antes de contactar al cliente.</div>}{!data.items.length?<p className="muted">No hay clientes en este filtro.</p>:null}
+      {data.items.map(c=><article key={c.client_id} style={{border:"1px solid var(--border)",borderRadius:12,padding:12,background:"var(--surface-2)"}}>
+        <strong>{c.display_name}</strong><p className="muted">{c.city||"Sin comuna"} · {c.days_without_purchase==null?"Sin registro en 180 días":c.days_without_purchase+" días sin compra"}</p>
+        <div className="meta-row"><span>Última compra</span><strong>{fmt(c.last_purchase)}</strong></div>
+        <div className="meta-row"><span>Neto con NC · 30 días</span><strong>{money(c.net_30d)}</strong></div>
+        <button className="btn btn-primary btn-compact" onClick={()=>setSelected(c.client_id)}>Ver ficha y productos</button>
+      </article>)}
+      <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
+        <button className="btn" disabled={!offset} onClick={()=>setOffset(n=>Math.max(0,n-100))}>Anterior</button>
+        <button className="btn" disabled={!data.has_more} onClick={()=>setOffset(n=>n+100)}>Siguiente</button>
+      </div></>:null}
+    </section>
+  </div>
+}

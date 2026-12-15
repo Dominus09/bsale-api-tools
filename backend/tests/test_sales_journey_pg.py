@@ -68,6 +68,45 @@ def database():
             sql=(Path(__file__).resolve().parents[1]/"sql"/"072_sales_journey_foundation_PROPOSED.sql").read_text()
             cur.execute(sql)
             cur.execute(sql)
+            sql=(Path(__file__).resolve().parents[1]/"sql"/"073_sales_simple_attention_PROPOSED.sql").read_text()
+            cur.execute(sql);cur.execute(sql)
+            cur.execute("""
+                CREATE SCHEMA bsale_raw;
+                CREATE TABLE bsale_raw.documents(company_id int,office_id int,bsale_id int,client_id int,
+                    document_type_id int,emission_date date,state int,missing_since timestamptz,
+                    total_amount numeric,payload jsonb,number bigint,version_hash text DEFAULT 'a',
+                    details_complete boolean DEFAULT true);
+                INSERT INTO bsale_raw.documents VALUES
+                    (3,1,1,101,6,'2026-09-01',0,NULL,100000,'{"netAmount":80000}',11),
+                    (3,1,2,101,6,'2026-10-01',0,NULL,120000,'{"netAmount":100000}',12),
+                    (3,1,3,102,1,'2026-11-25',0,NULL,25000,'{"netAmount":21000}',13),
+                    (3,1,4,104,6,'2026-11-28',0,NULL,500000,'{"netAmount":420000}',14),
+                    (3,1,5,101,9,'2026-11-28',0,NULL,1200,'{"netAmount":1000}',15),
+                    (3,1,6,102,9,'2026-11-29',0,NULL,3000,'{"netAmount":2400}',16),
+                    (3,1,7,102,6,'2026-11-30',1,NULL,3000,'{}',17),
+                    (3,2,8,102,6,'2026-11-30',0,NULL,3000,'{}',18),
+                    (1,1,9,102,6,'2026-11-30',0,NULL,3000,'{}',19),
+                    (3,1,10,102,6,'2026-11-30',0,now(),3000,'{}',20);
+                CREATE TABLE bsale_raw.sales_sync_windows(company_id int,office_id int,document_type_id int,
+                    emission_date date,status text);
+                INSERT INTO bsale_raw.sales_sync_windows SELECT 3,1,k,'2026-09-01'::date+i,'complete'
+                    FROM generate_series(0,90) i CROSS JOIN unnest(ARRAY[1,6,9]) k;
+                CREATE TABLE bsale_raw.document_details(company_id int,document_id bigint,variant_id bigint,
+                    document_version_hash text,quantity numeric,payload jsonb);
+                INSERT INTO bsale_raw.document_details VALUES (3,1,201,'a',6,'{}'),(3,2,201,'a',12,'{}'),
+                    (1,2,201,'a',999,'{}'),(3,2,201,'stale',20,'{}'),(3,4,202,'a',20,'{}');
+                CREATE TABLE bsale_raw.document_sellers(company_id int,document_id int,user_id int);
+                CREATE TABLE bsale.clients(company_id int,bsale_id int,nombre_fantasia text,company text,
+                    first_name text,last_name text,city text,municipality text);
+                INSERT INTO bsale.clients(company_id,bsale_id,municipality) VALUES(3,101,' Quellón '),(3,102,'Quellon');
+                INSERT INTO bsale_raw.document_sellers VALUES(3,1,80),(3,2,80),(3,3,59),(3,3,85),(3,5,80),(3,6,59);
+                CREATE TABLE bsale.variants(company_id bigint,bsale_id bigint,product_id bigint,description text,code text);
+                CREATE TABLE bsale.products(company_id bigint,bsale_id bigint,product_type_id bigint,name text);
+                CREATE TABLE bsale.product_types(company_id bigint,bsale_id bigint,name text);
+                INSERT INTO bsale.variants VALUES(3,201,301,'1 litro','SKU201');
+                INSERT INTO bsale.products VALUES(3,301,401,'Bebida ejemplo');
+                INSERT INTO bsale.product_types VALUES(3,401,'Bebidas');
+            """)
     return connect
 
 
@@ -146,3 +185,140 @@ def test_scope_rechecked_when_revoked(service):
         with closing(service()) as conn,conn.cursor() as cur:
             cur.execute("UPDATE app.user_apps SET active=true WHERE user_id=2 AND app_code='pwa'")
             conn.commit()
+
+
+def test_simple_attention_and_client_tools(service,monkeypatch):
+    from backend.services import sales_attention as a,sales_client_tools as crm
+    owner={"id":1};seller={"id":2};other={"id":3}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner,"vendedor_1",2,None)
+    if not svc.get_today(other)["seller"]:
+        svc.assign_seller(owner,"vendedor_2",3,None)
+    state=svc.start_today(seller,DAY);jid=state["journey"]["id"]
+    def record(client,status,expected=None,user=seller):
+        return a.record(user,jid,client,a.AttentionInput(expected_date=DAY,status=status,expected_status=expected))
+    first=record(101,"done")
+    assert first["attention_progress"]["visited"]==1 and first["attention_progress"]["pending"]==1
+    assert record(101,"done")["attention_progress"]==first["attention_progress"]
+    assert record(101,"not_done","done")["attention_progress"]["not_visited"]==1
+    with pytest.raises(HTTPException) as exc:record(101,"done")
+    assert exc.value.status_code==409
+    with pytest.raises(HTTPException) as exc:record(101,"done",user=other)
+    assert exc.value.status_code==404
+    assert record(102,"done")["attention_progress"]["contacted"]==1
+    assert svc.get_management(owner,owner=True)["items"][0]["attention_progress"]["not_visited"]==1
+    portfolio=crm.portfolio(seller,"all")
+    assert {x["client_id"] for x in portfolio["items"]}=={101,102,103,106}
+    assert [x["client_id"] for x in crm.portfolio(seller,"inactive")["items"]]==[101]
+    assert {x["client_id"] for x in crm.portfolio(seller,"no_history")["items"]}=={103,106}
+    assert [x["client_id"] for x in crm.portfolio(seller,"all","102")["items"]]==[102]
+    profile=crm.profile(seller,101)
+    assert profile["stats"]["last_purchase"]==date(2026,10,1)
+    assert profile["stats"]["purchases_180d"]==2
+    assert profile["habitual"][0]["product_type"]=="Bebidas"
+    assert profile["not_recent"][0]["variant"]=="1 litro"
+    assert len(profile["recent_purchases"])==3
+    assert profile["stats"]["net_30d"]==-1000 and profile["stats"]["purchases_30d"]==0
+    assert profile["habitual"][0]["units"]==18
+    assert profile["coverage"]["closed"]==91
+    assert profile["source"]=="bsale_raw.documents"
+    stats=crm.profile(seller,102)["stats"]
+    assert stats["last_purchase"]==date(2026,11,25)
+    assert stats["net_30d"]==18600 and stats["gross_30d"]==22000 and stats["credits_30d"]==1
+    assert next(x for x in portfolio["items"] if x["client_id"]==102)["net_30d"]==18600
+    with pytest.raises(HTTPException) as exc:crm.profile(seller,104)
+    assert exc.value.status_code==404
+    assert crm.profile(other,104)["stats"]["purchases_30d"]==1
+    with closing(service()) as conn,conn.cursor() as cur:
+        cur.execute("SELECT estado FROM bsale.visitas ORDER BY id")
+        assert cur.fetchall()==[("pendiente",),("visitado",)]
+
+
+def test_calls_are_optional_scoped_repeatable_and_idempotent(service,monkeypatch):
+    from uuid import uuid4
+    from backend.services import sales_rutero as routes
+    user={"id":2}
+    if not svc.get_today(user)["seller"]:
+        svc.assign_seller({"id":1},"vendedor_1",2,None)
+    monkeypatch.setattr(svc,"today",lambda:date(2026,12,2))
+    assert svc.get_today(user)["planned"]==0
+    def call(client=106,status="done",key=None):
+        return routes.PhoneCall(client_id=client,request_id=key or uuid4(),status=status,expected_date=svc.today())
+    first=call(status="not_done")
+    routes.calls(user,first)
+    routes.calls(user,first)
+    rows=routes.calls(user,call())["items"]
+    phone=next(x for x in rows if x["id"]==106)
+    assert phone["attempts"]==2 and phone["reached"]==1 and phone["phone_only"]
+    with pytest.raises(HTTPException) as conflict:
+        routes.calls(user,call(key=first.request_id))
+    assert conflict.value.status_code==409
+    for client in (104,105):
+        with pytest.raises(HTTPException) as denied:
+            routes.calls(user,call(client))
+        assert denied.value.status_code==404
+    routes.calls(user,call(101))
+    assert svc.get_today(user)["journey"] is None
+    assert svc.get_management({"id":1},owner=True)["items"][0]["calls"]==3
+    monkeypatch.setattr(svc,"today",lambda:date(2026,12,7))
+    assert all(x["attempts"]==0 for x in routes.calls(user)["items"])
+    with pytest.raises(HTTPException) as stale:
+        routes.calls(user,first)
+    assert stale.value.status_code==409
+
+
+def test_island_anchor_and_owner(service,monkeypatch):
+    from backend.services import sales_rutero as routes
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS","1")
+    with closing(service()) as conn,conn,conn.cursor() as cur:
+        cur.execute("""INSERT INTO bsale.rutero(company_id,bsale_id,city,tipo_atencion,dia_atencion,vendedor,activo)
+            VALUES (3,501,' Achao ','terreno','Jueves','vendedor_3',true),
+            (3,502,'CURACO DE VÉLEZ','terreno','Jueves','vendedor_3',true),
+            (3,503,'Dalcahue','terreno','Jueves','vendedor_3',true),
+            (3,504,'Melinka ','terreno','Jueves','vendedor_2',true)""")
+        assert len(svc._agenda(cur,"vendedor_3",date(2026,12,24)))==3
+        assert not svc._agenda(cur,"vendedor_2",date(2026,12,24))
+    rule=routes.Schedule(revision=0,anchor_day=date(2026,12,24))
+    with pytest.raises(HTTPException) as denied:
+        routes.save_schedule({"id":2},rule)
+    assert denied.value.status_code==403
+    with pytest.raises(HTTPException) as invalid:
+        routes.save_schedule({"id":1},routes.Schedule(revision=0,anchor_day=DAY))
+    assert invalid.value.status_code==422
+    revision=routes.save_schedule({"id":1},rule)["achao"]["revision"]
+    with pytest.raises(HTTPException) as stale:
+        routes.save_schedule({"id":1},rule)
+    assert stale.value.status_code==409
+    with closing(service()) as conn,conn.cursor() as cur:
+        assert len(svc._agenda(cur,"vendedor_3",date(2027,1,7)))==3
+        assert [r["client_bsale_id"] for r in svc._agenda(cur,"vendedor_3",date(2026,12,31))]==[503]
+    routes.save_schedule({"id":1},routes.Schedule(revision=revision,anchor_day=None))
+
+
+def test_owner_suggestions_exclude_active_and_deduplicate(service,monkeypatch):
+    from backend.services import sales_rutero as routes
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS","1")
+    with closing(service()) as conn,conn,conn.cursor() as cur:
+        cur.execute("""INSERT INTO bsale_raw.documents VALUES (3,1,52,200,6,'2026-11-30',0,NULL,1200,'{}',52),
+                (3,1,53,300,9,'2026-11-20',0,NULL,1200,'{}',53);
+            INSERT INTO bsale_raw.document_sellers VALUES(3,52,85),(3,52,59),(3,53,89);""")
+    result=routes.candidates({"id":1})["items"]
+    assert len(result)==1 and result[0]["id"]==200 and result[0]["purchases"]==1
+    assert result[0]["codes"]==["vendedor_1","vendedor_3"]
+    with pytest.raises(HTTPException) as denied:
+        routes.candidates({"id":2})
+    assert denied.value.status_code==403
+
+
+def test_quellon_cohorts_and_incomplete_month(service,monkeypatch):
+    from backend.services import sales_rutero as routes
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS","1")
+    with pytest.raises(HTTPException) as denied:
+        routes.quellon({"id":2})
+    assert denied.value.status_code==403
+    rows=routes.quellon({"id":1})["months"]
+    assert len(rows)==3 and rows[1]["retained"]==1
+    assert rows[2]["buyers"]==1 and rows[2]["left"]==1 and rows[2]["added"]==1
+    assert rows[2]["gross"]==20800 and rows[2]["net"]==17600
+    monkeypatch.setattr(svc,"today",lambda:date(2027,1,1))
+    assert "gross" not in routes.quellon({"id":1})["months"][-1]

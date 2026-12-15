@@ -9,14 +9,70 @@ import { getApiBaseUrl } from "@/lib/api-base"
 import { getAuthHeaders } from "@/lib/api"
 import { useAuthMe } from "@/lib/use-auth-me"
 
-type SellerRow={code:string;name:string;user_id:number|null;user_name:string|null;journey_id:number|null;started_at:string|null;planned:number;legacy_activity:boolean}
-type State={date:string;items:SellerRow[];eligible_users:{id:number;name:string}[];can_assign:boolean}
+type SellerRow={calls?:number;reached?:number;code:string;name:string;user_id:number|null;user_name:string|null;journey_id:number|null;started_at:string|null;planned:number;legacy_activity:boolean;attention_progress?:{visited:number;not_visited:number;contacted:number;not_contacted:number;pending:number}|null}
+type Candidates={start:string;end:string;items:{id:number;name:string;city:string|null;last_sale:string;purchases:number;codes:string[];inactive:boolean}[]}
+type State={achao?:{revision:number;anchor_day:string|null}|null;date:string;items:SellerRow[];eligible_users:{id:number;name:string}[];can_assign:boolean}
 const base="/distribuidora/sales-management"
-async function request(path:string,init?:RequestInit):Promise<State>{
+async function request<T=State>(path:string,init?:RequestInit):Promise<T>{
   const response=await fetch(getApiBaseUrl()+base+path,{...init,headers:{...getAuthHeaders(),"Content-Type":"application/json"},cache:"no-store"})
   const body=await response.json().catch(()=>null)
   if(!response.ok)throw new Error(typeof body?.detail==="string"?body.detail:"Error HTTP "+response.status)
-  return body as State
+  return body as T
+}
+
+type Month = {
+  month:string; closed:number; expected:number; buyers?:number; gross?:number; net?:number|null
+  retained?:number; left?:number; added?:number
+}
+const pesos = new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0})
+const monthName = new Intl.DateTimeFormat("es-CL",{month:"long",year:"numeric",timeZone:"UTC"})
+
+function QuellonPanel({date}:{date:string}){
+  const [months,setMonths]=useState<Month[]>([])
+  const [failed,setFailed]=useState(false)
+  const [revision,reload]=useState(0)
+  const [gross,setGross]=useState(true)
+  useEffect(()=>{
+    const controller=new AbortController()
+    setFailed(false)
+    setMonths([])
+    void request<{months:Month[]}>("/quellon",{signal:controller.signal})
+      .then(data=>{if(!controller.signal.aborted)setMonths(data.months)})
+      .catch(()=>{if(!controller.signal.aborted)setFailed(true)})
+    return ()=>controller.abort()
+  },[date,revision])
+  const metric=gross?"gross":"net"
+  const peak=Math.max(1,...months.map(m=>m[metric]??0))
+  return <Card className="overflow-hidden">
+    <CardHeader className="flex flex-wrap items-center justify-between gap-3 sm:flex-row">
+      <div><p className="mb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Bodega Central · Cuatro vendedores de ruta</p>
+        <CardTitle>Quellón · Últimos tres meses cerrados</CardTitle></div>
+      <div className="flex rounded-lg bg-muted p-1">
+        {[true,false].map(v=><Button key={String(v)} variant={v===gross?"default":"ghost"} size="sm" aria-pressed={gross===v} onClick={()=>setGross(v)}>{v?"Bruto":"Neto"}</Button>)}
+      </div>
+    </CardHeader>
+    <CardContent className="space-y-3">
+      {failed?<div role="alert">No se pudo consultar Quellón. <Button variant="outline" onClick={()=>reload(n=>n+1)}>Reintentar</Button></div>:
+       !months.length?<p role="status">Consultando meses conciliados…</p>:null}
+      <div className="grid gap-3 md:grid-cols-3">{months.map((m,i)=>{
+        const amount=m[metric], prior=months[i-1]?.[metric]
+        const change=amount!=null&&prior!=null&&prior>0?(amount/prior-1)*100:null
+        return <article key={m.month} className="rounded-xl border bg-muted/20 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-medium capitalize">{monthName.format(new Date(m.month+"-01T00:00:00Z"))}</h3>
+            {change!=null&&<span className={change<0?"text-sm text-destructive":"text-sm text-emerald-600"}>{change>0?"+":""}{change.toLocaleString("es-CL",{maximumFractionDigits:1})}%</span>}
+          </div>
+          {m.closed!==m.expected?<p className="mt-3 text-sm">Carga parcial · {m.closed}/{m.expected} días conciliados</p>:<>
+          <p className="mt-2 text-2xl font-bold tabular-nums">{amount==null?"Sin monto":pesos.format(amount)}</p>
+          <div className="my-3 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true"><div className="h-full rounded-full bg-primary" style={{width:Math.max(0,(amount??0)/peak)*100+"%"}}/></div>
+          <strong className="text-sm">{m.buyers} clientes con compra</strong>
+          {m.retained!=null&&<p className="mt-1 text-xs leading-5 text-muted-foreground">{m.retained} repitieron · {m.left} dejaron de comprar este mes · {m.added} compraron sin compra el mes anterior</p>}
+          </>}
+        </article>
+      })}</div>
+      <p className="text-xs leading-5 text-muted-foreground">Comuna actual del cliente en Bsale. Montos después de notas de crédito por fecha de emisión. Solo se comparan meses consecutivos conciliados. Los clientes se cuentan por boletas y facturas.</p>
+    </CardContent>
+  </Card>
 }
 
 export default function SalesManagement(){
@@ -27,9 +83,32 @@ export default function SalesManagement(){
   const [loading,setLoading]=useState(false)
   const [saving,setSaving]=useState<string|null>(null)
   const [choices,setChoices]=useState<Record<string,string>>({})
+  const [filter,setFilter]=useState("")
+  const [seller,setSeller]=useState("")
+  const [candidates,setCandidates]=useState<Candidates|null>(null)
+  const visible=candidates?.items.filter(c=>(!seller||c.codes.includes(seller))&&
+    [c.name,c.city,c.id].join(" ").toLowerCase().includes(filter.trim().toLowerCase()))??[]
   const action=useRef(false)
+  async function review(){
+    if(action.current||!state?.can_assign)return
+    action.current=true;setSaving("review");setError("");setCandidates(null)
+    try{setCandidates(await request<Candidates>("/candidates"))}
+    catch(e){setError(e instanceof Error?e.message:"No se pudo cargar la lista.")}
+    finally{action.current=false;setSaving(null)}
+  }
+  async function setCycle(value:string){
+    if(action.current||!state?.can_assign||!state.achao)return
+    if(value&&new Date(value+"T12:00:00Z").getUTCDay()!==4){
+      setError("Selecciona un jueves de visita a Achao y Curaco de Vélez.");return
+    }
+    if(!window.confirm(value?"¿Programar ambos sectores cada 14 días tomando como referencia el "+value+"?":"¿Volver al calendario semanal de ambos sectores?"))return
+    action.current=true;setSaving("cycle");setError("")
+    try{setState(await request<State>("/achao",{method:"PUT",body:JSON.stringify({revision:state.achao.revision,anchor_day:value||null})}))}
+    catch(e){setError(e instanceof Error?e.message:"No se confirmó el cambio.")}
+    finally{action.current=false;setSaving(null)}
+  }
   const load=useCallback(async()=>{
-    setLoading(true);setError("")
+    setLoading(true);setError("");setCandidates(null)
     try{setState(await request("/today"));setChoices({})}
     catch(e){setState(null);setError(e instanceof Error?e.message:"No se pudo cargar el equipo.")}
     finally{setLoading(false)}
@@ -50,16 +129,45 @@ export default function SalesManagement(){
   if(meState==="loading")return <p className="p-4 text-sm text-muted-foreground">Verificando acceso…</p>
   if(!permitted)return <p className="p-4">Acceso restringido a gerencia.</p>
   return <div className="mx-auto max-w-6xl space-y-5 pb-8">
-    <header className="flex flex-wrap items-start justify-between gap-3"><div><p className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground"><Users className="size-4"/> Distribuidora · Piloto Vendedores</p><h1 className="text-2xl font-semibold">Gestión vendedores PWA</h1><p className="text-sm text-muted-foreground">Vinculación de cuentas, agenda diaria e inicio confirmado en terreno.</p></div><Button variant="outline" size="sm" disabled={loading||!!saving} onClick={()=>void load()}><RefreshCw className={"mr-2 size-4 "+(loading?"animate-spin":"")}/>Actualizar</Button></header>
-    <div className="rounded-xl border bg-muted/20 p-4 text-sm text-muted-foreground">Usa el rutero existente de Bodega Central (empresa 3). Solo OWNER puede vincular cuentas activas con perfil Vendedor, PWA, empresa 3 y oficina 1. No asignes una cartera por coincidencia de nombre. El piloto no registra visitas completadas ni ventas y no reemplaza todavía la app anterior.</div>
+    <header className="flex flex-wrap items-start justify-between gap-3"><div><p className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground"><Users className="size-4"/> Ventas en Ruta · Bodega Central</p><h1 className="text-2xl font-semibold">Gestión vendedores PWA</h1><p className="text-sm text-muted-foreground">Vinculación de cuentas, agenda diaria e inicio confirmado en terreno.</p></div><Button variant="outline" size="sm" disabled={loading||!!saving} onClick={()=>void load()}><RefreshCw className={"mr-2 size-4 "+(loading?"animate-spin":"")}/>Actualizar</Button></header>
+    <div className="rounded-xl border bg-muted/20 p-4 text-sm text-muted-foreground">Usa el rutero existente de Bodega Central (empresa 3). Solo OWNER puede vincular cuentas activas con perfil Vendedor, PWA, empresa 3 y oficina 1. No asignes una cartera por coincidencia de nombre. Las marcas de atención son declaraciones simples; no equivalen a ventas Bsale. No utilizar ambas aplicaciones en paralelo.</div>
     {error?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>:null}
     {loading&&!state?<p className="text-sm text-muted-foreground">Consultando…</p>:null}
     {state?<><div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>
-    <Card><CardHeader><CardTitle className="flex items-center gap-2"><CalendarDays className="size-4"/> Jornada {state.date}</CardTitle></CardHeader><CardContent className="overflow-x-auto"><table className="w-full min-w-[720px] text-sm"><thead><tr className="border-b text-left text-muted-foreground"><th className="p-2">Vendedor</th><th className="p-2">Cuenta vinculada</th><th className="p-2">Agenda</th><th className="p-2">Inicio</th><th className="p-2">Vinculación</th></tr></thead><tbody>
-      {state.items.map(row=><tr key={row.code} className="border-b last:border-0"><td className="p-3 font-medium">{row.name}<span className="block text-xs text-muted-foreground">{row.code}</span></td><td className="p-3">{row.user_name||"Sin vincular"}</td><td className="p-3 tabular-nums">{row.planned}</td><td className="p-3">{row.started_at?<Badge variant="outline" className="text-emerald-600">{new Date(row.started_at).toLocaleTimeString("es-CL",{timeZone:"America/Santiago",hour:"2-digit",minute:"2-digit"})}</Badge>:<span className="text-muted-foreground">Sin iniciar</span>}{row.legacy_activity?<p className="text-xs text-amber-600">Actividad en app anterior</p>:null}</td><td className="p-3">{state.can_assign?<div className="flex items-center gap-2"><select aria-label={"Vincular "+row.name} className="max-w-[210px] rounded-md border bg-background p-2 text-sm" disabled={loading||!!saving||!!row.journey_id} value={choices[row.code]??String(row.user_id??"")} onChange={e=>setChoices(old=>({...old,[row.code]:e.target.value}))}><option value="">Sin vincular</option>{row.user_id!=null&&!state.eligible_users.some(u=>u.id===row.user_id)?<option value={String(row.user_id)}>{row.user_name||"Cuenta no elegible"}</option>:null}{state.eligible_users.map(u=><option key={u.id} value={String(u.id)} disabled={state.items.some(r=>r.code!==row.code&&r.user_id===u.id)}>{u.name} (#{u.id})</option>)}</select><Button size="sm" disabled={loading||!!saving||!!row.journey_id||choices[row.code]===undefined||choices[row.code]===String(row.user_id??"")} onClick={()=>void save(row)}>{saving===row.code?"Guardando…":"Guardar"}</Button></div>:<span className="text-xs text-muted-foreground">Solo OWNER</span>}</td></tr>)}
-      {!state.items.length?<tr><td colSpan={5} className="p-5 text-muted-foreground">No hay vendedores activos en el maestro anterior.</td></tr>:null}
+    {state.can_assign&&!loading&&<QuellonPanel date={state.date}/>}
+    {state.can_assign&&<div className="grid gap-4 lg:grid-cols-2">
+      <Card><CardHeader><CardTitle>Erick · Achao y Curaco de Vélez</CardTitle></CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {state.achao?<><p>{state.achao.anchor_day?"Cada 14 días desde el jueves "+state.achao.anchor_day:"Quincena pendiente. Sigue vigente el rutero semanal."}</p>
+        <form key={state.achao.revision} className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void setCycle(String(new FormData(e.currentTarget).get("day")||""))}}>
+          <label>Jueves de visita confirmado<input className="mt-1 block rounded-md border bg-background p-2" type="date" name="day" required defaultValue={state.achao.anchor_day||""}/></label>
+          <Button disabled={loading||!!saving} type="submit">Guardar quincena</Button>
+          {state.achao.anchor_day&&<Button disabled={loading||!!saving} type="button" variant="outline" onClick={()=>void setCycle("")}>Volver a semanal</Button>}
+        </form><p className="text-muted-foreground">Dalcahue conserva su día. Las jornadas iniciadas mantienen su agenda.</p></>:<p>Configuración pendiente de migración 073.</p>}
+      </CardContent></Card>
+      <Card><CardHeader><CardTitle>Compradores fuera del rutero</CardTitle></CardHeader>
+      <CardContent className="space-y-3 text-sm"><p>Últimos 90 días cerrados · Ventas disponibles de los cuatro vendedores. Los resultados pueden cambiar mientras se recupera el histórico.</p>
+        <Button disabled={loading||!!saving} onClick={()=>void review()}>{saving==="review"?"Consultando…":"Revisar sugerencias"}</Button>
+        {candidates&&<p>{candidates.items.length} para revisar · {candidates.start} al {candidates.end}</p>}
+      </CardContent></Card>
+    </div>}
+    {state.can_assign&&candidates&&candidates.items.length>0&&<Card><CardHeader><CardTitle>Posibles incorporaciones</CardTitle></CardHeader>
+      <CardContent><p className="mb-3 text-sm">Revisa el sector y el día en Rutero vendedores. Esta lista no cambia asignaciones.</p>
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <input className="min-w-0 flex-1 rounded-md border bg-background p-2 text-sm" type="search" placeholder="Cliente, ciudad o ID" aria-label="Filtrar sugerencias" value={filter} onChange={e=>setFilter(e.target.value)}/>
+          <select className="rounded-md border bg-background p-2 text-sm" aria-label="Vendedor de ruta" value={seller} onChange={e=>setSeller(e.target.value)}>
+            <option value="">Todos los vendedores</option>{state.items.map(r=><option key={r.code} value={r.code}>{r.name}</option>)}
+          </select>
+          <span role="status" className="text-sm text-muted-foreground">{visible.length} de {candidates.items.length}</span>
+        </div>
+        <div className="max-h-96 overflow-auto"><table className="w-full text-left text-sm"><thead><tr><th>Cliente</th><th>Ciudad</th><th>Última compra</th><th>Documentos</th><th>Vendedor de ruta</th></tr></thead>
+        <tbody>{visible.map(c=><tr key={c.id} className="border-t"><td className="py-2">{c.name} · #{c.id}{c.inactive?" · Inactivo":""}</td><td>{c.city||"—"}</td><td>{c.last_sale}</td><td>{c.purchases}</td><td>{c.codes.map(code=>state.items.find(r=>r.code===code)?.name||code).join(" / ")}</td></tr>)}</tbody></table></div>
+      </CardContent></Card>}
+    <Card><CardHeader><CardTitle className="flex items-center gap-2"><CalendarDays className="size-4"/> Jornada {state.date}</CardTitle></CardHeader><CardContent className="overflow-x-auto"><table className="w-full min-w-[720px] text-sm"><thead><tr className="border-b text-left text-muted-foreground"><th className="p-2">Vendedor</th><th className="p-2">Cuenta vinculada</th><th className="p-2">Agenda</th><th className="p-2">Inicio</th><th className="p-2">Atención</th><th className="p-2">Vinculación</th></tr></thead><tbody>
+      {state.items.map(row=><tr key={row.code} className="border-b last:border-0"><td className="p-3 font-medium">{row.name}<span className="block text-xs text-muted-foreground">{row.code}</span></td><td className="p-3">{row.user_name||"Sin vincular"}</td><td className="p-3 tabular-nums">{row.planned}</td><td className="p-3">{row.started_at?<Badge variant="outline" className="text-emerald-600">{new Date(row.started_at).toLocaleTimeString("es-CL",{timeZone:"America/Santiago",hour:"2-digit",minute:"2-digit"})}</Badge>:<span className="text-muted-foreground">Sin iniciar</span>}{row.legacy_activity?<p className="text-xs text-amber-600">Actividad en app anterior</p>:null}</td><td className="p-3">{row.calls!==undefined&&<p className="text-xs">Llamadas opcionales hoy · {row.reached} contactos de {row.calls} intentos</p>}{row.attention_progress?<div className="text-xs"><p>Visitados: {row.attention_progress.visited} · No visitados: {row.attention_progress.not_visited}</p><p>Contactados: {row.attention_progress.contacted} · No contactados: {row.attention_progress.not_contacted}</p><p>Sin marcar: {row.attention_progress.pending}</p></div>:<span className="text-muted-foreground">—</span>}</td><td className="p-3">{state.can_assign?<div className="flex items-center gap-2"><select aria-label={"Vincular "+row.name} className="max-w-[210px] rounded-md border bg-background p-2 text-sm" disabled={loading||!!saving||!!row.journey_id} value={choices[row.code]??String(row.user_id??"")} onChange={e=>setChoices(old=>({...old,[row.code]:e.target.value}))}><option value="">Sin vincular</option>{row.user_id!=null&&!state.eligible_users.some(u=>u.id===row.user_id)?<option value={String(row.user_id)}>{row.user_name||"Cuenta no elegible"}</option>:null}{state.eligible_users.map(u=><option key={u.id} value={String(u.id)} disabled={state.items.some(r=>r.code!==row.code&&r.user_id===u.id)}>{u.name} (#{u.id})</option>)}</select><Button size="sm" disabled={loading||!!saving||!!row.journey_id||choices[row.code]===undefined||choices[row.code]===String(row.user_id??"")} onClick={()=>void save(row)}>{saving===row.code?"Guardando…":"Guardar"}</Button></div>:<span className="text-xs text-muted-foreground">Solo OWNER</span>}</td></tr>)}
+      {!state.items.length?<tr><td colSpan={6} className="p-5 text-muted-foreground">No hay vendedores activos en el maestro anterior.</td></tr>:null}
     </tbody></table></CardContent></Card></>:null}
   </div>
 }
