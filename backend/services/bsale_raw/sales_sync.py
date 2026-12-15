@@ -27,6 +27,10 @@ MAX_LOGICAL_GETS=350
 MAX_WINDOW_DOCS=250  # Pilot safeguard: larger days require partitioned verification.
 
 
+class SalesWorkerBusy(RuntimeError):
+    """Another session owns the sales lock."""
+
+
 class WindowTooLarge(RuntimeError):
     pass
 
@@ -86,7 +90,7 @@ def company_worker(conn):
     with transaction(conn) as cur:
         cur.execute("SELECT pg_try_advisory_lock(%s,%s)",keys)
         if not cur.fetchone()[0]:
-            raise RuntimeError("Sales worker already active")
+            raise SalesWorkerBusy("Sales worker already active")
     try:
         yield
     finally:
@@ -363,7 +367,7 @@ def process_day(conn,client,day,max_documents=25,refresh=False,*,emit=None):
         return _process_day_locked(conn,client,day,max_documents,refresh,emit=emit)
 
 
-def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=None,drain_day=False):
+def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=None,drain_day=False,provisional=False):
     """Internal worker. Caller MUST hold company_worker on this connection.
 
     The pilot retains a hard per-call document cap. The range runner may drain
@@ -415,6 +419,9 @@ def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=No
         else:
             if emit:
                 emit(f"{day} | DOC {expected.id} | GUARDADO")
+    if provisional:
+        # An intraday snapshot must never certify an open date.
+        return status_rows(conn,day)
     if emit:
         emit(f"{day} | CONCILIACION FINAL")
     for row in status_rows(conn,day):
