@@ -59,9 +59,9 @@ def attention(journey_id:int,client_id:int,body:sales_attention.AttentionInput,r
 
 @router.get("/distribuidora/pwa/sales/clients")
 def clients(response:Response,mode:Literal["all","inactive","no_history"]="all",
-            q:str=Query("",max_length=100),offset:int=Query(0,ge=0,le=10000),user:dict=Depends(require_seller)):
+            sort:Literal["oldest","value","city","drop"]="oldest",q:str=Query("",max_length=100),offset:int=Query(0,ge=0,le=10000),user:dict=Depends(require_seller)):
     response.headers["Cache-Control"]="private, no-store"
-    return sales_client_tools.portfolio(user,mode,q,offset)
+    return sales_client_tools.portfolio(user,mode,q,offset,sort) if sort!="oldest" else sales_client_tools.portfolio(user,mode,q,offset)
 
 @router.get("/distribuidora/pwa/sales/clients/{client_id}")
 def client_profile(client_id:int,response:Response,user:dict=Depends(require_seller)):

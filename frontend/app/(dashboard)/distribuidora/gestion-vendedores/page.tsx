@@ -22,6 +22,8 @@ async function request<T=State>(path:string,init?:RequestInit):Promise<T>{
 
 type Month = {
   month:string; closed:number; expected:number; buyers?:number; gross?:number; net?:number|null
+  sectors?:Record<string,{buyers:number;gross:number;net:number|null}>
+  losses?:{id:number;name:string;route:string|null;sector:string;stopped:boolean;gross:number;net:number|null}[]
   retained?:number; left?:number; added?:number
 }
 const pesos = new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0})
@@ -145,10 +147,17 @@ function QuellonPanel({date}:{date:string}){
           <div className="my-3 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true"><div className="h-full rounded-full bg-primary" style={{width:Math.max(0,(amount??0)/peak)*100+"%"}}/></div>
           <strong className="text-sm">{m.buyers} clientes con compra</strong>
           {m.retained!=null&&<p className="mt-1 text-xs leading-5 text-muted-foreground">{m.retained} repitieron · {m.left} dejaron de comprar este mes · {m.added} compraron sin compra el mes anterior</p>}
+          {Object.entries(m.sectors??{}).map(([label,row])=><p className="mt-2 text-xs" key={label}>{label} · {row.buyers} clientes · {row[metric]==null?"Sin monto":pesos.format(row[metric]!)}</p>)}
+          {m.losses&&<details className="mt-3 text-sm"><summary className="cursor-pointer">Caídas frente al mes anterior</summary>
+            {m.losses.filter(l=>(l[metric]??0)>0).sort((a,b)=>(b[metric]??0)-(a[metric]??0)).map(l=><div key={l.id} className="border-b py-2">
+              <strong>{l.name}</strong> · {pesos.format(-l[metric]!)}
+              <p className="text-xs">{l.sector} · {l.route||"Sin ruta"} · {l.stopped?"Sin compra":"Compró menos en monto"}</p>
+            </div>)}
+          </details>}
           </>}
         </article>
       })}</div>
-      <p className="text-xs leading-5 text-muted-foreground">Comuna actual del cliente en Bsale. Montos después de notas de crédito por fecha de emisión. Solo se comparan meses consecutivos conciliados. Los clientes se cuentan por boletas y facturas.</p>
+      <p className="text-xs leading-5 text-muted-foreground">Comuna actual en Bsale. Sector según el rutero activo o ciudad de Bsale. Las caídas se calculan sobre compradores del mes anterior. Montos después de notas de crédito por fecha de emisión. Solo se comparan meses consecutivos conciliados. Los clientes se cuentan por boletas y facturas.</p>
     </CardContent>
   </Card>
 }

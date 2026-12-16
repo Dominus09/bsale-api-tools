@@ -23,24 +23,27 @@ NET = "NULLIF(v.payload->>'netAmount','')::numeric"
 
 
 def coverage(cur, start, day):
-    cur.execute("""SELECT count(*) AS days, count(*) FILTER (WHERE emission_date >= %s) AS recent
+    cur.execute("""SELECT count(*) AS days, count(*) FILTER (WHERE emission_date >= %s) AS recent, count(*) FILTER (WHERE emission_date >= %s) AS comparison
         FROM (SELECT emission_date FROM bsale_raw.sales_sync_windows
               WHERE company_id=3 AND office_id=1 AND document_type_id IN (1,6,9)
               AND status='complete' AND emission_date BETWEEN %s AND %s
               GROUP BY emission_date HAVING count(DISTINCT document_type_id)=3) w""",
-                (day-timedelta(days=30), start, day-timedelta(days=1)))
+                (day-timedelta(days=30),day-timedelta(days=60), start, day-timedelta(days=1)))
     row = cur.fetchone()
     return {"closed": row["days"], "expected": (day-start).days,
-            "recent_complete": row["recent"] == 30}
+            "comparison_complete": row["comparison"]==60,"recent_complete": row["recent"] == 30}
 
 
-# Include today provisionally. NC reduce values by emission date, never advance recency.
+# Use closed dates through yesterday. NC reduce values by emission date, never advance recency.
 STATS = """
     MAX(emission_date) FILTER (WHERE kind<>9) AS last_purchase,
     COUNT(*) FILTER (WHERE kind<>9) AS purchases_180d,
     CASE WHEN COUNT(*) FILTER (WHERE kind IS NOT NULL AND net IS NULL)=0
         THEN SUM(CASE WHEN kind=9 THEN -net ELSE net END) END AS net_history,
     (ARRAY_AGG(net ORDER BY emission_date DESC,doc_id DESC) FILTER (WHERE kind<>9))[1] AS last_net,
+    CASE WHEN count(*) FILTER(WHERE (recent OR prior) AND net IS NULL)=0
+      THEN COALESCE(sum(CASE WHEN kind=9 THEN -net ELSE net END) FILTER(WHERE prior),0)
+        - COALESCE(sum(CASE WHEN kind=9 THEN -net ELSE net END) FILTER(WHERE recent),0) END AS decline,
     COUNT(*) FILTER (WHERE kind<>9 AND recent) AS purchases_30d,
     COUNT(*) FILTER (WHERE kind=9 AND recent) AS credits_30d,
     CASE WHEN COUNT(*) FILTER (WHERE recent AND net IS NULL)=0 THEN
@@ -53,8 +56,8 @@ STATS = """
     COALESCE(SUM(CASE WHEN kind=9 THEN -gross ELSE gross END) FILTER (WHERE recent),0) AS gross_30d
 """
 DOCS = f"""SELECT v.bsale_id AS doc_id,v.client_id,v.emission_date,v.document_type_id AS kind,
-                v.emission_date>%s AS recent, {NET} AS net,v.total_amount AS gross
-           FROM bsale_raw.documents v WHERE {SCOPE} AND v.emission_date BETWEEN %s AND %s"""
+                v.emission_date>=%s AS recent, v.emission_date >= %s AND v.emission_date < %s AS prior, {NET} AS net,v.total_amount AS gross
+           FROM bsale_raw.documents v WHERE {SCOPE} AND v.emission_date >= %s AND v.emission_date < %s"""
 
 
 @contextmanager
@@ -75,12 +78,16 @@ def client_scope(user):
     except PgError:
         raise HTTPException(503,"No se pudo consultar el historial sincronizado de Bsale.") from None
 
-def portfolio(user,mode="all",q="",offset=0):
+def portfolio(user,mode="all",q="",offset=0,sort="oldest"):
     with client_scope(user) as (conn,code,day),conn.cursor(cursor_factory=RealDictCursor) as cur:
-        start=day-timedelta(days=HISTORY_DAYS-1)
+        start=day-timedelta(days=HISTORY_DAYS)
         cutoff=day-timedelta(days=RECOVERY_DAYS)
         search="%"+q.strip()+"%"
         conditions={"all":"TRUE","inactive":"last_purchase <= %s","no_history":"last_purchase IS NULL"}
+        order={"oldest":"last_purchase ASC NULLS LAST","value":"net_history DESC NULLS LAST",
+               "city":"city ASC NULLS LAST","drop":"decline DESC NULLS LAST"}
+        if sort not in order:
+            raise HTTPException(422,"Orden no válido.")
         if mode not in conditions:
             raise HTTPException(422,"Filtro no válido.")
         cur.execute(f"""
@@ -95,14 +102,17 @@ def portfolio(user,mode="all",q="",offset=0):
                 GROUP BY p.client_id,p.display_name,p.city,p.phone
             )
             SELECT * FROM data WHERE {conditions[mode]}
-            ORDER BY last_purchase ASC NULLS LAST,display_name,client_id LIMIT 101 OFFSET %s
-        """,(code,search,search,search,cutoff,start,day,*([cutoff] if mode=="inactive" else []),offset))
+            ORDER BY {order[sort]},display_name,client_id LIMIT 101 OFFSET %s
+        """,(code,search,search,search,cutoff,cutoff-timedelta(days=30),cutoff,start,day,*([cutoff] if mode=="inactive" else []),offset))
         rows=[dict(r) for r in cur.fetchall()]
         for row in rows:
             last=row["last_purchase"]
             row["days_without_purchase"]=(day-last).days if last else None
+        cov=coverage(cur,start,day)
+        if sort=="drop" and not cov["comparison_complete"]:
+            raise HTTPException(409,"Faltan cierres para comparar dos períodos de 30 días.")
         return {"items":rows[:100],"has_more":len(rows)>100,"offset":offset,"date":day,
-                "coverage":coverage(cur,start,day),"history_from":start,"source":SOURCE,"recovery_days":RECOVERY_DAYS}
+                "coverage":cov,"history_from":start,"source":SOURCE,"recovery_days":RECOVERY_DAYS}
 
 def profile(user,client_id):
     with client_scope(user) as (conn,code,day),conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -113,17 +123,17 @@ def profile(user,client_id):
         item=cur.fetchone()
         if not item:
             raise HTTPException(404,"Cliente no pertenece a tu cartera activa.")
-        start=day-timedelta(days=HISTORY_DAYS-1)
+        start=day-timedelta(days=HISTORY_DAYS)
         cutoff=day-timedelta(days=RECOVERY_DAYS)
         cur.execute(f"""WITH docs AS ({DOCS}) SELECT {STATS} FROM docs WHERE client_id=%s""",
-                    (cutoff,start,day,client_id))
+                    (cutoff,cutoff-timedelta(days=30),cutoff,start,day,client_id))
         stats=dict(cur.fetchone())
         last=stats["last_purchase"]
         stats["days_without_purchase"]=(day-last).days if last else None
         cur.execute(f"""SELECT v.emission_date AS purchase_date,v.document_type_id,v.number,
                      v.total_amount AS amount,{NET} AS net
             FROM bsale_raw.documents v WHERE v.client_id=%s AND {SCOPE}
-            AND v.emission_date BETWEEN %s AND %s
+            AND v.emission_date >= %s AND v.emission_date < %s
             ORDER BY v.emission_date DESC,v.bsale_id DESC LIMIT 10""",(client_id,start,day))
         recent=[dict(r) for r in cur.fetchall()]
         # Stable SKU identity; catalog labels enrich actual purchase lines. No payload exposed.
@@ -135,7 +145,7 @@ def profile(user,client_id):
             JOIN bsale_raw.document_details dd ON dd.company_id=v.company_id AND dd.document_id=v.bsale_id
                 AND dd.document_version_hash=v.version_hash
             WHERE v.client_id=%s AND {SCOPE} AND v.details_complete AND v.document_type_id IN (1,6)
-                AND v.emission_date BETWEEN %s AND %s AND dd.variant_id IS NOT NULL AND dd.quantity>0
+                AND v.emission_date >= %s AND v.emission_date < %s AND dd.variant_id IS NOT NULL AND dd.quantity>0
             GROUP BY dd.variant_id
         ), enriched AS (
             SELECT l.*,p.name AS product_name,pt.name AS product_type,
@@ -151,7 +161,7 @@ def profile(user,client_id):
         # Show only the most frequently purchased SKUs as suggestions, not assumed lost sales.
         habitual=products[:10]
         cov=coverage(cur,start,day)
-        discontinued=[p for p in products if p["purchases"]>=2 and p["last_purchase"]<=cutoff][:10] if cov["recent_complete"] else []
+        discontinued=[p for p in products if p["purchases"]>=2 and p["last_purchase"]<cutoff][:10] if cov["recent_complete"] else []
         cur.execute("SELECT to_regclass('sales.attention_notes') IS NOT NULL AS ready")
         notes=cur.fetchone()["ready"]
         history=[]

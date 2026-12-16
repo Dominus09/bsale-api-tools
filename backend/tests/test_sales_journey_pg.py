@@ -324,6 +324,8 @@ def test_quellon_cohorts_and_incomplete_month(service,monkeypatch):
     assert len(rows)==3 and rows[1]["retained"]==1
     assert rows[2]["buyers"]==1 and rows[2]["left"]==1 and rows[2]["added"]==1
     assert rows[2]["gross"]==20800 and rows[2]["net"]==17600
+    assert rows[2]["losses"][0]["id"]==101
+    assert sum(x["buyers"] for x in rows[2]["sectors"].values())==1
     monkeypatch.setattr(svc,"today",lambda:date(2027,1,1))
     assert "gross" not in routes.quellon({"id":1})["months"][-1]
 
@@ -380,3 +382,18 @@ def test_commercial_plan_and_notes(service,monkeypatch):
     monkeypatch.setattr(svc,"today",lambda:date(2026,12,10))
     assert crm.results(seller)["plan"]["focus"]==""
     assert crm.results(seller)["plan"]["net_goal"]==1000
+
+
+def test_closed_history_and_decline_order(service):
+    from backend.services import sales_client_tools as crm
+    seller={"id":2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller({"id":1},"vendedor_1",2,None)
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO bsale_raw.documents VALUES
+            (3,1,80,101,6,'2026-12-01',0,NULL,999999,'{"netAmount":900000}',80)""")
+    rows=crm.portfolio(seller,sort="value")["items"]
+    assert rows[0]["client_id"]==101 and rows[0]["net_history"]==179000
+    assert rows[0]["last_net"]==100000
+    assert crm.portfolio(seller,sort="drop")["items"][0]["decline"]==1000
+    assert crm.profile(seller,101)["stats"]["last_purchase"]==date(2026,10,1)

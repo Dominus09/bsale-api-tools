@@ -212,10 +212,18 @@ def quellon(user):
                     AND s.user_id IN (85,80,59,89))
                 GROUP BY 1,2""",(start,end))
             rows = cur.fetchall()
+            cur.execute("""SELECT c.bsale_id,COALESCE(NULLIF(trim(c.nombre_fantasia),''),c.company,'Cliente '||c.bsale_id),
+                  translate(lower(trim(COALESCE(NULLIF(r.city,''),c.city,''))),'ó','o'),r.vendedor
+                FROM bsale.clients c
+                LEFT JOIN LATERAL (SELECT city,vendedor FROM bsale.rutero r WHERE r.company_id=3
+                    AND r.activo AND r.bsale_id=c.bsale_id ORDER BY vendedor,city LIMIT 1) r ON true
+                WHERE c.company_id=3 AND translate(lower(trim(c.municipality)),'ó','o')='quellon'""")
+            info = {cid:(name,city,route) for cid,name,city,route in cur.fetchall()}
     except PgError:
         raise HTTPException(503, "No se pudo consultar la cobertura de Quellón.") from None
     months = []
     previous = None
+    prior = {}
     while start < end:
         stop = (start + timedelta(days=32)).replace(day=1)
         n = sum(start <= day < stop for day in days)
@@ -225,9 +233,32 @@ def quellon(user):
             buyers = {r[1] for r in group if r[2]}
             result.update(buyers=len(buyers),gross=sum(r[3] for r in group),
                           net=sum(r[4] for r in group) if all(r[5] for r in group) else None)
+            sectors = {}
+            current = {}
+            for _,cid,bought,gross,net,complete in group:
+                name,city,route = info.get(cid,("Cliente","",None))
+                sector = ("Carretera" if "carretera" in city else "Rural" if "rural" in city
+                          else "Urbano" if city=="quellon" else "Otro o sin sector")
+                item = sectors.setdefault(sector,{"buyers":0,"gross":0,"net":0})
+                item["buyers"] += int(bought)
+                item["gross"] += gross
+                item["net"] = item["net"]+net if complete and item["net"] is not None else None
+                current[cid] = {"id":cid,"name":name,"route":route,"sector":sector,
+                                "gross":gross,"net":net if complete else None}
+            result["sectors"]=sectors
             if previous is not None:
+                losses=[]
+                for cid in previous:
+                    before=prior[cid]
+                    after=current.get(cid,{"gross":0,"net":0})
+                    loss={k:before[k]-after[k] if before[k] is not None and after[k] is not None else None
+                          for k in ("gross","net")}
+                    if any(v is not None and v>0 for v in loss.values()):
+                        losses.append({**before,**loss,"stopped":cid not in buyers})
+                result["losses"]=losses
                 result.update(retained=len(buyers & previous), left=len(previous-buyers),
                               added=len(buyers-previous))
+            prior = current
             previous = buyers
         else:
             previous = None

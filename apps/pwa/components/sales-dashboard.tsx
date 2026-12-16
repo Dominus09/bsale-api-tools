@@ -45,7 +45,7 @@ export function OrderCard({data,orders,expanded=false}:{data:SalesToday;orders:R
     <div className="sales-line"><strong>Pedidos de hoy · BC</strong><button onClick={refresh} aria-label="Actualizar pedidos">↻</button></div>
     {row?<><div className="sales-kpis">
       <div><b>{clp(row.net)}</b>Neto en OC</div><div><b>{row.orders}</b>Órdenes</div><div><b>{row.customers}</b>Clientes</div>
-    </div><small>OC 33 registradas · Sin facturación incluida</small>
+    </div><small>OC 33 registradas · Actualización cada minuto</small>
     <small>{row.synced?"Última sincronización de una OC · "+new Date(row.synced).toLocaleTimeString("es-CL",{timeZone:"America/Santiago",hour:"2-digit",minute:"2-digit"}):"Sin sincronización de OC visible hoy"}</small>
     {!!row.orders&&<details open={expanded}><summary>Ver pedidos</summary>{row.details.map(d=><div key={d.number} className="sales-line"><span>#{d.number} · {data.items.find(c=>c.client_bsale_id===d.client)?.display_name??(d.client?"Cliente "+d.client:"Sin cliente")}</span><b>{clp(d.net)}</b></div>)}</details>}</>:<p role="status">{changed?"Cambió el día. Actualiza la agenda.":failed?"Pedidos no disponibles. Reintenta con ↻.":"Consultando órdenes…"}</p>}
   </section>
@@ -92,12 +92,14 @@ export function Catalog(){
     return ()=>{clearTimeout(timer);c.abort()}
   },[q])
   return <section className="card"><h2>Catálogo · Bodega Central</h2>
+    <p className="muted">Precio bruto de referencia · Ruta/Web 13. Confirma la lista para clientes con condiciones especiales.</p>
     <input maxLength={80} value={q} placeholder="Producto, variante o código" aria-label="Buscar producto" onChange={e=>search(e.target.value)}/>
     {!data?<p>{error?"Catálogo no disponible.":"Buscando…"}</p>:<>
     {data.more&&<p>Primeros 50 resultados. Escribe más para acotar.</p>}
     {!data.items.length&&<p>Sin coincidencias.</p>}
     {data.items.map(p=><article key={p.id} style={{padding:"10px 0",borderBottom:"1px solid var(--border)"}}>
       <small className="muted">{p.category} · {p.code}</small><b>{p.name}</b> {p.description}
+      <div>{p.route_price!=null?clp(p.route_price):"Precio por confirmar"}</div>
       <small>{p.units_per_box? p.units_per_box+" un./caja · ":""}{p.available==null?"Stock por confirmar":p.available+" un. disponibles · "+new Date(p.api_fetched_at!).toLocaleTimeString("es-CL",{timeZone:"America/Santiago"})}</small>
     </article>)}</>}
   </section>

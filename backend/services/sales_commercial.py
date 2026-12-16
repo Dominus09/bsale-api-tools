@@ -95,12 +95,13 @@ def catalog(user, query):
     with client_scope(user) as (conn,_,day), conn.cursor(cursor_factory=RealDictCursor) as cur:
         term = "%"+query.strip()+"%"
         cur.execute("""SELECT v.bsale_id AS id,p.name,t.name AS category,v.description,v.code,
-                v.units_per_box, s.api_fetched_at,
+                v.units_per_box, s.api_fetched_at, route.price_gross AS route_price,
                 CASE WHEN s.api_fetched_at BETWEEN now()-interval '2 hours' AND now()
                      THEN s.quantity_available END AS available
             FROM bsale.variants v JOIN bsale.products p ON p.company_id=3 AND p.bsale_id=v.product_id
             JOIN bsale_raw.variants rv ON rv.company_id=3 AND rv.bsale_id=v.bsale_id
             LEFT JOIN bsale.product_types t ON t.company_id=3 AND t.bsale_id=p.product_type_id
+            LEFT JOIN bsale.variant_prices route ON route.company_id=3 AND route.variant_id=v.bsale_id AND route.price_list_id=13
             LEFT JOIN bsale_raw.stocks s ON s.company_id=3 AND s.office_id=1 AND s.variant_id=v.bsale_id
             WHERE v.company_id=3 AND rv.state=0 AND rv.missing_since IS NULL
               AND concat_ws(' ',p.name,v.description,v.code,v.bar_code) ILIKE %s
