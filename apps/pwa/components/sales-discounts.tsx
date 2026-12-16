@@ -127,7 +127,7 @@ function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:i
           <strong>{island?"Melinka":"Ruta Facturas"}</strong>
           <div className="sales-actions">{[false,true].map(value=><button key={String(value)} aria-pressed={net===value} onClick={()=>basis(value)}>{value?"Neto":"Bruto"}</button>)}</div>
         </div>
-        <QuoteCard key={product.id} item={product} kind={kind} p={p} catalog={catalog} net={net} island={island} now={now}
+        <QuoteCard key={product.id} suggestions={mix} item={product} kind={kind} p={p} catalog={catalog} net={net} island={island} now={now}
           counts={c} setCounts={set} profile={profile} ordered={ordered} reason={mix.find(row=>row.product.id===selection)?.reason}>
           {kind&&inputs[kind]}
         </QuoteCard>
@@ -184,7 +184,7 @@ function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:i
 
 function Proposal(props:Props){
   const {action,day}=props
-  const {pack}=useField()
+  const {pack,buyers}=useField()
   const [chosen,choose]=useState(props.clientId??0)
   const clients=useMemo(()=>[...(pack?.portfolio.items??[])].sort((a,b)=>a.display_name.localeCompare(b.display_name,"es")),[pack])
   const client=clients.find(r=>r.client_id===chosen)
@@ -200,7 +200,7 @@ function Proposal(props:Props){
       {clients.map(c=><option key={c.client_id} value={c.client_id}>{c.display_name} · {c.city} · {c.client_id}</option>)}
     </select>}
     {chosen>0&&client&&!profile&&<small className="muted">{error?"Sin historial disponible. Busca un producto para cotizar.":"Buscando sugerencias…"}</small>}
-    <Calculator {...props} key={customer} p={action.policy} profile={profile} customer={customer} city={client?.city}
+    <Calculator {...props} ordered={props.ordered??buyers?.has(customer)} key={customer} p={action.policy} profile={profile} customer={customer} city={client?.city}
       blocked={!props.profile&&chosen>0&&!client}/>
     <Recovery {...props}/>
     <details className="sales-detail">

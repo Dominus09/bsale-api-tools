@@ -5,12 +5,12 @@ import {read,save,sameLogin,type Login} from "@/lib/sales-storage"
 import {santiagoDay} from "@/lib/sales-field"
 
 type Pack={catalog:FieldCatalog;portfolio:SalesPortfolio;at:number}
-const Field=createContext<{agenda?:SalesToday|null;pack:Pack|null;login:Login|null;status:string;publications:SalesPublications|null;client:number;choose:(n:number)=>void;refresh:()=>void}>({
+const Field=createContext<{buyers?:ReadonlySet<number>;agenda?:SalesToday|null;pack:Pack|null;login:Login|null;status:string;publications:SalesPublications|null;client:number;choose:(n:number)=>void;refresh:()=>void}>({
   pack:null,login:null,status:"",publications:null,client:0,choose:()=>{},refresh:()=>{}
 })
 export const useField=()=>useContext(Field)
 export const profileKey=(seller:string,id:number)=>"profile:"+seller+":"+id
-export function FieldProvider({login,day,online,children}:{login:Login|null;day:SalesToday|null;online:boolean;children:React.ReactNode}){
+export function FieldProvider({login,day,online,children,buyers}:{buyers?:ReadonlySet<number>;login:Login|null;day:SalesToday|null;online:boolean;children:React.ReactNode}){
   const [pack,set]=useState<Pack|null>(null)
   const [status,message]=useState("")
   const [client,choose]=useState(0)
@@ -103,7 +103,7 @@ export function FieldProvider({login,day,online,children}:{login:Login|null;day:
     return ()=>{ctrl.abort();clearInterval(timer)}
   },[login,seller,date,online,rev])
   const current=pack?.catalog.seller===seller&&pack?.catalog.date===date?pack:null
-  return <Field.Provider value={{login,agenda:day,pack:current,status,publications:publications?.seller===seller?publications:null,client,choose,refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
+  return <Field.Provider value={{buyers,login,agenda:day,pack:current,status,publications:publications?.seller===seller?publications:null,client,choose,refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
 }
 export function Preparation(){
   const {status,refresh,pack}=useField()

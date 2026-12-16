@@ -2,7 +2,7 @@
 import {useEffect,useMemo,useRef,useState,type ReactNode} from "react"
 import type {FieldCatalog,FieldProduct,SalesClientProfile} from "@/lib/api"
 import {quoteAmounts,quoteTerms,type Counts,type DiscountPolicy,type LineKind} from "@/lib/discounts"
-import {available,bonusFormat,currentPrice,fold,santiagoDay,suggestedQuantity,units,type suggestedMix} from "@/lib/sales-field"
+import {available,bonusFormat,currentPrice,fold,productLine,santiagoDay,suggestedQuantity,units,type suggestedMix} from "@/lib/sales-field"
 import {ProductPhoto,clp} from "./sales-dashboard"
 import {CopyProduct} from "./sales-barcode"
 
@@ -84,13 +84,14 @@ function PresentationView({data,valid,close}:{data:Presentation;valid:boolean;cl
   </dialog>
 }
 
-type Card=Base&{item:FieldProduct;reason?:string;profile?:SalesClientProfile;ordered?:boolean
+type Card=Base&{suggestions:Mix;item:FieldProduct;reason?:string;profile?:SalesClientProfile;ordered?:boolean
   p:DiscountPolicy;kind:LineKind|null;counts:Counts;setCounts:(c:Counts)=>void;children:ReactNode}
 const countLabel=(kind:LineKind,n:number)=>n+" "+(kind==="bottles"?"un.":kind==="flour"?"cj. equiv.":n===1?"caja":"cajas")
 
-export function QuoteCard({catalog,item,reason,profile,ordered,p,kind,counts,setCounts,children,island,net,now}:Card){
+export function QuoteCard({suggestions,catalog,item,reason,profile,ordered,p,kind,counts,setCounts,children,island,net,now}:Card){
   const [shown,present]=useState<{data:Presentation;key:string}|null>(null)
   const [review,confirm]=useState("")
+  const [lastStep,remember]=useState<{from:Counts;to:Counts}|null>(null)
   const [changed,alertChanged]=useState(false)
   const stock=available(item,now)
   const price=currentPrice(item,island,net,now)
@@ -98,9 +99,12 @@ export function QuoteCard({catalog,item,reason,profile,ordered,p,kind,counts,set
   const terms=kind?quoteTerms(p,counts,kind):null
   const rate=terms?.rate??0
   const line=terms?.line
-  const prices=price==null?null:quoteAmounts(price,size,rate)
-  const missing=kind==="volume"&&size?counts.volume*size:kind&&kind!=="bottles"&&kind!=="flour"&&size?size:1
-  const ready=stock!=null&&stock>=Math.max(1,missing)
+  const byCase=kind==="boxes"||kind==="packs"||kind==="volume"
+  const fullSize=size&&size>0&&Number.isSafeInteger(size)?size:null
+  const quoteSize=fullSize&&stock!=null&&stock>=fullSize?fullSize:null
+  const prices=price==null?null:quoteAmounts(price,quoteSize,rate)
+  const required=byCase?(fullSize??Infinity)*(kind==="volume"?Math.max(1,counts.volume):1):1
+  const ready=stock!=null&&stock>=required
   const suggestion=kind&&reason&&!ordered?suggestedQuantity(item,kind,stock,profile):null
   const key=JSON.stringify([item.id,price,net,island,size,counts,rate,kind,stock])
   function show(){
@@ -122,7 +126,15 @@ export function QuoteCard({catalog,item,reason,profile,ordered,p,kind,counts,set
   const next=terms?.next
   const step=extra&&bonus?bonus:next
   const action=step&&kind&&price!=null&&ready&&
-    (step===bonus||kind!=="volume"||!!size&&stock>=step.counts.volume*size)?step:null
+    (step===bonus||kind!=="volume"||!!size&&(stock??0)>=step.counts.volume*size)?step:null
+  const companion=action&&action!==bonus&&kind&&kind!=="flour"&&kind!=="volume"?
+    suggestions.find(({product,stock})=>{
+      const multiple=kind==="bottles"?1:product.units_per_box
+      return product.id!==item.id&&!!multiple&&multiple>0&&stock>=action.add*multiple&&
+        currentPrice(product,island,net,now)!=null&&productLine(product,p)===kind
+    })?.product:null
+  const addOn=action===bonus?extra:companion
+  const format=(product:FieldProduct)=>[product.name,product.description?.replace(/\s*\(SEC\s*\d+\)\s*$/i,"")].filter(Boolean).join(" ")
   const before=price!=null&&terms?.withoutBonus!=null&&terms.withoutBonus<rate?
     quoteAmounts(price,size,terms.withoutBonus).unit.final:null
   return <section className="quote-card" aria-label="Cotización">
@@ -137,7 +149,7 @@ export function QuoteCard({catalog,item,reason,profile,ordered,p,kind,counts,set
       profile&&!profile.coverage.recent_complete&&<small className="sales-amber">Historial parcial · Confirma qué le queda antes de reponer.</small>}
     {kind?<>
       {suggestion&&!counts[kind]&&<button className="try-count" onClick={()=>setCounts({...counts,[kind]:suggestion.count})}>
-        {suggestion.limited?"Probar según stock":suggestion.repeat?"Probar su compra promedio":"Probar este formato"} · {countLabel(kind,suggestion.count)}
+        {suggestion.limited?"Probar según stock":suggestion.repeat?"Probar reposición":"Probar este formato"} · {countLabel(kind,suggestion.count)}
       </button>}
       {children}
     </>:<small className="sales-amber">Solo precio de lista · Producto excluido o grupo por confirmar.</small>}
@@ -155,20 +167,23 @@ export function QuoteCard({catalog,item,reason,profile,ordered,p,kind,counts,set
           <button onClick={()=>confirm("")}>Cancelar</button>
         </div>:<button className="btn-primary" onClick={show}>Mostrar al cliente</button>}
         {changed&&<small role="alert">Revisa precio y stock antes de continuar.</small>}
-      </>:<small className="sales-amber">{stock==null?"Actualiza el stock para mostrar el precio.":"Stock insuficiente para esta presentación."}</small>}
+      </>:<small className="sales-amber">{stock==null?"Actualiza el stock para mostrar el precio.":byCase&&!fullSize?"Falta confirmar las unidades por caja.":"Stock insuficiente para esta presentación."}</small>}
     </div>:<small className="sales-amber">Precio por confirmar · Actualiza esta lista con conexión.</small>}
-    {action&&kind&&price!=null&&!ordered&&<button className="try-count" onClick={()=>setCounts(action.counts)}>
-      <small>{action===bonus?"Agrega "+countLabel("boxes",action.add)+" de "+p.bonus_label:
+    {lastStep?.to===counts&&<button onClick={()=>{setCounts(lastStep.from);remember(null)}}>Deshacer simulación</button>}
+    {action&&kind&&price!=null&&!ordered&&<button className="try-count" onClick={()=>{
+      remember({from:counts,to:action.counts});setCounts(action.counts)
+    }}>
+      <small>{addOn?"Prueba con "+countLabel(action===bonus?"boxes":kind,action.add)+" más de "+format(addOn):
         "Suma "+countLabel(kind,action.add)+(kind==="volume"?" de este formato":" al grupo")}</small>
       Simular {clp(quoteAmounts(price,size,action.rate).unit.final)} por unidad · {action.rate}%
     </button>}
-    {prices&&rate>0&&ready&&<small className="pitch">“Con este pedido, {item.name} te queda a {clp(prices.unit.final)} {net?"netos":"con impuestos"} por unidad{prices.box?" y a "+clp(prices.box.final)+" la caja de "+size:""}.”</small>}
+    {prices&&ready&&<small className="pitch">“{rate?"Con este pedido, ":""}{format(item)} te queda a {clp(prices.unit.final)} {net?"netos":"con impuestos"} por unidad{prices.box?" y a "+clp(prices.box.final)+" la caja de "+size:""}.”</small>}
     {terms&&kind&&price!=null&&<details className="quote-compare">
       <summary>Comparar precios y tramos</summary>
       <table><thead><tr><th>Compra</th><th>Dto.</th><th>Unidad</th>{prices?.box&&<th>Caja</th>}</tr></thead>
       <tbody>{[{min:0,rate:0,special:false,manager:false},...terms.levels].map(row=>{
-        const comparison=quoteAmounts(price,size,row.rate)
-        return <tr key={String(row.special)+row.rate} className={row.manager?"sales-amber":row.rate===rate&&row.special===!!line?.preapproved?"sales-ok":""}>
+        const comparison=quoteAmounts(price,quoteSize,row.rate)
+        return <tr key={String(row.special)+row.rate} className={row.manager?"sales-amber":before==null&&row.rate===rate&&row.special===!!line?.preapproved?"sales-ok":""}>
           <td>{row.rate?countLabel(kind,row.min):"Lista"}{row.manager&&<small>Gerencia + factura</small>}{row.special&&<small>Solo este formato</small>}</td>
           <td>{row.rate}%</td><td>{clp(comparison.unit.final)}</td>{comparison.box&&<td>{clp(comparison.box.final)}</td>}
         </tr>
