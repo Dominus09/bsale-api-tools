@@ -74,7 +74,8 @@ export function Commercial({view}:{view:"results"|"focus"|"offers"}){
       <div className="sales-line">Clientes compradores <b>{data.buyers}</b></div></>}
       {goal&&<p>Meta neta {clp(goal)} {ready&&data.net!=null&&" · "+Math.round(100*data.net/goal)+"% · Faltan "+clp(Math.max(0,goal-data.net))}</p>}
       {clients&&<p>Meta de clientes {clients} {ready&&" · "+Math.round(100*data.buyers/clients)+"%"}</p>}
-    </>:<><h2>{view==="focus"?"Foco semanal":"Ofertas de la semana"}</h2>
+    </>:<><h2>{view==="focus"?"Foco semanal":"Estrategias de ruta"}</h2>
+      {view==="offers"&&<small>Condiciones de esta semana. Verifica el mínimo por producto antes de aplicar el descuento en Bsale.</small>}
       <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{data.plan?.[view]||"Sin publicaciones para esta semana."}</p></>}
   </section>
 }

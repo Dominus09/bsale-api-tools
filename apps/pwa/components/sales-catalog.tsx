@@ -1,5 +1,6 @@
 "use client"
 import {useState,useEffect,useMemo} from "react"
+import {CopyProduct} from "./sales-barcode"
 import {useOrderDraft} from "./sales-draft"
 import {SalesIcon} from "./sales-navigation"
 import {useField,Preparation} from "./sales-field-provider"
@@ -18,12 +19,15 @@ export function Catalog(){
   useEffect(()=>{const id=setInterval(()=>clock(Date.now()),30000);return ()=>clearInterval(id)},[])
   useEffect(()=>show(24),[q,category,all,net,client])
   const clients=useMemo(()=>[...(pack?.portfolio.items??[])].sort((a,b)=>a.display_name.localeCompare(b.display_name,"es")),[pack])
-  const index=useMemo(()=>pack?.catalog.items.map(p=>({p,text:fold([p.name,p.description,p.category,p.code,p.bar_code].join(" "))}))??[],[pack])
+  const timestamp=Date.parse(pack?.catalog.prices_at||"")
+  const expired=!(now-timestamp<86400000)
+  const items=useMemo(()=>pack?.catalog.items.map(p=>expired?{...p,route_price:null,route_net:null,island_price:null,island_net:null}:p)??[],[pack,expired])
+  const index=useMemo(()=>items.map(p=>({p,text:fold([p.name,p.description,p.category,p.code,p.bar_code].join(" "))})),[items])
   const categories=useMemo(()=>Array.from(new Set(index.map(({p})=>p.category||"Otros"))).sort(),[index])
   const island=!!pack?.catalog.melinka.includes(client)
-  const draft=useOrderDraft(login,pack?.catalog.seller??"",clients.find(c=>c.client_id===client),pack?.catalog.items??[],island,net,now)
+  const draft=useOrderDraft(login,pack?.catalog.seller??"",clients.find(c=>c.client_id===client),items,island,net,now)
   const stale=!!pack&&now-pack.at>=7200000
-  const includeAll=all||stale
+  const includeAll=all||stale||expired
   const tokens=fold(q).split(/\s+/)
   const rows=index.filter(({p,text})=>(!category||category===(p.category||"Otros"))&&tokens.every(t=>text.includes(t)))
     .map(({p})=>({p,qty:available(p,now),value:price(p,island,net)}))
@@ -44,14 +48,16 @@ export function Catalog(){
         <input type="search" aria-label="Buscar producto" placeholder="Producto, formato o código" value={q} onChange={e=>search(e.target.value)}/>
         <div><select aria-label="Categoría" value={category} onChange={e=>filter(e.target.value)}>
           <option value="">Categorías</option>{categories.map(c=><option key={c}>{c}</option>)}</select>
-          <button disabled={stale} aria-pressed={!includeAll} onClick={()=>toggle(!all)}>{includeAll?"Todos":"Con stock y precio"}</button></div>
+          <button disabled={stale||expired} aria-pressed={!includeAll} onClick={()=>toggle(!all)}>{includeAll?"Todos":"Con stock y precio"}</button></div>
         {draft.bar}
       </div>
       <p className="muted" role="status">{rows.length.toLocaleString("es-CL")} resultados · Stock de referencia</p>
+      {expired?<p className="field-notice">Precios por confirmar en Bsale. Puedes copiar los códigos.</p>:<small>Precios al {new Date(timestamp).toLocaleString("es-CL",{timeZone:"America/Santiago"})}</small>}
       {stale&&<p className="field-notice">Stock vencido. Mostramos todas las variantes. Actualiza al recuperar señal.</p>}
       {!rows.length&&<button onClick={()=>{toggle(true);filter("");search("")}}>Ver todo el catálogo</button>}
       <div className={"products"+(list?" compact":"")}>
         {rows.slice(0,limit).map(({p,value,qty})=><article key={p.id}>
+          <CopyProduct code={p.bar_code}>
           <div className="shot"><SalesIcon id="catalog"/><ProductPhoto url={p.photo}/></div>
           <div className="sku">
             <small className="muted">{p.category}</small>
@@ -60,6 +66,9 @@ export function Catalog(){
             <b>{value!=null?clp(value):"Precio por confirmar"}{value!=null&&<small> por un.</small>}</b>
             {!!p.units_per_box&&p.units_per_box>1&&<small>Caja × {p.units_per_box}{value!=null?" · "+clp(value*p.units_per_box):""}</small>}
             <small className={qty!=null&&qty>0?"sales-ok":"muted"}>{qty==null?"Stock por confirmar":qty<=0?"Agotado":units(qty,p.units_per_box)}</small>
+          </div>
+          </CopyProduct>
+          <div className="sku">
             {draft.action(p)}
             <details><summary>Detalle</summary><small>{p.bar_code||p.code} · ID {p.id}</small>
               {qty!=null&&<small>{qty.toLocaleString("es-CL")} un. en BC</small>}
