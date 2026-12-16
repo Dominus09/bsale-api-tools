@@ -1,4 +1,5 @@
 "use client"
+import {photoPath} from "./sales-photos"
 import {useEffect,useState} from "react"
 import {getSellerOrders,type SellerOrders,type SalesToday} from "@/lib/api"
 
@@ -81,7 +82,18 @@ export function Commercial({view}:{view:"results"|"focus"|"offers"}){
 }
 
 export function ProductPhoto({url}:{url?:string|null}){
-  if(!url||!/^https:\/\/cat\.quillotana\.cl\/products\/[a-zA-Z0-9_-]+\.webp$/.test(url))return null
-  return <img key={url} loading="lazy" src={url} width={50} height={56} alt="" referrerPolicy="no-referrer" style={{float:"right",objectFit:"contain",background:"white",borderRadius:8,marginLeft:6}} onError={e=>{e.currentTarget.hidden=true}}/>
+  const path=photoPath(url)
+  const [retry,refresh]=useState(0)
+  useEffect(()=>{
+    const reload=()=>refresh(n=>n+1)
+    window.addEventListener("online",reload)
+    window.addEventListener("catalog-photos-ready",reload)
+    return ()=>{
+      window.removeEventListener("online",reload)
+      window.removeEventListener("catalog-photos-ready",reload)
+    }
+  },[])
+  if(!path)return null
+  return <img key={path+":"+retry} loading="lazy" src={path} width={50} height={56} alt="" referrerPolicy="no-referrer" style={{float:"right",objectFit:"contain",background:"white",borderRadius:8,marginLeft:6}} onError={e=>{const img=e.currentTarget;if(navigator.onLine&&url&&img.src!==url)img.src=url;else img.hidden=true}}/>
 }
 

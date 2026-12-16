@@ -1,4 +1,5 @@
 "use client"
+import {PhotoDownload} from "./sales-photos"
 import {useState,useEffect,useMemo} from "react"
 import {CopyProduct} from "./sales-barcode"
 import {useOrderDraft} from "./sales-draft"
@@ -37,7 +38,7 @@ export function Catalog(){
     .sort((a,b)=>Number((b.qty??0)>0&&!!b.value)-Number((a.qty??0)>0&&!!a.value))
   return <section className="shop">
     <div className="sales-line"><h2>Catálogo</h2><button onClick={()=>layout(!list)}>{list?"Ver vitrina":"Ver lista"}</button></div>
-    <Preparation/>
+    <Preparation/><PhotoDownload/>
     {pack&&<>
       <select aria-label="Cliente para cotizar" value={client} onChange={e=>choose(Number(e.target.value))}>
         <option value={0}>Sin cliente · Ruta Facturas</option>
