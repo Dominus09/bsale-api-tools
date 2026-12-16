@@ -39,7 +39,8 @@ export default function VendedoresPage() {
   const sending=useRef(false)
 
   useEffect(()=>{
-    const session=fieldLogin()
+    let session:Login
+    try{session=fieldLogin()}catch{setLoading(false);setError("Revisa la sesión y el almacenamiento del equipo.");return}
     let localDay=santiagoDay()
     setLogin(session)
     function sync(){
@@ -53,7 +54,10 @@ export default function VendedoresPage() {
     sync();jump()
     window.addEventListener("hashchange",jump)
     window.addEventListener("sales:go",navigate)
-    window.addEventListener("storage",sync)
+    function account(e:StorageEvent){
+      if(!e.key||["pwa_user_id","sales-login","pwa_token"].includes(e.key))sync()
+    }
+    window.addEventListener("storage",account)
     window.addEventListener("online",sync)
     window.addEventListener("offline",sync)
     const timer=setInterval(()=>{
@@ -62,7 +66,7 @@ export default function VendedoresPage() {
     return ()=>{
       window.removeEventListener("hashchange",jump)
       window.removeEventListener("sales:go",navigate)
-      window.removeEventListener("storage",sync)
+      window.removeEventListener("storage",account)
       window.removeEventListener("online",sync)
       window.removeEventListener("offline",sync)
       clearInterval(timer)
@@ -170,13 +174,14 @@ export default function VendedoresPage() {
   const [summary,setSummary]=useState<RouteSummary|null>(null)
   useEffect(()=>{
     setSummary(null)
-    if(view!=="agenda"||!data?.seller)return
+    if(!online||copy)setFilter(f=>f==="risk"||f==="ordered"?"all":f)
+    if(view!=="agenda"||!data?.seller||!online||copy)return
     const controller=new AbortController()
-    void getRouteSummary(controller.signal).then(s=>{if(!controller.signal.aborted&&s.date===data.date)setSummary(s)}).catch(()=>{})
+    void getRouteSummary(controller.signal).then(s=>{if(!controller.signal.aborted&&s.date===data.date&&s.coverage&&s.items)setSummary(s)}).catch(()=>{})
     return ()=>controller.abort()
-  },[view,data?.seller?.code,data?.date,revision])
+  },[view,data?.seller?.code,data?.date,revision,online,copy])
   const [map,showMap]=useState(false)
-  const orders=useOrders(data?.seller?.code,data?.date)
+  const orders=useOrders(online&&!copy?data?.seller?.code:undefined,data?.date)
   useEffect(()=>{
     if(orders.changed&&!busy&&data&&online){
       go("home");setProfileId(null);setSearch("");setFilter("all")
@@ -201,7 +206,7 @@ export default function VendedoresPage() {
   const tiles=sections.slice(1)
   return <FieldProvider login={login} day={data} online={online&&!copy}><div className="seller">
     {view!=="home"&&<div className="sales-context"><SalesIcon id={view}/>{sections.find(x=>x[0]===view)?.[1]}<button onClick={onBack}>← Inicio</button></div>}
-    {(!online||copy)&&<div className="field-notice" role="status">Sin conexión · Datos guardados en este equipo. Inicia la jornada con señal antes de salir.</div>}
+    {(!online||copy)&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
     {storageError&&<div className="field-notice">No se pudo preparar el almacenamiento. Verifica el espacio del equipo.</div>}
     {data?.seller&&queue.length>0&&<details className="field-notice"><summary>{queue.length} gestiones pendientes de confirmación</summary>
       {queue.map(v=><div key={v.journey+"-"+v.client}>{v.date} · Cliente {v.client} · {v.status==="done"?"Realizada":"No realizada"} · {localTime(v.at)}
@@ -233,7 +238,7 @@ export default function VendedoresPage() {
       <progress value={percent} max={100} aria-label="Avance de ruta"/></>}
       {view==="results"&&data?.attention_progress&&<><p>Visitados {data.attention_progress.visited} · No visitados {data.attention_progress.not_visited}</p><p>Contactados {data.attention_progress.contacted} · Sin contacto {data.attention_progress.not_contacted}</p></>}
     </section>
-    {data?.seller&&view==="home"&&<Preparation/>}
+    {data?.seller&&(view==="home"||view==="agenda")&&<Preparation/>}
     {online&&!copy&&data?.seller&&view!=="agenda"&&<OrderCard orders={orders} data={data} expanded={view==="results"}/>}
     {data?.seller&&view==="results"&&<Commercial view="results"/>}
     {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}><SalesIcon id={key}/><span>{title}<small>{help}</small></span></button>)}</div>}

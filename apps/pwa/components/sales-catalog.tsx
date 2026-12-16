@@ -20,10 +20,12 @@ export function Catalog(){
   const index=useMemo(()=>pack?.catalog.items.map(p=>({p,text:fold([p.name,p.description,p.category,p.code,p.bar_code].join(" "))}))??[],[pack])
   const categories=useMemo(()=>Array.from(new Set(index.map(({p})=>p.category||"Otros"))).sort(),[index])
   const island=!!pack?.catalog.melinka.includes(client)
+  const stale=!!pack&&now-pack.at>=7200000
+  const includeAll=all||stale
   const tokens=fold(q).split(/\s+/)
   const rows=index.filter(({p,text})=>(!category||category===(p.category||"Otros"))&&tokens.every(t=>text.includes(t)))
     .map(({p})=>({p,qty:available(p,now),value:price(p,island,net)}))
-    .filter(r=>all||((r.qty??0)>0&&r.value!=null))
+    .filter(r=>includeAll||((r.qty??0)>0&&r.value!=null))
     .sort((a,b)=>Number((b.qty??0)>0&&!!b.value)-Number((a.qty??0)>0&&!!a.value))
   return <section className="shop">
     <div className="sales-line"><h2>Catálogo</h2><button onClick={()=>layout(!list)}>{list?"Ver vitrina":"Ver lista"}</button></div>
@@ -40,9 +42,10 @@ export function Catalog(){
         <input type="search" aria-label="Buscar producto" placeholder="Producto, formato o código" value={q} onChange={e=>search(e.target.value)}/>
         <div><select aria-label="Categoría" value={category} onChange={e=>filter(e.target.value)}>
           <option value="">Categorías</option>{categories.map(c=><option key={c}>{c}</option>)}</select>
-          <button aria-pressed={!all} onClick={()=>toggle(!all)}>{all?"Todos":"Con stock y precio"}</button></div>
+          <button disabled={stale} aria-pressed={!includeAll} onClick={()=>toggle(!all)}>{includeAll?"Todos":"Con stock y precio"}</button></div>
       </div>
       <p className="muted" role="status">{rows.length.toLocaleString("es-CL")} resultados · Stock de referencia</p>
+      {stale&&<p className="field-notice">Stock vencido. Mostramos todas las variantes. Actualiza al recuperar señal.</p>}
       {!rows.length&&<button onClick={()=>{toggle(true);filter("");search("")}}>Ver todo el catálogo</button>}
       <div className={"products"+(list?" compact":"")}>
         {rows.slice(0,limit).map(({p,value,qty})=><article key={p.id}>
