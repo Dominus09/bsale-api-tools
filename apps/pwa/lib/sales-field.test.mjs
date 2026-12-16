@@ -293,6 +293,11 @@ test("Una caja de la campaña concuerda con SEC y formato aunque la marca esté 
  const hint=skip=>bonusOpportunity(projected,basket,policy,simulate,false,skip,at)
  assert.equal(hint([])?.count,6)
  assert.equal(hint([5]),null)
+ const multi={...policy,bonus:[2,3,4]}
+ const tier=priceOrder(base,projected,false,at,multi,simulate)
+ assert.equal(bonusOpportunity(projected,tier,multi,simulate,false,[],at).count,12)
+ const limited={...projected,items:[article,{...projected.items[1],available:11}]}
+ assert.equal(bonusOpportunity(limited,tier,multi,simulate,false,[],at),null)
  const result=priceOrder([...base,{id:5,count:6}],projected,false,at,policy,simulate)
  assert.equal(result.counts.bonus,1)
  assert.equal(result.rows[0].rate,2)

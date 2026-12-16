@@ -191,6 +191,7 @@ function Editor(props:EditorProps){
   const current=rows.find(r=>r.id===editing)
   const n=current?.p?.units_per_box??0
   const box=Number.isSafeInteger(n)&&n>1?n:0
+  const pitchAmount=tip&&tip.count>1?(tip.count===tip.p.units_per_box?"una caja":units(tip.count,tip.p.units_per_box)):"una unidad"
   const extra=tip&&!locked?priceOrder([...d.lines,{id:tip.p.id,count:tip.count}],catalog,island,now,policy,simulate):null
   async function replace(lines:DraftLine[]){
     if(busy||locked)return
@@ -298,7 +299,7 @@ function Editor(props:EditorProps){
           {tip.note&&<p>{tip.note}</p>}
           <small className="muted">{units(tip.stock,tip.p.units_per_box)} en BC · {clp(tip.value)} por un.</small>
           {extra?.valid&&extra.gross!=null&&order.gross!=null&&
-            <p>“¿Probamos con {tip.count>1?"una caja":"una unidad"} de {tip.p.name}? {extra.saving>order.saving&&<>Ahorras <b>{clp(extra.saving-order.saving)}</b> más y el </>}{extra.saving<=order.saving&&"El "}pedido quedaría en <b>{clp(extra.gross)}</b>.”</p>}
+            <p>“¿Probamos con {pitchAmount} de {tip.p.name}? {extra.saving>order.saving&&<>Ahorras <b>{clp(extra.saving-order.saving)}</b> más y el </>}{extra.saving<=order.saving&&"El "}pedido quedaría en <b>{clp(extra.gross)}</b>.”</p>}
           <div className="sales-actions">
             <button className="btn-primary" disabled={busy} onClick={()=>add(tip.p,tip.count)}>+ {units(tip.count,tip.p.units_per_box)}</button>
             {extra?.valid&&extra.gross!=null&&order.gross!=null&&<>

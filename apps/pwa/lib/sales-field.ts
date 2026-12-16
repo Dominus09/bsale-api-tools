@@ -268,26 +268,31 @@ export function opportunities(catalog:FieldCatalog,news:SalesPublications|null,p
   }).sort((a,b)=>b.rank-a.rank||b.stock/b.count-a.stock/a.count||a.p.id-b.p.id)
 }
 
-// A single complementary case can improve both groups. Only suggest a real
+// A qualifying addition can improve both groups. Only suggest a real
 // stocked product when adding it increases the seller-authorized saving.
 export function bonusOpportunity(catalog:FieldCatalog,order:ReturnType<typeof priceOrder>,
   policy:DiscountPolicy|null,simulate:typeof import("./discounts").simulate,
   island:boolean,skip:number[],now:number){
   if(!policy||!order.valid||!order.result||order.counts.bonus>=99999||catalog.date!==santiagoDay(new Date(now)))return null
   const {boxes,bottles}=order.result
-  if(boxes.missing!==1&&bottles.missing!==1)return null
-  const improved=simulate(policy,{...order.counts,bonus:order.counts.bonus+1})
-  const gains=improved.lines.filter(l=>!l.manager&&l.authorized>(order.result?.lines.find(t=>t.kind===l.kind)?.authorized??0))
-  if(!gains.length)return null
+  const remaining=[boxes.missing,bottles.missing].filter((n):n is number=>n!=null&&n>0&&order.counts.bonus+n<=99999)
+  const offer=[...new Set(remaining)].sort((a,b)=>a-b).map(add=>{
+    const improved=simulate(policy,{...order.counts,bonus:order.counts.bonus+add})
+    const gains=improved.lines.filter(l=>!l.manager&&l.authorized>(order.result?.lines.find(t=>t.kind===l.kind)?.authorized??0))
+    return {add,gains}
+  }).find(o=>o.gains.length)
+  if(!offer)return null
   const ignored=new Set([...skip,...order.rows.map(r=>r.id)])
   const bonus=format(policy.bonus_label)
+  const count=bonus.count*offer.add
+  if(!Number.isSafeInteger(count)||count<=0||count>999999)return null
   const candidates=catalog.items.flatMap(p=>{
     if(ignored.has(p.id)||p.units_per_box!==bonus.count||!matchesBonus(p,bonus))return []
     const stock=available(p,now)
     const value=currentPrice(p,island,false,now)
-    if(!value||stock==null||stock<bonus.count)return []
-    const reason="Una caja mejora el descuento · "+gains.map(l=>l.label+" al "+l.authorized+"%").join(" · ")
-    return [{p,stock,value,count:bonus.count,reason,note:"Comodín de la estrategia vigente"}]
+    if(!value||stock==null||stock<count)return []
+    const reason=(offer.add===1?"Una caja mejora":offer.add+" cajas mejoran")+" el descuento · "+offer.gains.map(l=>l.label+" al "+l.authorized+"%").join(" · ")
+    return [{p,stock,value,count,reason,note:"Comodín de la estrategia vigente"}]
   })
   return candidates.sort((a,b)=>Number(!!b.p.rotation)-Number(!!a.p.rotation)||b.stock-a.stock)[0]??null
 }
