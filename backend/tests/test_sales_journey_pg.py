@@ -116,6 +116,8 @@ def database():
         cur.execute(migration)
         migration=(Path(__file__).resolve().parents[1]/"sql"/"075_sales_publications_PROPOSED.sql").read_text()
         cur.execute(migration);cur.execute(migration)
+        migration=(Path(__file__).resolve().parents[1]/"sql"/"076_sales_discount_policy_PROPOSED.sql").read_text()
+        cur.execute(migration);cur.execute(migration)
     return connect
 
 
@@ -463,3 +465,51 @@ def test_commercial_publications(service):
     assert pub.seller_publications(seller)["focus"]["items"][0]["id"]==201
     pub.save_strategy(owner,data.model_copy(update={"status":"suspended","revision":1}),created["id"])
     assert not pub.seller_publications(seller)["strategies"]
+
+
+def test_matrix_and_single_recovery(service):
+    from backend.services import sales_publications as pub
+    from datetime import timedelta
+    owner, seller = {"id":1}, {"id":2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner,"vendedor_1",2,None)
+    rules = dict(boxes=[2,4,7], bottles=[5,8,11], flour=[7], bonus=[1,2],
+                 bonus_label="Complemento QA", bonus_cap=1, pack_cap=2, seller_cap=2,
+                 volume_label="Especial QA",volume_min=10,volume_rate=4,volume_enabled=True,
+                 recovery_enabled=True,recovery_days=40,recovery_rate=2)
+    with pytest.raises(ValueError):
+        pub.DiscountPolicy(**{**rules, "boxes":[2,2,7]})
+    body = pub.Strategy(title="Prueba",description="QA",starts_on=DAY,ends_on=DAY,
+                        policy=rules,status="published")
+    created = pub.save_strategy(owner,body)
+    assert pub.seller_publications(seller)["strategies"][0]["policy"] == rules
+    with pytest.raises(HTTPException) as err:
+        pub.save_strategy(owner,body.model_copy(update={"seller_codes":["vendedor_1"]}))
+    assert err.value.status_code==409
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO bsale.rutero(company_id,bsale_id,vendedor,activo) VALUES (3,987,'vendedor_1',TRUE);
+                     INSERT INTO bsale_raw.documents(company_id,office_id,client_id,document_type_id,emission_date,state)
+                       VALUES(3,1,987,6,%s,0);
+                     CREATE SCHEMA IF NOT EXISTS distribuidora;
+                     CREATE TABLE IF NOT EXISTS distribuidora.documents(company_id int,office_id int,client_id int,
+                         document_type_id int,state int,emission_date date);
+                     INSERT INTO distribuidora.documents(company_id,office_id,client_id,document_type_id,state,emission_date)
+                       VALUES(3,1,987,33,0,%s)""",(DAY-timedelta(days=40),DAY))
+    check=pub.RecoveryCheck(strategy_id=created["id"],revision=1,expected_date=DAY,last_purchase=DAY-timedelta(days=40))
+    with pytest.raises(HTTPException) as err:
+        pub.recovery(seller,987,check)
+    assert "OC" in err.value.detail
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE distribuidora.documents SET state=1 WHERE client_id=987")
+    with pytest.raises(HTTPException) as err:
+        pub.recovery(seller,104,check)
+    assert err.value.status_code==404
+    assert not pub.recovery(seller,987,check)["registered"]
+    confirm=check.model_copy(update={"confirm":True})
+    assert pub.recovery(seller,987,confirm)["registered"]
+    with pytest.raises(HTTPException) as err:
+        pub.recovery(seller,987,confirm)
+    assert "registrado" in err.value.detail
+    pub.save_strategy(owner,body.model_copy(update={"revision":1,"status":"suspended"}),created["id"])
+    with pytest.raises(HTTPException):
+        pub.recovery(seller,987,check)

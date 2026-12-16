@@ -1,4 +1,5 @@
 "use client"
+import {DiscountTools} from "./sales-discounts"
 import {CopyProduct} from "./sales-barcode"
 import {whatsapp,ProductPhoto} from "./sales-dashboard"
 import {useEffect,useState} from "react"
@@ -78,6 +79,8 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
       {tab==="Resumen"&&<>
       <section style={{marginTop:16,display:"grid",gap:10}}>
         <h2>Mix sugerido</h2>
+        {profile.client.client_id===id&&actions.filter(a=>a.policy).map(a=>
+          <DiscountTools key={[id,a.id,a.revision,day,profile.stats.last_purchase].join(":")} action={a} day={day} profile={profile}/>)}
         {mix.length?<small className="muted">{island?"Melinka":"Ruta Facturas"} · Bruto por unidad · Stock de referencia BC</small>:
           <small className="muted">Sin sugerencias con historial, precio y stock recientes. Revisa Productos o actualiza el catálogo.</small>}
         {mix.map(({product:p,reason,stock,gross})=><article key={p.id} style={{borderTop:"1px solid var(--border)",paddingTop:10}}>

@@ -1,4 +1,5 @@
 "use client"
+import {DiscountTools} from "./sales-discounts"
 import {useEffect,useState} from "react"
 import {useField} from "./sales-field-provider"
 import {CopyProduct} from "./sales-barcode"
@@ -30,6 +31,8 @@ export function Publications({focus=false}:{focus?:boolean}){
         <div className="sales-actions"><button aria-pressed={!upcoming} onClick={()=>setUpcoming(false)}>Vigentes</button><button aria-pressed={upcoming} onClick={()=>setUpcoming(true)}>Próximas</button></div>
         {!rows.length?<p className="muted">No hay estrategias {upcoming?"próximas":"vigentes"}.</p>:rows.map(s=><article key={s.id} style={{border:"1px solid var(--border)",borderRadius:14,padding:14,display:"grid",gap:10}}>
           <div className="sales-line"><strong>{s.title}</strong>{s.highlighted&&<span className="pill">Destacada</span>}</div>
+          {s.policy&&!upcoming&&(publications.date===day?
+            <DiscountTools key={s.id+":"+s.revision+":"+day} action={s} day={day}/>:<small>Actualiza la matriz de hoy para simular.</small>)}
           {s.flyer&&<><img src={s.flyer} alt={"Flyer de "+s.title} style={{width:"100%",maxHeight:650,objectFit:"contain",borderRadius:10}}/><a className="btn btn-ghost" href={s.flyer} download={"estrategia-"+s.id}>Descargar flyer</a></>}
           <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",margin:0}}>{s.description}</p>
           <small className={upcoming?"muted":"sales-ok"}>{dateLabel(s.starts_on)} al {dateLabel(s.ends_on)}</small>

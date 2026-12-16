@@ -84,3 +84,30 @@ test('Mix de ruta respeta historial, vigencia, vendedor, precio y stock BC',()=>
  catalog.items.forEach(p=>p.island_price=null)
  assert.deepEqual(suggestedMix(profile,catalog,news,now),[])
 })
+
+import {simulate,emptyCounts} from './discounts.ts'
+const rules={boxes:[2,4,7,10],bottles:[3,6,9,12],flour:[2,6],bonus:[1,2,3],volume_enabled:true,volume_min:5,volume_rate:8,volume_label:"QA",seller_cap:2,pack_cap:3}
+const quote=(counts,p=rules)=>simulate(p,{...emptyCounts,...counts})
+test("El volumen especial suma al tramo general sin transferir la autorización",()=>{
+ const result=quote({boxes:5,volume:5})
+ assert.equal(result.total,10)
+ assert.deepEqual(result.lines.map(l=>[l.rate,l.authorized,l.manager]),[[4,2,true],[8,8,false]])
+ assert.equal(quote({volume:4}).special,false)
+ assert.equal(quote({volume:6}).special,true)
+ assert.equal(quote({volume:6},{...rules,volume_enabled:false}).special,false)
+})
+test("Las mismas cajas permiten un salto por grupo sin afectar harinas ni maletas topadas",()=>{
+ const r=quote({boxes:4,bottles:6,flour:2,bonus:5})
+ assert.equal(r.total,4)
+ assert.deepEqual(r.lines.map(l=>l.rate),[3,3,1])
+ assert.equal(quote({packs:12,bonus:2}).lines[0].rate,3)
+ assert.equal(quote({boxes:1,bonus:5}).boxes.rate,0)
+ assert.equal(quote({volume:5,bonus:2}).lines[0].rate,8)
+})
+test("Cada grupo comprueba su propio requisito y rechaza cantidades inválidas",()=>{
+ const r=quote({boxes:2,bottles:6,bonus:1})
+ assert.equal(r.boxes.raised,true)
+ assert.equal(r.bottles.raised,false)
+ assert.equal(r.bottles.missing,1)
+ for(const n of [NaN,-1,0.5,100000])assert.throws(()=>quote({volume:n}))
+})

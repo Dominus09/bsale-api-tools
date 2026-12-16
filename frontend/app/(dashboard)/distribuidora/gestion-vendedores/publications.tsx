@@ -5,7 +5,9 @@ import {Card,CardContent,CardHeader,CardTitle} from "@/components/ui/card"
 import {getApiBaseUrl} from "@/lib/api-base"
 import {getAuthHeaders} from "@/lib/api"
 
-type Strategy={id?:number;title:string;description:string;flyer:string;starts_on:string;ends_on:string;seller_codes:string[];highlighted:boolean;status:"draft"|"published"|"suspended";revision:number}
+import {loadPolicy,PolicyEditor,type Policy} from "./discount-policy"
+
+type Strategy={policy?:Policy|null;id?:number;title:string;description:string;flyer:string;starts_on:string;ends_on:string;seller_codes:string[];highlighted:boolean;status:"draft"|"published"|"suspended";revision:number}
 type Product={id:number;name?:string;description?:string;bar_code?:string}
 type FocusItem=Product&{reason:string}
 type Focus={week_start:string;revision:number;items:FocusItem[]}
@@ -13,7 +15,7 @@ const field="block w-full rounded-md border bg-background p-2"
 async function request<T>(path:string,body?:unknown,method="PUT"):Promise<T>{
   const r=await fetch(getApiBaseUrl()+"/distribuidora/sales-management"+path,{cache:"no-store",headers:{...getAuthHeaders(),"Content-Type":"application/json"},...(body===undefined?{}:{method,body:JSON.stringify(body)})})
   const data=await r.json().catch(()=>null)
-  if(!r.ok)throw Error(typeof data?.detail==="string"?data.detail:"No se confirmó la operación. HTTP "+r.status)
+  if(!r.ok)throw Error(typeof data?.detail==="string"?data.detail:data?.detail?.[0]?.msg||"No se confirmó la operación. HTTP "+r.status)
   return data as T
 }
 function blank(day:string):Strategy{return {title:"",description:"",flyer:"",starts_on:day,ends_on:day,seller_codes:[],highlighted:false,status:"draft",revision:0}}
@@ -53,7 +55,7 @@ export function StrategyEditor({day,sellers}:{day:string;sellers:{code:string;na
     setBusy(true);setError("")
     try{
       const {id,title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision}=form
-      const result=await request<Strategy>("/strategies"+(id?"/"+id:""),{title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision},id?"PUT":"POST")
+      const result=await request<Strategy>("/strategies"+(id?"/"+id:""),{title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision,policy:form.policy??null},id?"PUT":"POST")
       setRows(old=>[result,...old.filter(s=>s.id!==result.id)])
       setForm(result)
       setError("Estrategia guardada.")
@@ -64,6 +66,17 @@ export function StrategyEditor({day,sellers}:{day:string;sellers:{code:string;na
     <p className="text-muted-foreground">Carga campañas, flyers y vigencias. Los vendedores reciben solo las publicaciones asignadas, incluso sin conexión tras descargar.</p>
     <div className="flex gap-2"><Button variant="outline" disabled={busy} onClick={()=>void reload()}>Actualizar</Button><Button variant="outline" disabled={busy} onClick={()=>setForm(blank(day))}>Nueva estrategia</Button></div>
     {loaded&&<form className="grid gap-3 md:grid-cols-2" onSubmit={e=>{e.preventDefault();void save()}}>
+      {!form.id&&<label className="md:col-span-2 rounded-lg border border-dashed p-3">Importar matriz privada (.json) · Se carga como borrador
+        <input className={field} type="file" accept=".json,application/json" disabled={busy} onChange={async e=>{
+          const file=e.target.files?.[0];e.target.value=""
+          if(!file)return
+          setBusy(true);setError("")
+          try{const data=await loadPolicy(file);patch({...data,status:"draft",highlighted:true})}
+          catch{setError("No se pudo abrir la matriz. Revisa el archivo JSON.")}
+          finally{setBusy(false)}
+        }}/>
+      </label>}
+      {form.policy&&<PolicyEditor policy={form.policy} change={policy=>patch({policy})}/>}
       <label className="md:col-span-2">Título<input className={field} required maxLength={120} value={form.title} onChange={e=>patch({title:e.target.value})}/></label>
       <label className="md:col-span-2">Descripción y condiciones<textarea className={field} required maxLength={3000} rows={4} value={form.description} onChange={e=>patch({description:e.target.value})}/></label>
       <label>Inicio<input className={field} type="date" required value={form.starts_on} onChange={e=>patch({starts_on:e.target.value})}/></label>
