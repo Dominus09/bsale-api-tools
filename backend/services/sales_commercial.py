@@ -91,6 +91,14 @@ def results(user):
         return {**cur.fetchone(), "expected":day.day-1, "date":day, "plan":plan(cur,code,day)}
 
 
+def route_prices_at(cur):
+    cur.execute("""SELECT max(finished_at) AS refreshed FROM bsale.sync_runs
+        WHERE job='sync_bsale_route_prices' AND status='success'
+          AND to_jsonb(companies_processed) @> '[3]'::jsonb
+          AND finished_at BETWEEN now()-interval '24 hours' AND now()""")
+    return cur.fetchone()["refreshed"]
+
+
 def catalog(user, query):
     with client_scope(user) as (conn,_,day), conn.cursor(cursor_factory=RealDictCursor) as cur:
         term = "%"+query.strip()+"%"
@@ -109,6 +117,9 @@ def catalog(user, query):
               AND concat_ws(' ',p.name,v.description,v.code,v.bar_code) ILIKE %s
             ORDER BY p.name,v.description,v.bsale_id LIMIT 51""",(term,))
         items = cur.fetchall()
+        if not route_prices_at(cur):
+            for row in items:
+                row["route_price"] = None
         return {"items": items[:50], "more":len(items)>50}
 
 
@@ -145,4 +156,9 @@ def field_catalog(user):
             WHERE v.company_id=3 AND rv.state=0 AND rv.missing_since IS NULL
             ORDER BY p.name,v.description,v.bsale_id
         """, (bool(island),))
-        return {"seller": code, "date": day, "melinka": island, "items": cur.fetchall()}
+        items = cur.fetchall()
+        refreshed = route_prices_at(cur)
+        if not refreshed:
+            for row in items:
+                row.update(route_price=None, route_net=None, island_price=None, island_net=None)
+        return {"seller": code, "date": day, "melinka": island, "items": items, "prices_at": refreshed}

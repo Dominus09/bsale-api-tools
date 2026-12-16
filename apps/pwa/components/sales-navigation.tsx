@@ -9,7 +9,7 @@ export const sections=[
   ["recover","Recuperar","Clientes sin compra reciente","M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v5l3 2"],
   ["results","Resultados","Pedidos y facturación","M3 3v18h18M8 16v-5m5 5V5m5 11V9"],
   ["catalog","Catálogo","Precios y existencias","M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
-  ["offers","Ofertas","Promociones vigentes","M3 3h10l9 9-10 10-9-9zM8 7a1 1 0 1 0 .1 0"],
+  ["offers","Estrategias","Descuentos y condiciones","M3 3h10l9 9-10 10-9-9zM8 7a1 1 0 1 0 .1 0"],
   ["focus","Foco semanal","Prioridades de venta","M12 2l3 6.5 7 1-5 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5-5 7-1z"]
 ] as const
 export type Screen=typeof sections[number][0]

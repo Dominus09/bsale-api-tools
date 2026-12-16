@@ -409,6 +409,8 @@ def test_field_catalog_scope_and_freshness(service):
     with closing(service()) as conn, conn.cursor() as cur:
         cur.execute("""
             ALTER TABLE bsale.variants ADD COLUMN bar_code text, ADD COLUMN units_per_box int;
+            CREATE TABLE bsale.sync_runs(job text,status text,companies_processed int[],finished_at timestamptz);
+            INSERT INTO bsale.sync_runs VALUES('sync_bsale_route_prices','success',ARRAY[3],now());
             CREATE TABLE bsale.catalog_view(variant_id bigint, image_url text);
             CREATE TABLE bsale.variant_prices(company_id int,variant_id int,price_list_id int,price_net numeric,price_gross numeric);
             CREATE TABLE bsale_raw.variants(company_id int,bsale_id int,state int,missing_since timestamptz);
@@ -429,3 +431,24 @@ def test_field_catalog_scope_and_freshness(service):
         assert 101 in pack["melinka"]
         row, = pack["items"]
         assert row["island_net"] == 200 and row["available"] == 12
+        cur.execute("UPDATE bsale.sync_runs SET finished_at=now()-interval '25 hours'")
+        conn.commit()
+        pack = field_catalog(user)
+        assert pack["prices_at"] is None
+        assert all(pack["items"][0][key] is None for key in ("route_price","route_net","island_price","island_net"))
+
+
+def test_route_prices_only_bc():
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+    from backend.jobs.sync_bsale_route_prices import refresh
+    client = Mock()
+    kwargs = dict(client_factory=client, connection_factory=Mock())
+    assert refresh(SimpleNamespace(company_id=1), **kwargs)["skipped"]
+    client.assert_not_called()
+    with patch("backend.jobs.sync_bsale_route_prices._run_prices") as run:
+        run.return_value = None, {"complete_lists":[13], "degraded_lists":[16]}
+        assert not refresh(SimpleNamespace(company_id=3), **kwargs)["ok"]
+        assert run.call_args.args[-1] == (13, 16)
+        run.return_value = None, {"complete_lists":[13,16], "degraded_lists":[]}
+        assert refresh(SimpleNamespace(company_id=3), **kwargs)["ok"]

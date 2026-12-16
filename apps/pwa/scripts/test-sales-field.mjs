@@ -18,6 +18,7 @@ try {
   browser=await chromium.launch({channel:"chrome",headless:true})
   const context=await browser.newContext({viewport:{width:375,height:812},timezoneId:"America/Santiago"})
   await context.addInitScript(()=>{
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async code=>{window.copied=code}}})
     if(location.hostname!=="127.0.0.1")return
     localStorage.setItem("pwa_token","qa")
     localStorage.setItem("pwa_user_id","123")
@@ -37,8 +38,8 @@ try {
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
       if(path.endsWith("/clients"))return Response.json({date,coverage,items:[{client_id:42,display_name:client.display_name,city:client.city},{client_id:43,display_name:"QA Ruta",city:"Quellón"}],has_more:false})
       if(path.endsWith("/clients/42"))return Response.json({date})
-      if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,melinka:[42],items:[
-        {id:1,name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
+      if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,prices_at:new Date().toISOString(),melinka:[42],items:[
+        {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
          api_fetched_at:new Date().toISOString(),route_price:710,island_price:970}]})
       if(path.endsWith("/attention")){
         localStorage.setItem("writes",String(Number(localStorage.getItem("writes"))+1))
@@ -59,6 +60,8 @@ try {
   await page.waitForFunction(async()=>!!await caches.match("/vendedores")&&!!await caches.match("/despachos"))
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#catalog"]').click()
+  await page.locator(".products .shot").first().click()
+  assert.equal(await page.evaluate(()=>window.copied),"0012345678901")
   await page.getByText(/710/).first().waitFor()
   await page.getByLabel("Cliente para cotizar").selectOption("42")
   await page.getByText(/970/).first().waitFor()

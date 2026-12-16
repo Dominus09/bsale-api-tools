@@ -69,3 +69,8 @@
 .sales-draft input{margin-top:6px}
 .sales-draft .sales-line{margin:10px 0}
 .sku button{margin:6px 0 0}
+.products article > button > small,.products article > div > small.muted:only-child{padding:6px 10px}
+.products.compact article{display:block}
+.compact article > button .shot,.compact article > div .shot{float:left;width:72px;margin-right:10px}
+.products article > button{white-space:normal;overflow-wrap:anywhere}
+.products article > button:active{opacity:.78}

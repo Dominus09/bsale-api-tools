@@ -67,7 +67,7 @@ function PlanEditor({sellers}:{sellers:SellerRow[]}){
       <label>Meta neta del mes · CLP<input type="number" name="net" min={1} max={1e12} className={field} defaultValue={plan.net_goal??""}/></label>
       <label>Meta de clientes del mes<input type="number" name="clients" min={1} max={100000} className={field} defaultValue={plan.client_goal??""}/></label>
       <label>Foco hasta el domingo<textarea name="focus" maxLength={1500} className={field} defaultValue={plan.focus}/></label>
-      <label>Ofertas hasta el domingo<textarea name="offers" maxLength={1500} className={field} defaultValue={plan.offers}/></label>
+      <label>Estrategias de ruta hasta el domingo<textarea placeholder="Producto y formato · mínimo en cajas o pallets · precio o descuento · vigencia" name="offers" maxLength={1500} className={field} defaultValue={plan.offers}/></label>
       <Button disabled={busy} type="submit">Publicar para este vendedor</Button>
     </form>}
     {message&&<p role="status">{message}</p>}
