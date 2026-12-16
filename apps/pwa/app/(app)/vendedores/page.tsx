@@ -14,7 +14,7 @@ import {routeProgress,decide,santiagoDay,type Visit} from "@/lib/sales-field"
 import {enqueue,fieldLogin,pendingVisits,read,remove,save,sameLogin,type Login} from "@/lib/sales-storage"
 import { getRouteSummary,type RouteSummary,getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
 import { SalesCallList } from "@/components/sales-calls"
-import { SalesClientTools, SalesProfile } from "@/components/sales-client-tools"
+import { SalesClientTools, SalesProfile, useProfileNavigation } from "@/components/sales-client-tools"
 import { setActiveModuleId } from "@/lib/modules"
 import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
 
@@ -32,7 +32,7 @@ export default function VendedoresPage() {
   const [online,setOnline] = useState(true)
   const starting = useRef(false)
   const [view,setView]=useState<Screen>("home")
-  const [profileId,setProfileId]=useState<number|null>(null)
+  const profile=useProfileNavigation()
   const version=useRef(0)
   const [login,setLogin]=useState<Login|null>(null)
   const [queue,setQueue]=useState<Visit[]>([])
@@ -186,7 +186,7 @@ export default function VendedoresPage() {
   const orders=useOrders(online&&!copy?data?.seller?.code:undefined,data?.date)
   useEffect(()=>{
     if(orders.changed&&!busy&&data&&online){
-      go("home");setProfileId(null);setSearch("");setFilter("all")
+      go("home");setSearch("");setFilter("all")
       setRevision(n=>n+1)
     }
   },[orders.changed,busy,data,online])
@@ -207,7 +207,7 @@ export default function VendedoresPage() {
     setFilter("pendingOrders");setSearch("");showMap(false);go("agenda")
   }
   function go(next:typeof view){
-    history.replaceState(history.state,"","#"+next);setProfileId(null);setView(next);window.scrollTo(0,0)
+    history.replaceState(history.state,"","#"+next);profile.reset();setView(next);window.scrollTo(0,0)
   }
   const onBack=()=>go("home")
   const tiles=sections.slice(1).filter(([id])=>id!=="orders")
@@ -226,8 +226,8 @@ export default function VendedoresPage() {
     </details>}
     {!data?.seller&&view!=="home"?<p>{loading?"Cargando…":error||"Sin agenda disponible."}</p>:
     view==="negotiate"?<Negotiation/>:view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:view==="orders"?<section className="card"><h2>Pedidos</h2><p style={{color:"#ffcf65",fontWeight:700}}>Coming soon</p><p>El tomador de pedidos se habilitará después de validar la integración con Bsale. Por ahora, registra las OC en Bsale y consulta el catálogo aquí.</p></section>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
-    view==="clients"||view==="recover"?<SalesClientTools key={view} recover={view==="recover"}/>:
-    profileId!=null?<SalesProfile id={profileId} onBack={()=>setProfileId(null)}/>:<>
+    view==="clients"||view==="recover"?<SalesClientTools key={view} buyers={buyers} recover={view==="recover"}/>:
+    profile.id!=null?<SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>:<>
     <section className="day-heading">
       <div className="sales-line"><div>
         <small className="muted">{data?.date.split("-").reverse().join("/")}{data?.seller&&<> · {data.journey?"En ruta desde "+localTime(data.journey.started_at):"Sin iniciar"}</>}</small>
@@ -256,7 +256,7 @@ export default function VendedoresPage() {
       {(filter==="ordered"||filter==="pendingOrders")&&!buyers&&<p>Órdenes sin confirmar.</p>}
       {summary&&summary.coverage.closed<summary.coverage.expected&&<small>Historial parcial hasta ayer. Verifica antes de contactar.</small>}
       <button onClick={()=>showMap(v=>!v)}>{map?"Ocultar mapa":"Ver mapa"}</button>
-      {map&&<SalesMap rows={rows} select={id=>{setProfileId(id);window.scrollTo(0,0)}}/>}
+      {map&&<SalesMap rows={rows} select={profile.open}/>}
       <input aria-label="Buscar cliente" placeholder="Buscar cliente, ciudad o dirección" value={search} onChange={e=>setSearch(e.target.value)} style={{width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}} />
       <p className="muted">{rows.length} de {data.planned} clientes</p>
       {filter==="pendingOrders"&&buyers&&!rows.length&&!q&&<p>Sin atenciones pendientes con OC. <button onClick={()=>setFilter("all")}>Ver toda la ruta</button></p>}
@@ -285,7 +285,7 @@ export default function VendedoresPage() {
           {buyers?.has(c.client_bsale_id)&&<small className="sales-ok">{!c.attention&&!local?"Con pedido hoy · Falta registrar atención":"Con pedido hoy"}</small>}
           <small className="muted">{local?"Guardado aquí · Falta confirmar":c.attention?"Registrado a las "+localTime(c.attention.recorded_at):buyers?.has(c.client_bsale_id)?null:"Pendiente"}</small>
           <div className="sales-actions">
-          <button className="btn btn-ghost btn-compact" disabled={busy} onClick={()=>{setProfileId(c.client_bsale_id);window.scrollTo(0,0)}}>Ficha</button>
+          <button className="btn btn-ghost btn-compact" disabled={busy} onClick={()=>profile.open(c.client_bsale_id)}>Ficha</button>
           {whatsapp(phone)&&<a className="btn btn-ghost btn-compact" href={whatsapp(phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
             {nav&&c.attention_type==="terreno"?<a className="btn btn-ghost btn-compact" href={nav} target="_blank" rel="noopener noreferrer">{c.latitude==null?"Buscar dirección":"Cómo llegar"}</a>:null}
             {phone.length>=7?<a className="btn btn-ghost btn-compact" href={"tel:"+phone}>Llamar</a>:null}

@@ -4,7 +4,7 @@ import {buildAddressSearchUrl,buildGoogleMapsNavigation} from "@/lib/navigation"
 import {SalesIcon} from "./sales-navigation"
 import {CopyProduct} from "./sales-barcode"
 import {whatsapp,ProductPhoto} from "./sales-dashboard"
-import {useEffect,useState} from "react"
+import {useEffect,useLayoutEffect,useRef,useState} from "react"
 import {useField,profileKey} from "./sales-field-provider"
 import {netTrend,localPortfolio,units,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
 import {read,save,sameLogin} from "@/lib/sales-storage"
@@ -13,7 +13,28 @@ import {ApiError,getSalesPortfolio,getSalesClientProfile,type SalesPortfolio,typ
 const money=(n:number|string|null)=>n==null?"Sin neto":new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0}).format(Number(n))
 const fmt=(d:string|null)=>d?d.split("-").reverse().join("/"):"Sin compra registrada"
 const field={width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}
-export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
+// Returning from a profile should keep the seller's place in a long route or portfolio.
+export function useProfileNavigation(){
+  const [id,select]=useState<number|null>(null)
+  const position=useRef(0)
+  const returning=useRef(false)
+  useLayoutEffect(()=>{
+    if(id==null&&returning.current){
+      returning.current=false
+      window.scrollTo(0,position.current)
+    }
+  },[id])
+  function open(client:number){
+    position.current=window.scrollY
+    select(client)
+    window.scrollTo(0,0)
+  }
+  function back(){returning.current=true;select(null)}
+  function reset(){returning.current=false;select(null)}
+  return {id,open,back,reset}
+}
+
+export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;ordered?:boolean}){
   const {pack,login,choose,publications,agenda}=useField()
   const [cached,offline]=useState(false)
   const [tab,change]=useState("Resumen")
@@ -93,12 +114,13 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
     coverage.comparison_complete&&coverage.recent_complete?"Sin base":"Parcial"
   const offer=mix[0]
   const restore=offer&&coverage.recent_complete&&profile.not_recent.some(h=>h.variant_id===offer.product.id)
-  const advice=!coverage.recent_complete?"Confirma la última compra antes de ofrecer reposición.":
+  const advice=ordered?"Ya tiene una OC hoy. Revisa el pedido en Bsale antes de ofrecer más productos.":
+    !coverage.recent_complete?"Confirma la última compra antes de ofrecer reposición.":
     days==null?"Consulta qué productos trabaja el local y revisa el catálogo.":
-    restore?"Retoma un producto que dejó de comprar en los últimos 30 días.":
+    restore?"Pregunta por "+offer.product.name+". Lleva 30 días o más sin comprar este formato.":
     trend&&trend.percent<0?"El neto bajó. Pregunta qué le quedó en stock antes de reponer.":
     days>=30?"Retoma el contacto y confirma qué le falta en el local.":
-    offer?"Revisa con el cliente cuánto le queda de este producto.":"Revisa los productos habituales antes de cotizar."
+    offer?"Pregunta cuánto le queda de "+offer.product.name+" y revisen si necesita reponer.":"Revisa los productos habituales antes de cotizar."
   const total=gross?stats.gross_30d:stats.net_30d
   return <div className="sales-profile">
     <header className="profile-header">
@@ -137,14 +159,17 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
         {mix.length?<small className="muted">{island?"Melinka":"Ruta Facturas"} · Bruto por unidad · Stock de referencia BC</small>:
           <small className="muted">Sin sugerencias con historial, precio y stock recientes. Revisa Productos o actualiza el catálogo.</small>}
         <div className="offer-grid">
-          {mix.map(({product:p,reason,stock,gross})=><article key={p.id}>
+          {mix.map(({product:p,reason,stock,gross})=>{
+            const history=profile.habitual.find(h=>h.variant_id===p.id)??profile.not_recent.find(h=>h.variant_id===p.id)
+            return <article key={p.id}>
             <CopyProduct code={p.bar_code}>
               <ProductPhoto url={p.photo}/>
               <small className="offer-reason">{reason}</small>
               <strong>{p.name}</strong>{" "}{p.description}
+              {history&&<small className="muted">Última compra del formato · {fmt(history.last_purchase)}</small>}
               <small className="offer-price"><b>{money(gross)}</b> · {units(stock,p.units_per_box)} BC</small>
             </CopyProduct>
-          </article>)}
+          </article>})}
         </div>
       </section>
       <section className="card profile-finance">
@@ -185,7 +210,7 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
     </section>}
   </div>
 }
-export function SalesClientTools({recover=false}:{recover?:boolean}){
+export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers?:Set<number>}){
   const {pack}=useField()
   const [sort,order]=useState(recover?"value":"oldest")
   const [mode,setMode]=useState<"all"|"inactive"|"no_history"|"no_geo"|"no_phone">(recover?"inactive":"all")
@@ -194,7 +219,7 @@ export function SalesClientTools({recover=false}:{recover?:boolean}){
   const [offset,setOffset]=useState(0)
   const [data,setData]=useState<SalesPortfolio|null>(null)
   const [error,setError]=useState("")
-  const [selected,setSelected]=useState<number|null>(null)
+  const profile=useProfileNavigation()
   const [revision,setRevision]=useState(0)
   useEffect(()=>{
     const ctrl=new AbortController();setData(null);setError("")
@@ -206,7 +231,7 @@ export function SalesClientTools({recover=false}:{recover?:boolean}){
     void getSalesPortfolio(mode,search,offset,ctrl.signal,sort).then(v=>{if(!ctrl.signal.aborted)setData(v)}).catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:"Cartera no disponible.")})
     return ()=>ctrl.abort()
   },[mode,search,offset,revision,sort,pack])
-  if(selected!=null)return <SalesProfile id={selected} onBack={()=>setSelected(null)}/>
+  if(profile.id!=null)return <SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>
   return <div style={{display:"grid",gap:12}}>
     <section className="card" style={{display:"grid",gap:10}}>
       <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
@@ -232,7 +257,7 @@ export function SalesClientTools({recover=false}:{recover?:boolean}){
         {c.net_history!=null&&<div className="meta-row"><span>Neto registrado · 180 días</span><strong>{money(c.net_history)}</strong></div>}
         {sort==="drop"&&c.decline!=null&&<p>Variación neta · {money(-c.decline)}</p>}
         <div className="meta-row"><span>Neto con NC · 30 días</span><strong>{!data.coverage.recent_complete&&Number(c.net_30d)===0?"Por confirmar":money(c.net_30d)}</strong></div>
-        <button className="btn btn-primary btn-compact" onClick={()=>{setSelected(c.client_id);window.scrollTo(0,0)}}>Ver ficha</button>
+        <button className="btn btn-primary btn-compact" onClick={()=>profile.open(c.client_id)}>Ver ficha</button>
       </article>)}
       <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
         <button className="btn" disabled={!offset} onClick={()=>setOffset(n=>Math.max(0,n-100))}>Anterior</button>

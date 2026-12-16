@@ -55,7 +55,12 @@ function Calculator({p}:{p:DiscountPolicy}){
   const amounts={boxes:result.total,bottles:c.bottles,flour:c.flour}
   const tier=result[group]
   const n=amounts[group]
-  const unit=group==="boxes"?"cajas":group==="flour"?"cajas equivalentes":"unidades"
+  function label(count:number){
+    const unit=group==="boxes"?(count===1?"caja":"cajas"):group==="flour"?
+      (count===1?"caja equivalente":"cajas equivalentes"):(count===1?"unidad":"unidades")
+    return count+" "+unit
+  }
+  function missing(count:number){return (count===1?"Falta ":"Faltan ")+label(count)}
   const onlySpecial=group==="boxes"&&result.special&&!c.boxes&&!c.packs
   const onlyPacks=group==="boxes"&&c.packs>0&&!c.boxes&&(result.special||!c.volume)
   const cap=onlyPacks?p.pack_cap:p[group].length
@@ -98,27 +103,30 @@ function Calculator({p}:{p:DiscountPolicy}){
     <div className="quote-result" aria-live="polite">
       {result.lines.length>0&&<strong>Lo que puedes ofrecer</strong>}
       {result.lines.map((line,i)=><div key={i} className="quote-line">
-        <div><b>{line.label}</b><small>{line.count} {line.label==="Licores y vinos"?"un.":line.label==="Harinas"?"cajas equiv.":"cajas"}</small></div>
+        <div><b>{line.label}</b><small>{line.count} {line.label==="Licores y vinos"?"un.":line.label==="Harinas"?"cj. equiv.":line.count===1?"caja":"cajas"}</small></div>
         <strong className="sales-ok">{line.authorized}%</strong>
         {line.manager?<small className="sales-amber">Tramo del {line.rate}% · Requiere Gerencia y factura para superar el {line.authorized}%.</small>:
           line.preapproved?<small className="sales-ok">Volumen autorizado para el vendedor. Solo este formato, sin acumular.</small>:
           <small>{line.rate?"Vendedor · Boleta o factura":"Aún sin descuento"}</small>}
       </div>)}
-      {group==="boxes"&&p.volume_enabled&&volume&&!result.special&&<small className="sales-amber">{p.volume_label} · Faltan {p.volume_min-c.volume} cajas para el {p.volume_rate}% solo en ese formato.</small>}
+      {group==="boxes"&&p.volume_enabled&&volume&&!result.special&&<small className="sales-amber">{p.volume_label} · {missing(p.volume_min-c.volume)} para el {p.volume_rate}% solo en ese formato.</small>}
       {!onlySpecial&&<div className="quote-step">
-        <b>{groups.find(([key])=>key===group)?.[2]} · {n} {unit}</b>
+        <b>{groups.find(([key])=>key===group)?.[2]} · {label(n)}</b>
         {tier.raised&&tier.base<cap?<small>Comodín aplicado · Del {tier.base}% al {rate}% en este grupo, sujeto a topes.</small>:
-          next!=null?<><small>{crossingSpecial?"Sumando cajas generales, faltan ":"Faltan "}{next} {unit} para el tramo del {rate+1}%{rate+1>p.seller_cap?" · Requiere Gerencia y factura":""}</small>
+          next!=null?<><small>{missing(next)}{crossingSpecial?" generales":""} para el tramo del {rate+1}%{rate+1>p.seller_cap?" · Requiere Gerencia y factura":""}</small>
             <progress max={n+next} value={n} aria-label="Avance al próximo tramo"/></>:
             <small>Tope del grupo alcanzado</small>}
       </div>}
     </div>
     {group!=="flour"&&<div className="quote-bonus">
       {bonusNeeded!=null&&c.bonus+bonusNeeded<=99999&&<button onClick={()=>set({...c,bonus:c.bonus+bonusNeeded})}>
-        Simular con comodín · +{bonusNeeded} {bonusNeeded===1?"caja":"cajas"}
+        Simular con comodín · +{bonusNeeded} {bonusNeeded===1?"caja":"cajas"} para el {rate+1}%{rate+1>p.seller_cap?" con Gerencia y factura":""}
       </button>}
       {quantity("bonus",p.bonus_label+" · cajas","Comodín para 01 y 03")}
-      <small className="muted">Las mismas cajas permiten subir un tramo en cada grupo si alcanzas el mínimo. No suman al volumen base. Tope del propio producto · {p.bonus_cap}%.</small>
+      <details className="sales-detail">
+        <summary>Cómo funciona el comodín</summary>
+        <small className="muted">Las mismas cajas permiten subir un tramo en cada grupo si alcanzas el mínimo. No suman al volumen base. El descuento del propio producto tiene un tope de {p.bonus_cap}%.</small>
+      </details>
     </div>}
     <button onClick={()=>{set(emptyCounts);showPacks(false);showVolume(false)}}>Limpiar cantidades</button>
   </div>
