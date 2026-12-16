@@ -1,12 +1,17 @@
 "use client"
 import {whatsapp,ProductPhoto} from "./sales-dashboard"
 import {useEffect,useState} from "react"
-import {getSalesPortfolio,getSalesClientProfile,type SalesPortfolio,type SalesClientProfile,type SalesProductHistory} from "@/lib/api"
+import {useField,profileKey} from "./sales-field-provider"
+import {localPortfolio,units} from "@/lib/sales-field"
+import {read,save,sameLogin} from "@/lib/sales-storage"
+import {ApiError,getSalesPortfolio,getSalesClientProfile,type SalesPortfolio,type SalesClientProfile,type SalesProductHistory} from "@/lib/api"
 
 const money=(n:number|string|null)=>n==null?"Sin neto":new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0}).format(Number(n))
 const fmt=(d:string|null)=>d?d.split("-").reverse().join("/"):"Sin compra registrada"
 const field={width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}
 export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
+  const {pack,login,choose}=useField()
+  const [cached,offline]=useState(false)
   const [tab,change]=useState("Resumen")
   const [gross,setGross]=useState(false)
   const [profile,setProfile]=useState<SalesClientProfile|null>(null)
@@ -14,16 +19,34 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
   const [revision,setRevision]=useState(0)
   useEffect(()=>{
     const ctrl=new AbortController();setProfile(null);setError("")
-    void getSalesClientProfile(id,ctrl.signal).then(p=>{if(!ctrl.signal.aborted)setProfile(p)}).catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:"Historial no disponible.")})
+    const key=pack&&profileKey(pack.catalog.seller,id)
+    offline(false)
+    async function load(){
+      try{
+        if(!navigator.onLine)throw Error()
+        const result=await getSalesClientProfile(id,ctrl.signal)
+        if(ctrl.signal.aborted||!login||!sameLogin(login))return
+        setProfile(result)
+        if(key)void save(login,key,result).catch(()=>{})
+      }catch(e){
+        if(ctrl.signal.aborted)return
+        if(e instanceof ApiError&&e.status<500){setError(e.message);return}
+        const copy=key&&login?await read<SalesClientProfile>(login,key).catch(()=>null):null
+        if(ctrl.signal.aborted)return
+        if(copy&&copy.date===pack?.catalog.date&&login&&sameLogin(login)){
+          offline(true);setProfile(copy)
+        }else setError("Ficha sin descargar. Reintenta con conexión.")
+      }
+    }
+    void load()
     return ()=>ctrl.abort()
-  },[id,revision])
+  },[id,revision,login,pack?.catalog.seller,pack?.catalog.date])
   function products(rows:SalesProductHistory[]){
     return rows.length?rows.map(p=><article key={p.variant_id} style={{borderTop:"1px solid var(--border)",padding:"10px 0"}}>
       <ProductPhoto url={p.photo}/><small className="muted">{p.product_type||"Tipo no disponible"}</small>
-      <strong>{p.product_name||p.variant||"Producto sin nombre registrado"}</strong>
-       {p.variant}
+      <strong>{p.product_name||p.variant||"Producto sin nombre registrado"}</strong>{" "}{p.variant}
       <small title={p.sku||""} className="muted">{p.purchases} {p.purchases===1?"compra":"compras"} · {Number(p.units).toLocaleString("es-CL")} un. · {fmt(p.last_purchase)}</small>
-      <small>{p.units_per_box?p.units_per_box+" un./caja · ":""}{p.available==null?"Stock por confirmar":p.available+" un. BC"}{p.price_gross!=null?" · Ruta 13 bruto "+money(p.price_gross):""}</small>
+      <small>{p.units_per_box?p.units_per_box+" un./caja · ":""}{cached||p.available==null?"Stock por confirmar":units(p.available,p.units_per_box)+" BC"}{p.price_gross!=null?(profile?.client.city?.trim().toLowerCase()==="melinka"?" · Melinka":" · Ruta/Web")+" bruto "+money(p.price_gross):""}</small>
     </article>):<p className="muted">No hay productos que cumplan este criterio en el historial consultado.</p>
   }
   return <div style={{display:"grid",gap:12}}>
@@ -33,8 +56,11 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
     {profile?<><section className="card">
       <p className="module-picker-kicker">Mi cartera · ficha comercial</p>
       <h2>{profile.client.display_name}</h2><p className="muted">{profile.client.city}</p>
+      {cached&&<p className="field-notice">Ficha descargada · Precios de referencia</p>}
+      <div className="sales-actions">
+      {pack?.portfolio.items.some(c=>c.client_id===id)&&<button onClick={()=>{choose(id);location.hash="catalog"}}>Catálogo</button>}
       {profile.client.phone?<a className="btn btn-ghost" href={"tel:"+profile.client.phone.replace(/[^+\d]/g,"")}>Llamar cliente</a>:null}
-      {whatsapp(profile.client.phone)&&<a className="btn" href={whatsapp(profile.client.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
+      {whatsapp(profile.client.phone)&&<a className="btn" href={whatsapp(profile.client.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}</div>
       <div className="sales-actions">{["Resumen","Productos","Documentos","Gestiones"].map(k=><button key={k} aria-pressed={tab===k} onClick={()=>change(k)}>{k}</button>)}</div>
       {tab==="Resumen"&&<><div style={{marginTop:14,padding:16,borderRadius:16,background:"linear-gradient(125deg,#50132c,#27141e)",color:"white"}}>
         <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:8}}>
@@ -74,6 +100,7 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
   </div>
 }
 export function SalesClientTools({onBack,recover=false}:{onBack:()=>void;recover?:boolean}){
+  const {pack}=useField()
   const [sort,order]=useState(recover?"value":"oldest")
   const [mode,setMode]=useState<"all"|"inactive"|"no_history">(recover?"inactive":"all")
   const [q,setQ]=useState("")
@@ -85,14 +112,19 @@ export function SalesClientTools({onBack,recover=false}:{onBack:()=>void;recover
   const [revision,setRevision]=useState(0)
   useEffect(()=>{
     const ctrl=new AbortController();setData(null);setError("")
+    if(pack){
+      try{setData(localPortfolio(pack.portfolio,mode,search,offset,sort))}
+      catch{setError("Faltan cierres para comparar. Elige otro orden.")}
+      return
+    }
     void getSalesPortfolio(mode,search,offset,ctrl.signal,sort).then(v=>{if(!ctrl.signal.aborted)setData(v)}).catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:"Cartera no disponible.")})
     return ()=>ctrl.abort()
-  },[mode,search,offset,revision,sort])
+  },[mode,search,offset,revision,sort,pack])
   if(selected!=null)return <SalesProfile id={selected} onBack={()=>setSelected(null)}/>
   return <div style={{display:"grid",gap:12}}>
     <button className="btn btn-ghost" onClick={onBack}>← Mi jornada</button>
     <section className="card" style={{display:"grid",gap:10}}>
-      <p className="module-picker-kicker">Herramientas comerciales</p><h2>Mi cartera</h2>
+      <p className="module-picker-kicker">Herramientas comerciales</p><h2>{recover?"Recuperar clientes":"Mi cartera"}</h2>
       <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
       {([["inactive","30+ días"],["all","Todos"],["no_history","Sin historial"]] as const).map(([k,label])=><button key={k} aria-pressed={mode===k} className={mode===k?"btn btn-primary":"btn"} onClick={()=>{setMode(k);setOffset(0)}}>{label}</button>)}
       </div>

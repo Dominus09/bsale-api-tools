@@ -34,10 +34,10 @@ export const PWA_MODULES: PwaModuleDef[] = [
     id: "vendedores",
     profile: "vendedor",
     title: "Vendedores",
-    description: "Ruta, pedidos y cartera comercial. Requiere conexión.",
+    description: "Ruta, pedidos y cartera. Prepara la jornada antes de salir.",
     href: "/vendedores",
     status: "preparing",
-    statusLabel: "En línea",
+    statusLabel: "Ruta offline",
   },
   {
     id: "bodega",

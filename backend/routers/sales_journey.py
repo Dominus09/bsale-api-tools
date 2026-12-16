@@ -152,3 +152,9 @@ def save_plan(code: str, body: sales_commercial.Plan, response: Response, user: 
 def route_summary(response: Response, user: dict = Depends(require_seller)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_client_tools.route_summary(user)
+
+
+@router.get("/distribuidora/pwa/sales/field-catalog")
+def field_catalog(response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_commercial.field_catalog(user)

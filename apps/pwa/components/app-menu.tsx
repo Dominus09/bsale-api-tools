@@ -1,5 +1,6 @@
 "use client"
 
+import {SalesMenu} from "./sales-navigation"
 import Link from "next/link"
 import { AppLink } from "@/components/app-link"
 import { useEffect, useState } from "react"
@@ -119,6 +120,7 @@ export function AppMenu() {
               </div>
 
               <div className="drawer-scroll">
+                {inSales&&<SalesMenu close={()=>setOpen(false)}/>}
                 <section className="drawer-section">
                   <h3>Cuenta</h3>
                   <p className="drawer-user">{email}</p>
