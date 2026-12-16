@@ -8,7 +8,8 @@ export async function GET(request: Request) {
     const source = await fetch("https://cat.quillotana.cl/products/"+code+".webp", {
       redirect:"error", credentials:"omit", signal:AbortSignal.timeout(12000), cache:"no-store"
     })
-    if (!source.ok || !source.body) return new Response(null,{status:404})
+    if (!source.ok) return new Response(null,{status:source.status===404||source.status===410?404:source.status===429?429:502})
+    if (!source.body) return new Response(null,{status:502})
     const reader = source.body.getReader()
     const chunks: Uint8Array[] = []
     let size = 0
