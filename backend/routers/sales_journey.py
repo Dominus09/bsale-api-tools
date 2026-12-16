@@ -115,3 +115,34 @@ def team_orders(response: Response, user: dict = Depends(require_management_acce
         raise HTTPException(403, "Solo gerencia.")
     response.headers["Cache-Control"] = "private, no-store"
     return sales_orders.report(user, management=True)
+
+
+from backend.services import sales_commercial
+
+
+@router.get("/distribuidora/pwa/sales/results")
+def my_results(response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_commercial.results(user)
+
+
+@router.get("/distribuidora/pwa/sales/catalog")
+def seller_catalog(response: Response, q: str = Query("", max_length=80), user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_commercial.catalog(user, q)
+
+
+@router.get("/distribuidora/sales-management/plan/{code}")
+def get_plan(code: str, response: Response, user: dict = Depends(require_management_access)):
+    if not is_owner(user):
+        raise HTTPException(403, "Solo gerencia.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_commercial.manage(user, code)
+
+
+@router.put("/distribuidora/sales-management/plan/{code}")
+def save_plan(code: str, body: sales_commercial.Plan, response: Response, user: dict = Depends(require_management_access)):
+    if not is_owner(user):
+        raise HTTPException(403, "Solo gerencia.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_commercial.manage(user, code, body)

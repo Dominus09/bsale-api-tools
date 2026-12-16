@@ -38,6 +38,9 @@ def coverage(cur, start, day):
 STATS = """
     MAX(emission_date) FILTER (WHERE kind<>9) AS last_purchase,
     COUNT(*) FILTER (WHERE kind<>9) AS purchases_180d,
+    CASE WHEN COUNT(*) FILTER (WHERE kind IS NOT NULL AND net IS NULL)=0
+        THEN SUM(CASE WHEN kind=9 THEN -net ELSE net END) END AS net_history,
+    (ARRAY_AGG(net ORDER BY emission_date DESC,doc_id DESC) FILTER (WHERE kind<>9))[1] AS last_net,
     COUNT(*) FILTER (WHERE kind<>9 AND recent) AS purchases_30d,
     COUNT(*) FILTER (WHERE kind=9 AND recent) AS credits_30d,
     CASE WHEN COUNT(*) FILTER (WHERE recent AND net IS NULL)=0 THEN
@@ -49,7 +52,7 @@ STATS = """
     COALESCE(SUM(gross) FILTER (WHERE recent AND kind=9),0) AS credit_gross_30d,
     COALESCE(SUM(CASE WHEN kind=9 THEN -gross ELSE gross END) FILTER (WHERE recent),0) AS gross_30d
 """
-DOCS = f"""SELECT v.client_id,v.emission_date,v.document_type_id AS kind,
+DOCS = f"""SELECT v.bsale_id AS doc_id,v.client_id,v.emission_date,v.document_type_id AS kind,
                 v.emission_date>%s AS recent, {NET} AS net,v.total_amount AS gross
            FROM bsale_raw.documents v WHERE {SCOPE} AND v.emission_date BETWEEN %s AND %s"""
 
@@ -149,5 +152,18 @@ def profile(user,client_id):
         habitual=products[:10]
         cov=coverage(cur,start,day)
         discontinued=[p for p in products if p["purchases"]>=2 and p["last_purchase"]<=cutoff][:10] if cov["recent_complete"] else []
-        return {"coverage":cov,"client":dict(item),"stats":stats,"recent_purchases":recent,"habitual":habitual,
+        cur.execute("SELECT to_regclass('sales.attention_notes') IS NOT NULL AS ready")
+        notes=cur.fetchone()["ready"]
+        history=[]
+        if notes:
+            cur.execute("""SELECT sj.work_date AS day,jc.attention_type AS channel,a.status,n.reason,n.note,a.recorded_at
+                FROM sales.journeys sj JOIN sales.journey_clients jc ON jc.journey_id=sj.id
+                JOIN sales.client_attentions a ON a.journey_client_id=jc.id
+                LEFT JOIN sales.attention_notes n ON n.journey_client_id=jc.id
+                WHERE sj.company_id=3 AND sj.seller_code=%s AND jc.client_bsale_id=%s
+                UNION ALL SELECT work_date,'telefonico',status,NULL,NULL,recorded_at FROM sales.phone_contacts
+                WHERE company_id=3 AND seller_code=%s AND client_bsale_id=%s
+                ORDER BY recorded_at DESC LIMIT 20""",(code,client_id,code,client_id))
+            history=cur.fetchall()
+        return {"history":history,"coverage":cov,"client":dict(item),"stats":stats,"recent_purchases":recent,"habitual":habitual,
                 "not_recent":discontinued,"date":day,"history_from":start,"source":SOURCE}

@@ -107,6 +107,10 @@ def database():
                 INSERT INTO bsale.products VALUES(3,301,401,'Bebida ejemplo');
                 INSERT INTO bsale.product_types VALUES(3,401,'Bebidas');
             """)
+    with closing(connect()) as conn, conn, conn.cursor() as cur:
+        migration=(Path(__file__).resolve().parents[1]/"sql"/"074_sales_commercial_PROPOSED.sql").read_text()
+        cur.execute(migration)
+        cur.execute(migration)
     return connect
 
 
@@ -354,3 +358,25 @@ def test_daily_orders_isolation_and_totals(service):
     team = report({"id":1}, management=True)
     assert team["excluded"]==3 and team["items"][1]["net"] is None
     assert all("details" not in item for item in team["items"])
+
+
+def test_commercial_plan_and_notes(service,monkeypatch):
+    from backend.services import sales_commercial as crm, sales_attention as visit, sales_client_tools
+    seller={"id":2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller({"id":1},"vendedor_1",2,None)
+    jid=svc.start_today(seller,DAY)["journey"]["id"]
+    current=next(x for x in svc.get_today(seller)["items"] if x["client_bsale_id"]==101).get("attention") or {}
+    body=visit.AttentionInput(expected_date=DAY,status="done",expected_status=current.get("status"),reason="Tiene stock",note="Llamar")
+    visit.record(seller,jid,101,body)
+    assert any(x["note"]=="Llamar" for x in sales_client_tools.profile(seller,101)["history"])
+    plan=crm.Plan(day=DAY,revision=0,net_goal=1000,client_goal=7,focus="Sidra",offers="Oferta")
+    assert crm.manage({"id":1},"vendedor_1",plan)["revision"]==1
+    with pytest.raises(HTTPException) as exc:
+        crm.manage({"id":1},"vendedor_1",plan)
+    assert exc.value.status_code==409
+    result=crm.results(seller)
+    assert result["expected"]==0 and result["plan"]["focus"]=="Sidra"
+    monkeypatch.setattr(svc,"today",lambda:date(2026,12,10))
+    assert crm.results(seller)["plan"]["focus"]==""
+    assert crm.results(seller)["plan"]["net_goal"]==1000

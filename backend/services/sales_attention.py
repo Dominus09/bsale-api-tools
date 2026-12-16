@@ -3,12 +3,14 @@ from contextlib import closing
 from datetime import date
 from typing import Literal
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from psycopg2 import Error as PgError
 from backend.services import sales_journey as j
 
 class AttentionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    reason: str | None = Field(default=None,max_length=60)
+    note: str | None = Field(default=None,max_length=400)
     expected_date: date
     status: Literal["done", "not_done"]
     expected_status: Literal["done", "not_done"] | None
@@ -33,10 +35,19 @@ def progress(cur,jid,planned,rows=None):
 
 def enrich(cur,state):
     state["attention_enabled"]=available(cur)
+    cur.execute("SELECT to_regclass('sales.attention_notes') IS NOT NULL")
+    state["notes_enabled"]=cur.fetchone()[0]
     state["attention_progress"]=None
     if state["attention_enabled"] and state["journey"]:
         jid=state["journey"]["id"]
         rows=marks(cur,jid)
+        if state["notes_enabled"]:
+            cur.execute("""SELECT jc.client_bsale_id,n.reason,n.note FROM sales.journey_clients jc
+                JOIN sales.attention_notes n ON n.journey_client_id=jc.id
+                WHERE jc.company_id=3 AND jc.journey_id=%s""",(jid,))
+            for cid,reason,note in cur.fetchall():
+                if cid in rows:
+                    rows[cid].update(reason=reason,note=note)
         for item in state["items"]:
             item["attention"]=rows.get(item["client_bsale_id"])
         state["attention_progress"]=progress(cur,jid,state["planned"],rows)
@@ -70,7 +81,8 @@ def record(user,jid,client_id,body:AttentionInput):
             cur.execute("SELECT status FROM sales.client_attentions WHERE journey_client_id=%s",(item_id,))
             old=cur.fetchone()
             current=old[0] if old else None
-            if current==body.status:
+            editing=body.note is not None or body.reason is not None
+            if current==body.status and not editing:
                 return j._day_state(cur,actor,day,link=link)
             if current!=body.expected_status:
                 raise HTTPException(409,"La gestión cambió. Actualiza antes de modificarla.")
@@ -80,6 +92,14 @@ def record(user,jid,client_id,body:AttentionInput):
                 VALUES (%s,%s,%s) ON CONFLICT(journey_client_id) DO UPDATE SET
                 status=EXCLUDED.status,actor_user_id=EXCLUDED.actor_user_id,recorded_at=clock_timestamp()""",
                 (item_id,actor,body.status))
+            if editing:
+                cur.execute("SELECT to_regclass('sales.attention_notes') IS NOT NULL")
+                if not cur.fetchone()[0]:
+                    raise HTTPException(409,"Actualiza la agenda para comprobar las notas.")
+                cur.execute("""INSERT INTO sales.attention_notes(journey_client_id,reason,note)
+                    VALUES(%s,%s,%s) ON CONFLICT(journey_client_id) DO UPDATE SET
+                    reason=excluded.reason,note=excluded.note,recorded_at=clock_timestamp()""",
+                    (item_id,(body.reason or "").strip(),(body.note or "").strip()))
             return j._day_state(cur,actor,day,link=link)
     except PgError:
         raise HTTPException(503,"No se confirmó el cambio. Actualiza y reintenta.") from None

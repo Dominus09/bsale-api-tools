@@ -27,6 +27,52 @@ type Month = {
 const pesos = new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0})
 const monthName = new Intl.DateTimeFormat("es-CL",{month:"long",year:"numeric",timeZone:"UTC"})
 
+type Plan={revision:number;day:string;net_goal:number|null;client_goal:number|null;offers:string;focus:string}
+function PlanEditor({sellers}:{sellers:SellerRow[]}){
+  const [code,select]=useState("")
+  const [plan,set]=useState<Plan|null>(null)
+  const [message,notify]=useState("")
+  const [busy,lock]=useState(false)
+  const [revision,reload]=useState(0)
+  const path="/plan/"+encodeURIComponent(code)
+  useEffect(()=>{
+    set(null);notify("")
+    if(!code)return
+    const ctrl=new AbortController()
+    void request<Plan|null>(path,{signal:ctrl.signal}).then(p=>{
+      if(ctrl.signal.aborted)return
+      set(p)
+      if(!p)notify("Pendiente de habilitar con la migración 074.")
+    }).catch(()=>{if(!ctrl.signal.aborted)notify("No se pudo cargar el plan.")})
+    return ()=>ctrl.abort()
+  },[code,path,revision])
+  async function save(f:FormData){
+    if(!plan||busy)return
+    lock(true);notify("")
+    const body={...plan,net_goal:Number(f.get("net"))||null,client_goal:Number(f.get("clients"))||null,focus:f.get("focus"),offers:f.get("offers")}
+    try{
+      set(await request<Plan>(path,{method:"PUT",body:JSON.stringify(body)}))
+      notify("Plan publicado.")
+    }catch(e){notify(e instanceof Error?e.message:"No se confirmó la publicación.")}
+    finally{lock(false)}
+  }
+  const field="block w-full rounded-md border p-2 bg-background"
+  return <Card><CardHeader><CardTitle>Metas y publicaciones comerciales</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
+    <select className={field} aria-label="Vendedor" disabled={busy} value={code} onChange={e=>{set(null);select(e.target.value)}}>
+      <option value="">Selecciona un vendedor</option>{sellers.map(s=><option key={s.code} value={s.code}>{s.name}</option>)}
+    </select>
+    {plan&&<form key={code+plan.revision} onSubmit={e=>{e.preventDefault();void save(new FormData(e.currentTarget))}} className="grid gap-3 md:grid-cols-2">
+      <label>Meta neta del mes · CLP<input type="number" name="net" min={1} max={1e12} className={field} defaultValue={plan.net_goal??""}/></label>
+      <label>Meta de clientes del mes<input type="number" name="clients" min={1} max={100000} className={field} defaultValue={plan.client_goal??""}/></label>
+      <label>Foco hasta el domingo<textarea name="focus" maxLength={1500} className={field} defaultValue={plan.focus}/></label>
+      <label>Ofertas hasta el domingo<textarea name="offers" maxLength={1500} className={field} defaultValue={plan.offers}/></label>
+      <Button disabled={busy} type="submit">Publicar para este vendedor</Button>
+    </form>}
+    {message&&<p role="status">{message}</p>}
+    {code&&<Button disabled={busy} variant="outline" onClick={()=>reload(n=>n+1)}>Recargar plan</Button>}
+  </CardContent></Card>
+}
+
 type DailyOrders={date:string;excluded:number;items:{code:string;orders:number;customers:number;net:number|null;synced:string|null}[]}
 function OrderPanel({sellers}:{sellers:SellerRow[]}){
   const [data,set]=useState<DailyOrders|null>(null)
@@ -168,6 +214,7 @@ export default function SalesManagement(){
     {state?<><div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>
+    {state.can_assign&&<PlanEditor sellers={state.items}/>}
     {state.can_assign&&<OrderPanel sellers={state.items}/>}
     {state.can_assign&&!loading&&<QuellonPanel date={state.date}/>}
     {state.can_assign&&<div className="grid gap-4 lg:grid-cols-2">

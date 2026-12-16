@@ -1,7 +1,8 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import {OrderCard,useOrders,whatsapp} from "@/components/sales-dashboard"
+import {SalesMap} from "@/components/sales-map"
+import {Commercial,Catalog,OrderCard,useOrders,whatsapp} from "@/components/sales-dashboard"
 import "./sales.css"
 import { getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
 import { SalesCallList } from "@/components/sales-calls"
@@ -22,7 +23,7 @@ export default function VendedoresPage() {
   const [search,setSearch] = useState("")
   const [online,setOnline] = useState(true)
   const starting = useRef(false)
-  const [view,setView]=useState<"home"|"agenda"|"clients"|"calls"|"results"|"recover">("home")
+  const [view,setView]=useState<"home"|"agenda"|"clients"|"calls"|"results"|"recover"|"catalog"|"focus"|"offers">("home")
   const [profileId,setProfileId]=useState<number|null>(null)
   const version=useRef(0)
 
@@ -55,15 +56,16 @@ export default function VendedoresPage() {
     finally{starting.current=false;setBusy(false)}
   }
 
-  async function mark(c:SalesAgendaClient,status:SalesAttentionStatus){
-    if(!data?.journey||starting.current||!online||c.attention?.status===status)return
+  async function mark(c:SalesAgendaClient,status:SalesAttentionStatus,details?:{reason:string;note:string}){
+    if(!data?.journey||starting.current||!online||(!details&&c.attention?.status===status))return
     starting.current=true;setBusy(true);setError("")
     try{
-      const next=await markSalesAttention(data.journey.id,c.client_bsale_id,data.date,status,c.attention?.status??null)
+      const next=await markSalesAttention(data.journey.id,c.client_bsale_id,data.date,status,c.attention?.status??null,details)
       version.current++;setData(next);setLoading(false)
     }catch(e){setError((e instanceof Error?e.message:"No se confirmó el cambio.")+" Actualiza la agenda antes de reintentar.")}
     finally{starting.current=false;setBusy(false)}
   }
+  const [map,showMap]=useState(false)
   const orders=useOrders(data?.seller?.code,data?.date)
   const [filter,setFilter]=useState("all")
   const pending=data?.attention_progress?.pending??data?.planned??0
@@ -79,9 +81,9 @@ export default function VendedoresPage() {
     setProfileId(null);setView(next);window.scrollTo(0,0)
   }
   const onBack=()=>go("home")
-  const tiles=[["agenda","Mi ruta"],["clients","Mi cartera"],["recover","Recuperar"],["calls","Llamadas"]] as const
+  const tiles=[["agenda","Mi ruta"],["clients","Mi cartera"],["recover","Recuperar"],["calls","Llamadas"],["catalog","Catálogo"],["offers","Ofertas"],["focus","Foco semanal"],["results","Resultados"]] as const
   return <div className="seller">
-    {view==="calls"?<SalesCallList online={online} onBack={onBack}/>:
+    {view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<><button onClick={onBack}>← Inicio</button><Commercial view={view}/></>:view==="calls"?<SalesCallList online={online} onBack={onBack}/>:
     view==="clients"||view==="recover"?<SalesClientTools key={view} recover={view==="recover"} onBack={onBack}/>:
     profileId!=null?<SalesProfile id={profileId} onBack={()=>setProfileId(null)}/>:<>
     <section className="card">
@@ -102,10 +104,13 @@ export default function VendedoresPage() {
       {view==="results"&&data?.attention_progress&&<><p>Visitados {data.attention_progress.visited} · No visitados {data.attention_progress.not_visited}</p><p>Contactados {data.attention_progress.contacted} · Sin contacto {data.attention_progress.not_contacted}</p></>}
     </section>
     {data?.seller&&view!=="agenda"&&<OrderCard orders={orders} data={data} expanded={view==="results"}/>}
+    {data?.seller&&view==="results"&&<Commercial view="results"/>}
     {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title])=><button key={key} disabled={!online||busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}>{title}</button>)}</div>}
     {view==="agenda"&&data?.seller?<section className="card">
       <div className="sales-actions">{[["all","Todos"],["pending","Pendientes"],["done","Gestionados"],["ordered","Con OC"]].map(([key,title])=><button key={key} disabled={key==="ordered"&&!orders.row} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
       {filter==="ordered"&&!orders.row&&<p>Órdenes sin confirmar.</p>}
+      <button onClick={()=>showMap(v=>!v)}>{map?"Ocultar mapa":"Ver mapa"}</button>
+      {map&&<SalesMap rows={rows} select={id=>{setProfileId(id);window.scrollTo(0,0)}}/>}
       <input aria-label="Buscar cliente" placeholder="Buscar cliente, ciudad o dirección" value={search} onChange={e=>setSearch(e.target.value)} style={{width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}} />
       <p className="muted">{rows.length} de {data.planned} clientes</p>
       <div style={{display:"grid",gap:10}}>
@@ -120,6 +125,13 @@ export default function VendedoresPage() {
             <button aria-pressed={c.attention?.status==="done"} className={c.attention?.status==="done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!online} onClick={()=>void mark(c,"done")}>{c.attention_type==="terreno"?"Visitado":"Contactado"}</button>
             <button aria-pressed={c.attention?.status==="not_done"} className={c.attention?.status==="not_done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!online} onClick={()=>void mark(c,"not_done")}>{c.attention_type==="terreno"?"No visitado":"No contactado"}</button>
           </div>:null}
+          {data.notes_enabled&&c.attention&&<details key={c.attention.recorded_at}><summary>{c.attention.reason||"Motivo y observación"}</summary>
+          <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void mark(c,c.attention!.status,{reason:String(f.get("reason")||""),note:String(f.get("note")||"")})}}>
+            <select name="reason" aria-label="Motivo" defaultValue={c.attention.reason||""}><option value="">Sin motivo</option>
+            {["Local cerrado","Tiene stock","Precios altos","Compra a competencia","Solicita llamada","Sin dinero","Otro"].map(r=><option key={r}>{r}</option>)}</select>
+            <textarea aria-label="Observación" name="note" maxLength={400} defaultValue={c.attention.note||""}/>
+            <button disabled={busy||!online}>Guardar observación</button>
+          </form></details>}
           {orders.row?.details.some(d=>d.client===c.client_bsale_id)&&<small className="sales-ok">Con pedido hoy</small>}
           <small className="muted">{c.attention?"Registrado a las "+localTime(c.attention.recorded_at):"Pendiente"}</small>
           <div className="sales-actions">
@@ -134,6 +146,6 @@ export default function VendedoresPage() {
     </section>:null}
 
     </>}
-    {data?.seller&&<nav aria-label="Vendedores">{([["home","Inicio"],["agenda","Ruta"],["clients","Clientes"],["results","Resultados"]] as const).map(([key,title])=><button key={key} disabled={busy} aria-current={view===key?"page":undefined} onClick={()=>go(key)}>{title}</button>)}</nav>}
+    {data?.seller&&<nav aria-label="Vendedores">{([["home","Inicio"],["agenda","Ruta"],["clients","Clientes"],["catalog","Catálogo"],["results","Resultados"]] as const).map(([key,title])=><button key={key} disabled={busy} aria-current={view===key?"page":undefined} onClick={()=>go(key)}>{title}</button>)}</nav>}
   </div>
 }

@@ -25,3 +25,8 @@
 .seller nav{position:fixed;bottom:0;left:0;right:0;background:#14161dfc;display:flex;padding:8px 4px calc(8px + env(safe-area-inset-bottom));border-top:1px solid #343743;z-index:20;justify-content:center}
 .seller nav button{flex:1;max-width:180px;border:none;background:none;padding:6px 2px;font-size:.83rem;color:#bdbfca}
 .seller nav button[aria-current=page]{background:#44182a;color:#ffa0b1}
+.seller :is(input,textarea,select){width:100%;padding:10px;background:#1c2028;color:white;border:1px solid #393e48;border-radius:10px;min-height:44px;font-size:16px}
+.seller details summary{padding:10px 0;cursor:pointer}
+.seller details form{display:grid;gap:8px}
+.seller .maplibregl-map{isolation:isolate}
+.seller .maplibregl-ctrl button{min-height:0;padding:0}

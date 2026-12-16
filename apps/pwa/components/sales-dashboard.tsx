@@ -50,3 +50,55 @@ export function OrderCard({data,orders,expanded=false}:{data:SalesToday;orders:R
     {!!row.orders&&<details open={expanded}><summary>Ver pedidos</summary>{row.details.map(d=><div key={d.number} className="sales-line"><span>#{d.number} · {data.items.find(c=>c.client_bsale_id===d.client)?.display_name??(d.client?"Cliente "+d.client:"Sin cliente")}</span><b>{clp(d.net)}</b></div>)}</details>}</>:<p role="status">{changed?"Cambió el día. Actualiza la agenda.":failed?"Pedidos no disponibles. Reintenta con ↻.":"Consultando órdenes…"}</p>}
   </section>
 }
+
+import {getCommercialResults,getSalesCatalog,type CommercialResults,type SalesCatalog} from "@/lib/api"
+
+export function Commercial({view}:{view:"results"|"focus"|"offers"}){
+  const [data,set]=useState<CommercialResults|null>(null)
+  const [error,fail]=useState(false)
+  useEffect(()=>{
+    const c=new AbortController()
+    void getCommercialResults(c.signal).then(d=>{if(!c.signal.aborted)set(d)}).catch(()=>{if(!c.signal.aborted)fail(true)})
+    return ()=>c.abort()
+  },[])
+  if(!data)return <p role="status">{error?"Información comercial no disponible.":"Consultando…"}</p>
+  const ready=data.closed===data.expected&&data.closed>0
+  const goal=data.plan?.net_goal
+  const clients=data.plan?.client_goal
+  return <section className="card">
+    {view==="results"?<>
+      <h2>Facturación del mes hasta ayer</h2>
+      <p className="muted">Bodega Central · Solo documentos de vendedor único. Las NC se descuentan en su fecha de emisión.</p>
+      {!ready?<p role="status">Pendiente de cierre · {data.closed} de {data.expected} días disponibles</p>:<>
+      <div className="sales-line">Neto con NC <b>{clp(data.net)}</b></div>
+      <div className="sales-line">Clientes compradores <b>{data.buyers}</b></div></>}
+      {goal&&<p>Meta neta {clp(goal)} {ready&&data.net!=null&&" · "+Math.round(100*data.net/goal)+"% · Faltan "+clp(Math.max(0,goal-data.net))}</p>}
+      {clients&&<p>Meta de clientes {clients} {ready&&" · "+Math.round(100*data.buyers/clients)+"%"}</p>}
+    </>:<><h2>{view==="focus"?"Foco semanal":"Ofertas de la semana"}</h2>
+      <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{data.plan?.[view]||"Sin publicaciones para esta semana."}</p></>}
+  </section>
+}
+
+export function Catalog(){
+  const [q,search]=useState("")
+  const [data,set]=useState<SalesCatalog|null>(null)
+  const [error,fail]=useState(false)
+  useEffect(()=>{
+    const c=new AbortController()
+    set(null);fail(false)
+    const timer=setTimeout(()=>{
+      void getSalesCatalog(q,c.signal).then(d=>{if(!c.signal.aborted)set(d)}).catch(()=>{if(!c.signal.aborted)fail(true)})
+    },300)
+    return ()=>{clearTimeout(timer);c.abort()}
+  },[q])
+  return <section className="card"><h2>Catálogo · Bodega Central</h2>
+    <input maxLength={80} value={q} placeholder="Producto, variante o código" aria-label="Buscar producto" onChange={e=>search(e.target.value)}/>
+    {!data?<p>{error?"Catálogo no disponible.":"Buscando…"}</p>:<>
+    {data.more&&<p>Primeros 50 resultados. Escribe más para acotar.</p>}
+    {!data.items.length&&<p>Sin coincidencias.</p>}
+    {data.items.map(p=><article key={p.id} style={{padding:"10px 0",borderBottom:"1px solid var(--border)"}}>
+      <small className="muted">{p.category} · {p.code}</small><b>{p.name}</b> {p.description}
+      <small>{p.units_per_box? p.units_per_box+" un./caja · ":""}{p.available==null?"Stock por confirmar":p.available+" un. disponibles · "+new Date(p.api_fetched_at!).toLocaleTimeString("es-CL",{timeZone:"America/Santiago"})}</small>
+    </article>)}</>}
+  </section>
+}

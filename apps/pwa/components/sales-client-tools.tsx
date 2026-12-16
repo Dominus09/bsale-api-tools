@@ -53,7 +53,7 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
       <p className="muted">Bodega Central · Desde {fmt(profile.history_from)} · {profile.coverage.closed}/{profile.coverage.expected} días cerrados conciliados. Incluye las compras del cliente con otros vendedores.</p>
       {profile.client.observations?<p>{profile.client.observations}</p>:null}
     </section>
-    <section className="card"><h2>Qué ofrecer</h2><p className="muted">{profile.coverage.recent_complete?"Productos de al menos dos {profile.stats.purchases_30d===1?"documento":"documentos"} de venta sin compra registrada en 30 días.":"Las sugerencias se habilitan al conciliar los últimos 30 días cerrados."}</p>{profile.coverage.recent_complete&&products(profile.not_recent)}</section>
+    <section className="card"><h2>Qué ofrecer</h2><p className="muted">{profile.coverage.recent_complete?"Productos de al menos dos documentos de venta sin compra registrada en 30 días.":"Las sugerencias se habilitan al conciliar los últimos 30 días cerrados."}</p>{profile.coverage.recent_complete&&products(profile.not_recent)}</section>
     <section className="card"><h2>Productos habituales</h2><p className="muted">Unidades facturadas en los últimos 180 días, sin descontar devoluciones.</p>{products(profile.habitual)}</section>
     <section className="card"><h2>Últimos documentos</h2>
       <p className="muted">Montos {gross?"brutos":"netos"} · Las notas de crédito se descuentan en su fecha de emisión.</p>

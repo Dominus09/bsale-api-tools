@@ -980,7 +980,7 @@ export type SalesAgendaClient = {
   latitude: number | null
   longitude: number | null
   attention_type: "terreno" | "telefonico"
-  attention?: {channel:"terreno"|"telefonico";status:SalesAttentionStatus;recorded_at:string}|null
+  attention?: {note?:string;reason?:string;channel:"terreno"|"telefonico";status:SalesAttentionStatus;recorded_at:string}|null
 }
 export type SalesAttentionStatus="done"|"not_done"
 export type SalesAttentionProgress={visited:number;not_visited:number;contacted:number;not_contacted:number;pending:number}
@@ -992,6 +992,7 @@ export type SalesToday = {
   planned: number
   legacy_activity: boolean
   can_start: boolean
+  notes_enabled?:boolean
   attention_enabled?:boolean
   attention_progress?:SalesAttentionProgress|null
 }
@@ -1002,15 +1003,15 @@ export function startSalesToday(expectedDate: string) {
   return apiFetch<SalesToday>("/distribuidora/pwa/sales/start", { method: "POST", body: JSON.stringify({expected_date: expectedDate}), cache: "no-store" })
 }
 
-export function markSalesAttention(journeyId:number,clientId:number,date:string,status:SalesAttentionStatus,expected:SalesAttentionStatus|null){
-  return apiFetch<SalesToday>(`/distribuidora/pwa/sales/journeys/${journeyId}/clients/${clientId}/attention`,{method:"PUT",cache:"no-store",body:JSON.stringify({expected_date:date,status,expected_status:expected})})
+export function markSalesAttention(journeyId:number,clientId:number,date:string,status:SalesAttentionStatus,expected:SalesAttentionStatus|null,details?:{reason:string;note:string}){
+  return apiFetch<SalesToday>(`/distribuidora/pwa/sales/journeys/${journeyId}/clients/${clientId}/attention`,{method:"PUT",cache:"no-store",body:JSON.stringify({expected_date:date,status,expected_status:expected,...details})})
 }
-export type SalesClientStats={last_purchase:string|null;days_without_purchase:number|null;purchases_180d:number;purchases_30d:number;credits_30d:number;credit_net_30d:number|string|null;credit_gross_30d:number|string;net_30d:number|string|null;gross_30d:number|string}
+export type SalesClientStats={last_net:number|null;net_history:number|null;last_purchase:string|null;days_without_purchase:number|null;purchases_180d:number;purchases_30d:number;credits_30d:number;credit_net_30d:number|string|null;credit_gross_30d:number|string;net_30d:number|string|null;gross_30d:number|string}
 export type SalesPortfolioClient=SalesClientStats&{client_id:number;display_name:string;city:string|null;phone:string|null}
 export type SalesCoverage={closed:number;expected:number;recent_complete:boolean}
 export type SalesPortfolio={coverage:SalesCoverage;items:SalesPortfolioClient[];has_more:boolean;offset:number;date:string;history_from:string;source:string;recovery_days:number}
 export type SalesProductHistory={variant_id:number;product_name:string|null;product_type:string|null;variant:string|null;sku:string|null;purchases:number;units:number|string;last_purchase:string}
-export type SalesClientProfile={coverage:SalesCoverage;client:{client_id:number;display_name:string;city:string|null;phone:string|null;observations:string|null};stats:SalesClientStats;recent_purchases:{purchase_date:string;document_type_id:number;number:number|null;amount:number|string;net:number|string|null}[];habitual:SalesProductHistory[];not_recent:SalesProductHistory[];date:string;history_from:string;source:string}
+export type SalesClientProfile={history?:{day:string;channel:string;status:string;reason:string|null;note:string|null}[];coverage:SalesCoverage;client:{client_id:number;display_name:string;city:string|null;phone:string|null;observations:string|null};stats:SalesClientStats;recent_purchases:{purchase_date:string;document_type_id:number;number:number|null;amount:number|string;net:number|string|null}[];habitual:SalesProductHistory[];not_recent:SalesProductHistory[];date:string;history_from:string;source:string}
 export function getSalesPortfolio(mode:"all"|"inactive"|"no_history",q:string,offset:number,signal?:AbortSignal){
   return apiFetch<SalesPortfolio>("/distribuidora/pwa/sales/clients?"+new URLSearchParams({mode,q,offset:String(offset)}),{cache:"no-store",signal})
 }
@@ -1039,4 +1040,12 @@ export type SellerOrders = {
 }
 export function getSellerOrders(signal:AbortSignal){
   return apiFetch<SellerOrders>("/distribuidora/pwa/sales/orders",{cache:"no-store",signal})
+}
+export type CommercialResults={date:string;closed:number;expected:number;net:number|null;buyers:number;plan:null|{focus:string;offers:string;net_goal:number|null;client_goal:number|null}}
+export function getCommercialResults(signal:AbortSignal){
+  return apiFetch<CommercialResults>("/distribuidora/pwa/sales/results",{signal,cache:"no-store"})
+}
+export type SalesCatalog={more:boolean;items:{id:number;name:string;category:string|null;description:string;code:string;units_per_box:number|null;available:number|null;api_fetched_at:string|null}[]}
+export function getSalesCatalog(q:string,signal:AbortSignal){
+  return apiFetch<SalesCatalog>("/distribuidora/pwa/sales/catalog?q="+encodeURIComponent(q),{signal,cache:"no-store"})
 }
