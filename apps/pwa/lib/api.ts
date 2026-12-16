@@ -1007,12 +1007,12 @@ export function markSalesAttention(journeyId:number,clientId:number,date:string,
   return apiFetch<SalesToday>(`/distribuidora/pwa/sales/journeys/${journeyId}/clients/${clientId}/attention`,{method:"PUT",cache:"no-store",body:JSON.stringify({expected_date:date,status,expected_status:expected,...details})})
 }
 export type SalesClientStats={decline:number|null;last_net:number|null;net_history:number|null;last_purchase:string|null;days_without_purchase:number|null;purchases_180d:number;purchases_30d:number;credits_30d:number;credit_net_30d:number|string|null;credit_gross_30d:number|string;net_30d:number|string|null;gross_30d:number|string}
-export type SalesPortfolioClient=SalesClientStats&{client_id:number;display_name:string;city:string|null;phone:string|null}
+export type SalesPortfolioClient=SalesClientStats&{client_id:number;display_name:string;city:string|null;phone:string|null;no_geo?:boolean;no_phone?:boolean}
 export type SalesCoverage={comparison_complete:boolean;closed:number;expected:number;recent_complete:boolean}
 export type SalesPortfolio={coverage:SalesCoverage;items:SalesPortfolioClient[];has_more:boolean;offset:number;date:string;history_from:string;source:string;recovery_days:number}
 export type SalesProductHistory={photo?:string|null;units_per_box?:number|null;available?:number|null;price_gross?:number|null;variant_id:number;product_name:string|null;product_type:string|null;variant:string|null;sku:string|null;purchases:number;units:number|string;last_purchase:string}
 export type SalesClientProfile={history?:{day:string;channel:string;status:string;reason:string|null;note:string|null}[];coverage:SalesCoverage;client:{client_id:number;display_name:string;city:string|null;phone:string|null;observations:string|null};stats:SalesClientStats;recent_purchases:{purchase_date:string;document_type_id:number;number:number|null;amount:number|string;net:number|string|null}[];habitual:SalesProductHistory[];not_recent:SalesProductHistory[];date:string;history_from:string;source:string}
-export function getSalesPortfolio(mode:"all"|"inactive"|"no_history",q:string,offset:number,signal?:AbortSignal,sort="oldest"){
+export function getSalesPortfolio(mode:"all"|"inactive"|"no_history"|"no_geo"|"no_phone",q:string,offset:number,signal?:AbortSignal,sort="oldest"){
   return apiFetch<SalesPortfolio>("/distribuidora/pwa/sales/clients?"+new URLSearchParams({sort,mode,q,offset:String(offset)}),{cache:"no-store",signal})
 }
 export function getSalesClientProfile(id:number,signal?:AbortSignal){
@@ -1060,4 +1060,11 @@ export type FieldProduct=SalesCatalog["items"][number]&{
 export type FieldCatalog={price_source?:string;seller:string;date:string;melinka:number[];items:FieldProduct[]}
 export function getFieldCatalog(signal:AbortSignal){
   return apiFetch<FieldCatalog>("/distribuidora/pwa/sales/field-catalog",{signal,cache:"no-store"})
+}
+
+export type SalesStrategy={id:number;title:string;description:string;flyer:string;starts_on:string;ends_on:string;highlighted:boolean}
+export type WeeklyFocusItem={id:number;reason:string;name?:string;description?:string;bar_code?:string}
+export type SalesPublications={seller:string;date:string;strategies:SalesStrategy[];focus:{week_start:string;revision:number;items:WeeklyFocusItem[]}}
+export function getSalesPublications(signal:AbortSignal){
+  return apiFetch<SalesPublications>("/distribuidora/pwa/sales/publications",{signal,cache:"no-store"})
 }

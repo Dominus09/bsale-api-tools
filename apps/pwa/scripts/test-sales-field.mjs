@@ -24,6 +24,8 @@ try {
     localStorage.setItem("pwa_user_id","123")
     const real=window.fetch.bind(window)
     const date=new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Santiago"}).format(new Date())
+    const monday=new Date(date+"T12:00:00Z")
+    monday.setUTCDate(monday.getUTCDate()-((monday.getUTCDay()+6)%7))
     const seller={code:"vendedor_1",name:"Ruta QA"}
     const client={client_bsale_id:42,position:1,display_name:"Cliente QA",city:"Melinka",attention_type:"telefonico"}
     const today=()=>({date,seller,planned:1,attention_enabled:true,journey:{id:10,started_at:new Date().toISOString()},
@@ -48,7 +50,7 @@ try {
       if(path.endsWith("/today"))return Response.json(today())
       const coverage={closed:92,expected:180,recent_complete:false,comparison_complete:false}
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
-      if(path.endsWith("/clients"))return Response.json({date,coverage,items:[{client_id:42,display_name:client.display_name,city:client.city},{client_id:43,display_name:"QA Ruta",city:"Quellón"}],has_more:false})
+      if(path.endsWith("/clients"))return Response.json({date,coverage,items:[{client_id:42,display_name:client.display_name,city:client.city,no_geo:true,no_phone:false},{client_id:43,display_name:"QA Ruta",city:"Quellón",no_geo:false,no_phone:true}],has_more:false})
       if(path.endsWith("/clients/42"))return Response.json({date})
       if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,price_source:"raw-v2",melinka:[42],items:[
         {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
@@ -58,6 +60,9 @@ try {
         {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:1},
         {id:3,name:"Agotado QA",photo:"https://cat.quillotana.cl/products/zero.webp",available:0},
         {id:4,name:"Stock desconocido QA",photo:"https://cat.quillotana.cl/products/unknown.webp",available:null} ]})
+      if(path.endsWith("/publications"))return Response.json({date,seller:seller.code,strategies:[
+        {id:1,title:"Estrategia QA",description:"Condición comercial QA",starts_on:date,ends_on:date,highlighted:true,flyer:"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD70AAAAASUVORK5CYII="}],
+        focus:{week_start:monday.toISOString().slice(0,10),items:[{id:1,reason:"Prioridad QA"}]}})
       if(path.endsWith("/attention")){
         localStorage.setItem("writes",String(Number(localStorage.getItem("writes"))+1))
         localStorage.setItem("confirmed",JSON.stringify({status:JSON.parse(init.body).status,recorded_at:new Date().toISOString()}))
@@ -95,6 +100,9 @@ try {
   await page.getByLabel("Cliente para cotizar").selectOption("42")
   await page.getByText(/970/).first().waitFor()
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await page.getByRole("button",{name:"Menú",exact:true}).click()
+  await page.locator('.sales-drawer a[href="#offers"]').click()
+  await page.getByText("Estrategia QA",{exact:true}).waitFor()
   await page.close()
   await context.setOffline(true)
   await open("/despachos")
@@ -108,25 +116,24 @@ try {
   await photo.evaluate(img=>img.decode())
   assert.equal(await photo.evaluate(img=>img.naturalWidth),4)
   await page.getByText("Todos",{exact:true}).first().click()
-  await page.getByRole("button",{name:"+ Agregar",exact:true}).click()
-  const drawer=()=>page.getByRole("dialog",{name:"Borrador del pedido"})
-  await drawer().getByText("+ Caja × 12").click()
-  await drawer().getByText("Guardar en borrador").click()
-  await drawer().getByText("$11.640",{exact:true}).first().waitFor()
-  await drawer().getByText("Cerrar",{exact:true}).click()
-  await page.close()
-  await open("/vendedores#catalog")
-  await page.getByLabel("Cliente para cotizar").selectOption("43")
-  await page.locator(".draft-open:enabled").filter({hasText:"Borrador · 0"}).waitFor()
-  await page.getByLabel("Cliente para cotizar").selectOption("42")
-  await page.locator(".draft-open:enabled").filter({hasText:"Borrador · 1"}).click()
-  await drawer().getByText("$11.640",{exact:true}).first().waitFor()
-  await drawer().getByText("Editar",{exact:true}).click()
-  await drawer().getByLabel("Unidades").fill("26")
-  await drawer().getByText("Guardar en borrador").click()
-  await drawer().getByText(/Stock insuficiente/).waitFor()
-  await drawer().getByText("Cerrar",{exact:true}).click()
-  console.log("PASS offline drafts, isolation, prices, reload and stock alerts")
+  assert.equal(await page.getByRole("button",{name:"+ Agregar",exact:true}).count(),0)
+  await page.getByRole("button",{name:"Menú",exact:true}).click()
+  await page.locator('.sales-drawer a[href="#offers"]').click()
+  await page.getByText("Estrategia QA",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Menú",exact:true}).click()
+  await page.locator('.sales-drawer a[href="#focus"]').click()
+  await page.getByText("Prioridad QA",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Menú",exact:true}).click()
+  await page.locator('.sales-drawer a[href="#clients"]').click()
+  await page.getByRole("button",{name:"Sin georreferencia",exact:true}).click()
+  await page.getByText("Cliente QA",{exact:true}).waitFor()
+  assert.equal(await page.getByText("QA Ruta",{exact:true}).count(),0)
+  await page.getByRole("button",{name:"Sin teléfono",exact:true}).click()
+  await page.getByText("QA Ruta",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Menú",exact:true}).click()
+  await page.locator('.sales-drawer a[href="#orders"]').click()
+  await page.getByText("Coming soon",{exact:true}).waitFor()
+  console.log("PASS offline publications, missing-data filters and orders placeholder")
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#agenda"]').click()
   await page.getByRole("button",{name:"Contactado",exact:true}).click()
@@ -147,3 +154,4 @@ try {
   await browser?.close()
   server.kill()
 }
+

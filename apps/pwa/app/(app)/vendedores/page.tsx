@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react"
 import {SalesMap} from "@/components/sales-map"
-import {clp,Commercial,OrderCard,useOrders,whatsapp} from "@/components/sales-dashboard"
+import {clp,OrderCard,useOrders,whatsapp} from "@/components/sales-dashboard"
 import "./sales.css"
+import {Publications} from "@/components/sales-publications"
 import {Catalog} from "@/components/sales-catalog"
 import {FieldProvider,Preparation} from "@/components/sales-field-provider"
 import {SalesIcon,sections,screenFromHash,type Screen} from "@/components/sales-navigation"
@@ -192,7 +193,12 @@ export default function VendedoresPage() {
   const waiting=new Map(queue.filter(v=>v.journey===data?.journey?.id&&v.date===data?.date).map(v=>[v.client,v]))
   const pending=data?.items.filter(c=>!c.attention&&!waiting.has(c.client_bsale_id)).length??0
   const done=(data?.planned??0)-pending
-  const percent=data?.planned?Math.round(100*done/data.planned):0
+  const attended=(data?.items??[]).filter(c=>(waiting.get(c.client_bsale_id)??c.attention)?.status==="done")
+  const orderedIds=new Set(orders.row?.details.map(d=>d.client)??[])
+  const withOrder=attended.filter(c=>orderedIds.has(c.client_bsale_id)).length
+  // An empty or incomplete mirror is not proof that no order exists.
+  const ordersKnown=!!orders.row?.synced
+  const percent=data?.planned?Math.round(100*attended.length/data.planned):0
   const q=search.trim().toLowerCase()
   const rows=(data?.items||[]).filter(c=>{
     const ordered=orders.row?.details.some(d=>d.client===c.client_bsale_id)
@@ -218,12 +224,12 @@ export default function VendedoresPage() {
           }}>Descartar copia</button></>}</div>)}
     </details>}
     {!data?.seller&&view!=="home"?<p>{loading?"Cargando…":error||"Sin agenda disponible."}</p>:
-    view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Commercial view={view}/>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
+    view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:view==="orders"?<section className="card"><h2>Pedidos</h2><p style={{color:"#ffcf65",fontWeight:700}}>Coming soon</p><p>El tomador de pedidos se habilitará después de validar la integración con Bsale. Por ahora, registra las OC en Bsale y consulta el catálogo aquí.</p></section>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
     view==="clients"||view==="recover"?<SalesClientTools key={view} recover={view==="recover"} onBack={onBack}/>:
     profileId!=null?<SalesProfile id={profileId} onBack={()=>setProfileId(null)}/>:<>
     <section className="card">
       <div className="sales-line"><div><small className="muted">{data?.date.split("-").reverse().join("/")}</small>
-      <h2>{view==="home"?data?.seller?.name||"Mi jornada":view==="agenda"?"Mi ruta":"Mis resultados"}</h2></div>
+      <h2>{view==="home"?data?.seller?.name||"Mi jornada":"Mi ruta"}</h2></div>
       <button className="btn btn-ghost" aria-label="Actualizar agenda y pedidos" disabled={!online||busy||loading} onClick={()=>{orders.refresh();setRevision(n=>n+1)}}>↻</button></div>
 
       {error?<div className="banner banner-error" role="alert">{error}</div>:null}
@@ -234,14 +240,17 @@ export default function VendedoresPage() {
       {!data.journey?<button type="button" className="btn btn-primary" style={{width:"100%",marginTop:12}} disabled={copy||!data.can_start||busy||loading||!online} onClick={()=>void start()}>{busy?"Confirmando inicio…":"Iniciar jornada"}</button>:<p role="status" style={{color:"var(--ok)"}}>Agenda guardada</p>}
       {!data.planned?<p className="muted">No hay clientes programados para este día en el rutero.</p>:null}</>:null}
 
-      {data?.seller&&<><div className="sales-line"><span>{done} gestionados · {pending} pendientes</span><b>{percent}%</b></div>
+      {data?.seller&&<><div className="sales-kpis" style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10,marginTop:14}}>
+      <div><b>{attended.length}</b>Atendidos</div><div><b>{ordersKnown?withOrder:"—"}</b>Atendidos con OC</div>
+      <div><b>{ordersKnown?attended.length-withOrder:"—"}</b>Sin OC registrada</div><div><b>{pending}</b>Pendientes</div>
+      <div><b>{done-attended.length}</b>No atendidos</div><div><b>{ordersKnown&&attended.length?Math.round(100*withOrder/attended.length)+"%":"—"}</b>Efectividad OC</div>
+      </div><div className="sales-line"><span>Cobertura de ruta</span><b>{percent}%</b></div>
+      {ordersKnown&&<small className="muted">Según OC sincronizadas; puede cambiar durante el día.</small>}
       <progress value={percent} max={100} aria-label="Avance de ruta"/></>}
-      {view==="results"&&data?.attention_progress&&<><p>Visitados {data.attention_progress.visited} · No visitados {data.attention_progress.not_visited}</p><p>Contactados {data.attention_progress.contacted} · Sin contacto {data.attention_progress.not_contacted}</p></>}
     </section>
     {data?.seller&&(view==="home"||view==="agenda")&&<Preparation/>}
-    {online&&!copy&&data?.seller&&view!=="agenda"&&<OrderCard orders={orders} data={data} expanded={view==="results"}/>}
-    {data?.seller&&view==="results"&&<Commercial view="results"/>}
-    {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}><SalesIcon id={key}/><span>{title}<small>{help}</small></span></button>)}</div>}
+    {online&&!copy&&data?.seller&&view==="home"&&<OrderCard orders={orders} data={data}/>}
+    {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}><SalesIcon id={key}/><span>{title}<small style={key==="orders"?{color:"#ffcf65"}:undefined}>{help}</small></span></button>)}</div>}
     {view==="agenda"&&data?.seller?<section className="card">
       <div className="sales-actions">{[["all","Todos"],["pending","Pendientes"],["done","Gestionados"],["ordered","Con OC"],["risk","30+ días"]].map(([key,title])=><button key={key} disabled={(key==="ordered"&&!orders.row)||(key==="risk"&&!summary)} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
       {filter==="ordered"&&!orders.row&&<p>Órdenes sin confirmar.</p>}

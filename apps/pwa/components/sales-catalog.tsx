@@ -2,14 +2,13 @@
 import {PhotoDownload} from "./sales-photos"
 import {useState,useEffect,useMemo} from "react"
 import {CopyProduct} from "./sales-barcode"
-import {useOrderDraft} from "./sales-draft"
 import {SalesIcon} from "./sales-navigation"
 import {useField,Preparation} from "./sales-field-provider"
 import {available,fold,price,units} from "@/lib/sales-field"
 import {clp,ProductPhoto} from "./sales-dashboard"
 
 export function Catalog(){
-  const {pack,client,choose,login}=useField()
+  const {pack,client,choose}=useField()
   const [q,search]=useState("")
   const [category,filter]=useState("")
   const [all,toggle]=useState(false)
@@ -28,7 +27,6 @@ export function Catalog(){
   const expired=!items.some(p=>price(p,island,net)!=null)
   const index=useMemo(()=>items.map(p=>({p,text:fold([p.name,p.description,p.category,p.code,p.bar_code].join(" "))})),[items])
   const categories=useMemo(()=>Array.from(new Set(index.map(({p})=>p.category||"Otros"))).sort(),[index])
-  const draft=useOrderDraft(login,pack?.catalog.seller??"",clients.find(c=>c.client_id===client),items,island,net,now)
   const stale=!!pack&&now-pack.at>=7200000
   const includeAll=all||stale||expired
   const tokens=fold(q).split(/\s+/)
@@ -52,7 +50,6 @@ export function Catalog(){
         <div><select aria-label="Categoría" value={category} onChange={e=>filter(e.target.value)}>
           <option value="">Categorías</option>{categories.map(c=><option key={c}>{c}</option>)}</select>
           <button disabled={stale||expired} aria-pressed={!includeAll} onClick={()=>toggle(!all)}>{includeAll?"Todos":"Con stock y precio"}</button></div>
-        {draft.bar}
       </div>
       <p className="muted" role="status">{rows.length.toLocaleString("es-CL")} resultados · Stock de referencia</p>
       {expired?<p className="field-notice">Precios por confirmar en Bsale. Puedes copiar los códigos.</p>:null}
@@ -72,7 +69,6 @@ export function Catalog(){
           </div>
           </CopyProduct>
           <div className="sku">
-            {draft.action(p)}
             <details><summary>Detalle</summary><small>{p.bar_code||p.code} · ID {p.id}</small>
               {qty!=null&&<small>{qty.toLocaleString("es-CL")} un. en BC</small>}
               {value!=null&&<small>Precio al {new Date((island?p.island_at:p.route_at)!).toLocaleString("es-CL",{timeZone:"America/Santiago"})}</small>}

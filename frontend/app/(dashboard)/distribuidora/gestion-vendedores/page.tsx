@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import {StrategyEditor,FocusEditor} from "./publications"
 import { CalendarDays, RefreshCw, Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -51,7 +52,7 @@ function PlanEditor({sellers}:{sellers:SellerRow[]}){
   async function save(f:FormData){
     if(!plan||busy)return
     lock(true);notify("")
-    const body={...plan,net_goal:Number(f.get("net"))||null,client_goal:Number(f.get("clients"))||null,focus:f.get("focus"),offers:f.get("offers")}
+    const body={...plan,net_goal:Number(f.get("net"))||null,client_goal:Number(f.get("clients"))||null,focus:plan.focus,offers:plan.offers}
     try{
       set(await request<Plan>(path,{method:"PUT",body:JSON.stringify(body)}))
       notify("Plan publicado.")
@@ -59,15 +60,13 @@ function PlanEditor({sellers}:{sellers:SellerRow[]}){
     finally{lock(false)}
   }
   const field="block w-full rounded-md border p-2 bg-background"
-  return <Card><CardHeader><CardTitle>Metas y publicaciones comerciales</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
+  return <Card><CardHeader><CardTitle>Metas comerciales</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
     <select className={field} aria-label="Vendedor" disabled={busy} value={code} onChange={e=>{set(null);select(e.target.value)}}>
       <option value="">Selecciona un vendedor</option>{sellers.map(s=><option key={s.code} value={s.code}>{s.name}</option>)}
     </select>
     {plan&&<form key={code+plan.revision} onSubmit={e=>{e.preventDefault();void save(new FormData(e.currentTarget))}} className="grid gap-3 md:grid-cols-2">
       <label>Meta neta del mes · CLP<input type="number" name="net" min={1} max={1e12} className={field} defaultValue={plan.net_goal??""}/></label>
       <label>Meta de clientes del mes<input type="number" name="clients" min={1} max={100000} className={field} defaultValue={plan.client_goal??""}/></label>
-      <label>Foco hasta el domingo<textarea name="focus" maxLength={1500} className={field} defaultValue={plan.focus}/></label>
-      <label>Estrategias de ruta hasta el domingo<textarea placeholder="Producto y formato · mínimo en cajas o pallets · precio o descuento · vigencia" name="offers" maxLength={1500} className={field} defaultValue={plan.offers}/></label>
       <Button disabled={busy} type="submit">Publicar para este vendedor</Button>
     </form>}
     {message&&<p role="status">{message}</p>}
@@ -223,6 +222,8 @@ export default function SalesManagement(){
     {state?<><div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>
+    {state.can_assign&&<StrategyEditor day={state.date} sellers={state.items}/>}
+    {state.can_assign&&<FocusEditor day={state.date}/>}
     {state.can_assign&&<PlanEditor sellers={state.items}/>}
     {state.can_assign&&<OrderPanel sellers={state.items}/>}
     {state.can_assign&&!loading&&<QuellonPanel date={state.date}/>}

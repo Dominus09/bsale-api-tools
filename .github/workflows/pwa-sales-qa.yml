@@ -5,6 +5,8 @@ on:
     paths:
       - 'backend/routers/sales_journey.py'
       - 'backend/services/sales_journey.py'
+      - 'backend/services/sales_publications.py'
+      - 'backend/sql/075_sales_publications_PROPOSED.sql'
       - 'backend/services/sales_attention.py'
       - 'backend/services/sales_rutero.py'
       - 'backend/services/sales_client_tools.py'
@@ -24,20 +26,6 @@ jobs:
     timeout-minutes: 15
     env:
       LQ_SALES_JOURNEY_PG_QA: '1'
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: lq_qa
-          POSTGRES_PASSWORD: qa_only_not_production
-          POSTGRES_DB: lq_sales_journey_qa
-        ports:
-          - 55432:5432
-        options: >-
-          --health-cmd "pg_isready -U lq_qa -d lq_sales_journey_qa"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +34,18 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest httpx
-      - run: python -m pytest -q backend/tests/test_sales_journey_http.py backend/tests/test_sales_journey_pg.py backend/tests/test_auth_multiapp.py
+      - name: Test against an isolated PostgreSQL instance
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --rm --detach --name sales-qa -p 127.0.0.1:55432:5432 \
+            -e POSTGRES_USER=lq_qa -e POSTGRES_DB=lq_sales_journey_qa -e POSTGRES_PASSWORD postgres:16
+          trap 'docker stop sales-qa' EXIT
+          for attempt in {1..30}; do
+            if docker exec sales-qa pg_isready -h 127.0.0.1 -U lq_qa -d lq_sales_journey_qa; then break; fi
+            sleep 2
+          done
+          python -m pytest -q backend/tests/test_sales_journey_http.py backend/tests/test_sales_journey_pg.py backend/tests/test_auth_multiapp.py
   pwa-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 20

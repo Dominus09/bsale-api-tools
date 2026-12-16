@@ -58,7 +58,7 @@ def attention(journey_id:int,client_id:int,body:sales_attention.AttentionInput,r
     return sales_attention.record(user,journey_id,client_id,body)
 
 @router.get("/distribuidora/pwa/sales/clients")
-def clients(response:Response,mode:Literal["all","inactive","no_history"]="all",
+def clients(response:Response,mode:Literal["all","inactive","no_history","no_geo","no_phone"]="all",
             sort:Literal["oldest","value","city","drop"]="oldest",q:str=Query("",max_length=100),offset:int=Query(0,ge=0,le=10000),user:dict=Depends(require_seller)):
     response.headers["Cache-Control"]="private, no-store"
     return sales_client_tools.portfolio(user,mode,q,offset,sort) if sort!="oldest" else sales_client_tools.portfolio(user,mode,q,offset)
@@ -158,3 +158,42 @@ def route_summary(response: Response, user: dict = Depends(require_seller)):
 def field_catalog(response: Response, user: dict = Depends(require_seller)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_commercial.field_catalog(user)
+
+from backend.services import sales_publications
+
+def publication_owner(user):
+    if not is_owner(user):
+        raise HTTPException(403,"Solo gerencia.")
+    return user
+
+@router.get("/distribuidora/pwa/sales/publications")
+def publications(response: Response,user:dict=Depends(require_seller)):
+    response.headers["Cache-Control"]="private, no-store"
+    return sales_publications.seller_publications(user)
+
+@router.get("/distribuidora/sales-management/strategies")
+def strategies(response:Response,user:dict=Depends(require_management_access)):
+    response.headers["Cache-Control"]="private, no-store"
+    return sales_publications.strategies(publication_owner(user))
+
+@router.post("/distribuidora/sales-management/strategies")
+def create_strategy(body:sales_publications.Strategy,user:dict=Depends(require_management_access)):
+    return sales_publications.save_strategy(publication_owner(user),body)
+
+@router.put("/distribuidora/sales-management/strategies/{ident}")
+def update_strategy(ident:int,body:sales_publications.Strategy,user:dict=Depends(require_management_access)):
+    return sales_publications.save_strategy(publication_owner(user),body,ident)
+
+@router.get("/distribuidora/sales-management/focus-products")
+def focus_products(response:Response,q:str=Query("",min_length=2,max_length=80),user:dict=Depends(require_management_access)):
+    response.headers["Cache-Control"]="private, no-store"
+    return sales_publications.products(publication_owner(user),q)
+
+@router.get("/distribuidora/sales-management/focus")
+def get_focus(response:Response,week:date|None=None,user:dict=Depends(require_management_access)):
+    response.headers["Cache-Control"]="private, no-store"
+    return sales_publications.focus(publication_owner(user),week)
+
+@router.put("/distribuidora/sales-management/focus")
+def put_focus(body:sales_publications.Focus,user:dict=Depends(require_management_access)):
+    return sales_publications.focus(publication_owner(user),body.week_start,body)

@@ -7,7 +7,7 @@ export const sections=[
   ["calls","Llamadas","Contactos semanales","M4 3h4l2 5-3 2q2 5 7 7l2-3 5 2v4q0 2-4 1C10 20 4 14 3 7q-1-4 1-4z"],
   ["clients","Mi cartera","Fichas e historial","M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a7 6 0 0 1 14 0v1M16 4a4 4 0 0 1 0 8m2 3q4 1 4 6"],
   ["recover","Recuperar","Clientes sin compra reciente","M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v5l3 2"],
-  ["results","Resultados","Pedidos y facturación","M3 3v18h18M8 16v-5m5 5V5m5 11V9"],
+  ["orders","Pedidos","Coming soon","M3 3h2l3 12h11l2-9H6M9 21h.1M18 21h.1"],
   ["catalog","Catálogo","Precios y existencias","M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
   ["offers","Estrategias","Descuentos y condiciones","M3 3h10l9 9-10 10-9-9zM8 7a1 1 0 1 0 .1 0"],
   ["focus","Foco semanal","Prioridades de venta","M12 2l3 6.5 7 1-5 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5-5 7-1z"]
@@ -25,7 +25,7 @@ export function SalesMenu({close}:{close:()=>void}){
     <section key={title} className="drawer-section sales-drawer"><h3>{title}</h3>
       {sections.slice(i*3,i*3+3).map(([id,label,help])=>
         <a key={id} href={"#"+id} aria-current={active===id?"page":undefined} onClick={()=>{close();window.dispatchEvent(new CustomEvent("sales:go",{detail:id}))}}>
-          <SalesIcon id={id}/><span>{label}<small>{help}</small></span>
+          <SalesIcon id={id}/><span>{label}<small style={id==="orders"?{color:"#ffcf65"}:undefined}>{help}</small></span>
         </a>)}
     </section>)}</nav>
 }

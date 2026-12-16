@@ -50,3 +50,37 @@ test("Borrador por variante y lista, sin ocultar faltantes ni sumar un total inc
  assert.equal(draftSummary(lines,[a],false,false,now).total,null)
  assert.match(draftSummary(lines,[a,b],false,false,now+7200001).rows[0].warning,/confirmar/)
 })
+
+test('Cartera offline distingue coordenadas y teléfono faltantes',()=>{
+ const source={coverage:{comparison_complete:true},items:[
+  {client_id:1,display_name:'A',no_geo:true,no_phone:false},
+  {client_id:2,display_name:'B',no_geo:false,no_phone:true},
+  {client_id:3,display_name:'C'}
+ ]}
+ assert.deepEqual(localPortfolio(source,'no_geo','',0,'oldest').items.map(x=>x.client_id),[1])
+ assert.deepEqual(localPortfolio(source,'no_phone','',0,'oldest').items.map(x=>x.client_id),[2])
+})
+
+import {suggestedMix,salesWeek} from './sales-field.ts'
+test('Mix de ruta respeta historial, vigencia, vendedor, precio y stock BC',()=>{
+ const date='2026-12-15',now=Date.parse(p.api_fetched_at)
+ const history=[1,2,3,4,5,6].map(variant_id=>({variant_id,purchases:3,product_type:'Bebidas'}))
+ const profile={date,client:{client_id:1,city:'Quellón'},habitual:history,not_recent:[history[1]],coverage:{recent_complete:true}}
+ const catalog={date,seller:'a',melinka:[],items:[1,2,3,4,5,6,7,8].map(id=>({...p,id,category:id===8?'Otros':'Bebidas',available:id===3?0:10,route_at:id===4?null:p.api_fetched_at,island_at:p.api_fetched_at}))}
+ const news={seller:'a',date,focus:{week_start:'2026-12-14',items:[7,8,1].map(id=>({id,reason:'Rotación'}))}}
+ assert.equal(salesWeek('2027-01-03'),'2026-12-28')
+ const rows=suggestedMix(profile,catalog,news,now)
+ assert.deepEqual(rows.map(x=>x.product.id),[2,1,7,5])
+ assert.match(rows[0].reason,/30 días/)
+ assert.equal(rows[0].gross,p.route_price)
+ for(const update of [{seller:'b'},{date:'2026-12-14'},{focus:{...news.focus,week_start:'2026-12-07'}}]){
+   assert.deepEqual(suggestedMix(profile,catalog,{...news,...update},now).map(x=>x.product.id),[2,1,5,6])
+ }
+ profile.coverage.recent_complete=false
+ assert.doesNotMatch(suggestedMix(profile,catalog,news,now)[1].reason,/30 días/)
+ assert.deepEqual(suggestedMix(profile,catalog,news,now+7200001),[])
+ catalog.melinka=[1]
+ assert.equal(suggestedMix(profile,catalog,news,now)[0].gross,p.island_price)
+ catalog.items.forEach(p=>p.island_price=null)
+ assert.deepEqual(suggestedMix(profile,catalog,news,now),[])
+})

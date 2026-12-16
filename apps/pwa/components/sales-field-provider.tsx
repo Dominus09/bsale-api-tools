@@ -1,12 +1,12 @@
 "use client"
 import {createContext,useContext,useEffect,useState} from "react"
-import {getFieldCatalog,getSalesPortfolio,getSalesClientProfile,ApiError,type FieldCatalog,type SalesPortfolio,type SalesToday,type SalesClientProfile} from "@/lib/api"
+import {getSalesPublications,type SalesPublications,getFieldCatalog,getSalesPortfolio,getSalesClientProfile,ApiError,type FieldCatalog,type SalesPortfolio,type SalesToday,type SalesClientProfile} from "@/lib/api"
 import {read,save,sameLogin,type Login} from "@/lib/sales-storage"
 import {santiagoDay} from "@/lib/sales-field"
 
 type Pack={catalog:FieldCatalog;portfolio:SalesPortfolio;at:number}
-const Field=createContext<{pack:Pack|null;login:Login|null;status:string;client:number;choose:(n:number)=>void;refresh:()=>void}>({
-  pack:null,login:null,status:"",client:0,choose:()=>{},refresh:()=>{}
+const Field=createContext<{pack:Pack|null;login:Login|null;status:string;publications:SalesPublications|null;client:number;choose:(n:number)=>void;refresh:()=>void}>({
+  pack:null,login:null,status:"",publications:null,client:0,choose:()=>{},refresh:()=>{}
 })
 export const useField=()=>useContext(Field)
 export const profileKey=(seller:string,id:number)=>"profile:"+seller+":"+id
@@ -15,6 +15,7 @@ export function FieldProvider({login,day,online,children}:{login:Login|null;day:
   const [status,message]=useState("")
   const [client,choose]=useState(0)
   const [rev,bump]=useState(0)
+  const [publications,setPublications]=useState<SalesPublications|null>(null)
   const seller=day?.seller?.code
   const date=day?.date
   const journey=day?.journey?.id
@@ -76,8 +77,33 @@ export function FieldProvider({login,day,online,children}:{login:Login|null;day:
     const timer=setInterval(()=>{if(!document.hidden&&navigator.onLine&&date===santiagoDay())bump(n=>n+1)},900000)
     return ()=>{ctrl.abort();clearInterval(timer)}
   },[login,seller,date,online,rev,journey])
+  useEffect(()=>{
+    setPublications(null)
+    if(!login||!seller||!date)return
+    const ctrl=new AbortController()
+    const valid=()=>!ctrl.signal.aborted&&sameLogin(login)
+    const key="publications:"+seller
+    async function load(){
+      const copy=await read<SalesPublications>(login!,key).catch(()=>null)
+      if(valid()&&copy?.seller===seller)setPublications(copy)
+      if(!online)return
+      try{
+        const data=await getSalesPublications(ctrl.signal)
+        if(!valid()||data.seller!==seller||data.date!==date)return
+        setPublications(data)
+        await save(login!,key,data)
+      }catch(e){
+        if(valid()&&e instanceof ApiError&&[401,403].includes(e.status)){
+          setPublications(null);await save(login!,key,null).catch(()=>{})
+        }
+      }
+    }
+    void load()
+    const timer=setInterval(()=>{if(!document.hidden)void load()},300000)
+    return ()=>{ctrl.abort();clearInterval(timer)}
+  },[login,seller,date,online,rev])
   const current=pack?.catalog.seller===seller&&pack?.catalog.date===date?pack:null
-  return <Field.Provider value={{login,pack:current,status,client,choose,refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
+  return <Field.Provider value={{login,pack:current,status,publications:publications?.seller===seller?publications:null,client,choose,refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
 }
 export function Preparation(){
   const {status,refresh,pack}=useField()

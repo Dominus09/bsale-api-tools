@@ -18,7 +18,7 @@ DAY=date(2026,12,1) # Tuesday
 def database():
     def connect():
         return psycopg2.connect(host="127.0.0.1",port=55432,dbname="lq_sales_journey_qa",
-                                user="lq_qa",password="qa_only_not_production",connect_timeout=5)
+                                user="lq_qa",password=os.environ["POSTGRES_PASSWORD"],connect_timeout=5)
     with closing(connect()) as conn:
         conn.autocommit=True
         with conn.cursor() as cur:
@@ -106,11 +106,16 @@ def database():
                 INSERT INTO bsale.variants VALUES(3,201,301,'1 litro','SKU201');
                 INSERT INTO bsale.products VALUES(3,301,401,'Bebida ejemplo');
                 INSERT INTO bsale.product_types VALUES(3,401,'Bebidas');
+                ALTER TABLE bsale.variants ADD COLUMN bar_code text, ADD COLUMN units_per_box int;
+                CREATE TABLE bsale_raw.variants(company_id int,bsale_id int,state int,missing_since timestamptz);
+                INSERT INTO bsale_raw.variants VALUES(3,201,0,null);
             """)
     with closing(connect()) as conn, conn, conn.cursor() as cur:
         migration=(Path(__file__).resolve().parents[1]/"sql"/"074_sales_commercial_PROPOSED.sql").read_text()
         cur.execute(migration)
         cur.execute(migration)
+        migration=(Path(__file__).resolve().parents[1]/"sql"/"075_sales_publications_PROPOSED.sql").read_text()
+        cur.execute(migration);cur.execute(migration)
     return connect
 
 
@@ -408,7 +413,6 @@ def test_field_catalog_scope_and_freshness(service):
         svc.assign_seller({"id": 1}, "vendedor_1", 2, None)
     with closing(service()) as conn, conn.cursor() as cur:
         cur.execute("""
-            ALTER TABLE bsale.variants ADD COLUMN bar_code text, ADD COLUMN units_per_box int;
             CREATE TABLE bsale_raw.price_lists(company_id int,bsale_id int,state int,missing_since timestamptz);
             INSERT INTO bsale_raw.price_lists VALUES(3,13,0,null),(3,16,0,null);
             CREATE TABLE bsale_raw.variant_prices(company_id int,variant_id int,price_list_id int,
@@ -416,9 +420,7 @@ def test_field_catalog_scope_and_freshness(service):
             INSERT INTO bsale_raw.variant_prices VALUES(3,201,13,527,735,now(),null),(3,201,16,545,760,now(),null);
             CREATE TABLE bsale.catalog_view(variant_id bigint, image_url text);
             CREATE TABLE bsale.variant_prices(company_id int,variant_id int,price_list_id int,price_net numeric,price_gross numeric);
-            CREATE TABLE bsale_raw.variants(company_id int,bsale_id int,state int,missing_since timestamptz);
             CREATE TABLE bsale_raw.stocks(company_id int,office_id int,variant_id int,quantity_available int,api_fetched_at timestamptz);
-            INSERT INTO bsale_raw.variants VALUES(3,201,0,null);
             INSERT INTO bsale.variant_prices VALUES(3,201,13,509,710),(3,201,16,200,238);
             INSERT INTO bsale_raw.stocks VALUES(3,1,201,12,now()-interval '3 hours'),(3,4,201,90,now());
             UPDATE bsale.rutero SET city='Quellon' WHERE vendedor='vendedor_1';
@@ -439,3 +441,25 @@ def test_field_catalog_scope_and_freshness(service):
         pack = field_catalog(user)
         assert pack["price_source"] == "raw-v2"
         assert all(pack["items"][0][key] is None for key in ("route_price","route_net","island_price","island_net"))
+
+def test_commercial_publications(service):
+    from backend.services import sales_publications as pub
+    owner={"id":1}
+    seller={"id":2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner,"vendedor_1",2,None)
+    data=pub.Strategy(title="Estrategia QA",description="Condición QA",starts_on=DAY,ends_on=DAY,status="published",seller_codes=["vendedor_1"])
+    created=pub.save_strategy(owner,data)
+    assert created["revision"]==1
+    assert [x["title"] for x in pub.seller_publications(seller)["strategies"]]==["Estrategia QA"]
+    with pytest.raises(HTTPException) as error:
+        pub.save_strategy(owner,data,created["id"])
+    assert error.value.status_code==409
+    with pytest.raises(HTTPException):
+        pub.strategies(seller)
+    focus=pub.Focus(week_start=pub.monday(DAY),revision=0,items=[pub.FocusItem(id=201,reason="Prioridad")])
+    result=pub.focus(owner,focus.week_start,focus)
+    assert result["items"][0]["name"]=="Bebida ejemplo"
+    assert pub.seller_publications(seller)["focus"]["items"][0]["id"]==201
+    pub.save_strategy(owner,data.model_copy(update={"status":"suspended","revision":1}),created["id"])
+    assert not pub.seller_publications(seller)["strategies"]
