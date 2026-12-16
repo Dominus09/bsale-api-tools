@@ -1,3 +1,5 @@
+import logging
+from time import perf_counter
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -17,6 +19,7 @@ from backend.utils.product_logistics import (
     fetch_logistics_stats,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _DEFAULT_PAGE_SIZE = 500
@@ -290,6 +293,8 @@ def _list_master_page(supplier_id, without_supplier, product_type, search,
             clause = master_stock.stock_filter_sql(stock_status)
             if clause:
                 where_sql += (" AND " if where_sql else " WHERE ") + clause
+        if include_stock:
+            select += ", COUNT(*) OVER () AS page_total"
         count_sql = f"{cte} SELECT COUNT(*)::bigint {base}{where_sql}"
         data_sql = f"""
             {cte}
@@ -299,13 +304,19 @@ def _list_master_page(supplier_id, without_supplier, product_type, search,
             LIMIT %s OFFSET %s
         """
         data_params = list(params) + [limit, offset]
-        cur.execute(count_sql, tuple(params))
-        total_row = cur.fetchone()
-        total = int(total_row[0]) if total_row and total_row[0] is not None else 0
+        def count_matching():
+            cur.execute(count_sql, tuple(params))
+            return int(cur.fetchone()[0])
 
+        if not include_stock:
+            total = count_matching()
         cur.execute(data_sql, tuple(data_params))
         rows = cur.fetchall()
         columns = [desc[0] for desc in cur.description]
+        if include_stock:
+            # An out-of-range offset still needs the correct total for navigation.
+            total = int(rows[0][-1]) if rows else (count_matching() if offset else 0)
+            columns.pop()
         result = [_serialize_pm_row(dict(zip(columns, row))) for row in rows]
         if inventory is not None:
             for item in result:
@@ -357,12 +368,16 @@ def list_products_master_management(
     user: dict = Depends(require_management_access),
 ) -> Dict[str, Any]:
     """Management-only photo inventory; legacy list consumers never call GitHub."""
+    started = perf_counter()
     inventory = None
     try:
-        inventory = photo_inventory.get_inventory()
+        inventory = photo_inventory.get_inventory(allow_stale=True)
     except HTTPException:
+        logger.warning("master_page photos_unavailable photos_ms=%.1f photo=%s",
+                       (perf_counter()-started)*1000, photo_status)
         if photo_status != "all":
             raise HTTPException(503, "No se pudo verificar el inventario de fotos. Reintenta o selecciona Todas.") from None
+    photos_done = perf_counter()
     wants_stock = include_stock or stock_status != "all"
     kwargs = {"inventory": inventory, "photo_status": photo_status}
     if wants_stock:
@@ -372,6 +387,8 @@ def list_products_master_management(
         result = _list_master_page(supplier_id, without_supplier, product_type, search,
                                    logistics_incomplete, limit, offset, **kwargs)
     except (HTTPException, DatabaseError) as exc:
+        logger.warning("master_page list_error list_ms=%.1f stock=%s cause=%s",
+                       (perf_counter()-photos_done)*1000, stock_status, type(exc).__name__)
         if not wants_stock:
             raise
         if stock_status != "all":
@@ -384,12 +401,15 @@ def list_products_master_management(
                                    inventory=inventory, photo_status=photo_status)
         result["stock_inventory"] = {"available": False, "companies_total": None,
                                      "companies_with_data": None, "latest_sync_at": None,
-                                     "source": "bsale.stocks.quantity_available",
-                                     "scope": "all_active_companies_all_offices",
+                                     "source": "bsale_raw.stocks.quantity_available",
+                                     "scope": "raw_v2_all_offices",
                                      "reason": str(exc.detail) if isinstance(exc, HTTPException) else "No se pudo verificar el stock consolidado."}
     result["photo_inventory"] = inventory.status() if inventory else {
         "available": False, "checked_at": None, "file_count": None, "source": "github_webp",
     }
+    logger.info("master_page photos_ms=%.1f list_ms=%.1f stock=%s photo=%s rows=%d",
+                (photos_done-started)*1000, (perf_counter()-photos_done)*1000,
+                stock_status, photo_status, len(result["items"]))
     return result
 
 
