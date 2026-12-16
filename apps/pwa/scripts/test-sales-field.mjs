@@ -47,8 +47,8 @@ try {
       if(!path.startsWith("/api-upstream/"))return real(input,init)
       if(!navigator.onLine)throw TypeError("Disconnected")
       if(path.endsWith("/auth/me"))return Response.json({id:123,email:"qa@example.invalid",has_pwa_access:true,profiles:["vendedor"]})
-      if(path.endsWith("/orders"))return Response.json({date,items:[{code:seller.code,orders:3,customers:2,net:3500,synced:new Date().toISOString(),
-        details:[{number:20,client:42,net:2000},{number:21,client:42,net:1000},{number:22,client:55,net:500}]}]})
+      if(path.endsWith("/orders"))return Response.json({date,items:[{code:seller.code,orders:3,customers:2,net:17027,synced:new Date().toISOString(),
+        details:[{number:20,client:42,net:15527},{number:21,client:42,net:1000},{number:22,client:55,net:500}]}]})
       if(path.endsWith("/today"))return Response.json(today())
       const coverage={closed:92,expected:180,recent_complete:false,comparison_complete:false}
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
@@ -225,6 +225,8 @@ try {
   const proposal=page.locator(".order-customer[open]")
   await proposal.getByText(/Total con impuestos/).waitFor()
   assert.doesNotMatch(await proposal.innerText(),/Gerencia|rotación|Prioridad QA|Sin ventas|BC|foco|Melinka/i)
+  await proposal.getByText(/11.524 por caja de 12/).waitFor()
+  await fit([320,768,1024,375])
   await proposal.getByText("Copiar propuesta").click()
   assert.match(await page.evaluate(()=>window.copied),/18.652/)
   await proposal.getByText("Cerrar").click()
@@ -243,6 +245,7 @@ try {
   await page.locator('.sales-drawer a[href="#agenda"]').click()
   await page.getByRole("button",{name:"Ficha",exact:true}).click()
   await page.getByText("Qué ofrecer hoy",{exact:true}).waitFor()
+  await page.locator(".sales-profile .order-tip").getByText(/Sin ventas en BC/).waitFor()
   await page.getByText("Parcial",{exact:true}).waitFor()
   assert.equal(await page.getByRole("textbox").count(),0)
   await fit([320,768,375])
@@ -304,7 +307,16 @@ try {
   page.on("dialog",d=>d.accept())
   await page.getByRole("button",{name:"Marcar enviada"}).click()
   await page.getByRole("button",{name:"Cliente aprobó"}).click()
-  for(let i=0;i<2;i++)await page.getByRole("button",{name:"Marcar ingresado",exact:true}).first().click()
+  await page.getByText("Propuesta enviada",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Marcar ingresado",exact:true}).first().waitFor()
+  assert.ok(await page.getByRole("button",{name:/Vincular OC 20/}).isDisabled())
+  const lines=await page.locator(".order-review .order-row").all()
+  assert.equal(lines.length,2)
+  for(const line of lines){
+    await line.getByRole("button",{name:"Marcar ingresado",exact:true}).click()
+    await line.getByRole("button",{name:/Ingresado/,pressed:true}).waitFor()
+  }
+  assert.equal(await page.getByText(/El neto de la OC difiere/).count(),1)
   assert.equal(await page.getByRole("button",{name:/Vincular OC 22/}).count(),0)
   await page.getByRole("button",{name:/Vincular OC 20/}).click()
   await page.getByText(/OC vinculada/).waitFor()

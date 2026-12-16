@@ -61,7 +61,7 @@ import type {DraftLine} from "./sales-field"
 export type Draft={
   rev:number;lines:DraftLine[];skip?:number[];client?:number
   store?:string;payment?:string;delivery?:string
-  stage?:"sent"|"accepted"|"rejected"|"registered";snapshot?:string
+  stage?:"sent"|"accepted"|"rejected"|"registered";snapshot?:string;proposal?:string
   checked?:number[];reason?:string;folio?:number;date?:string
 }
 export function listDrafts(login:Login,seller:string):Promise<Draft[]>{

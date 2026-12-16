@@ -28,11 +28,20 @@ function fingerprint(order:Order,catalog:FieldCatalog,island:boolean,news:SalesP
   return JSON.stringify([catalog.date,island,rule?.id,rule?.revision,order.rows.map(r=>
     [r.id,r.p?.name,r.p?.description,r.p?.bar_code,r.p?.units_per_box,r.count,r.gross,r.net,r.rate,r.final,r.eligible])])
 }
+function quoteRate(r:Order["rows"][number]){
+  if(r.gross==null)return "Precio por confirmar"
+  const size=r.p?.units_per_box??0
+  const price=r.gross*(100-r.rate)/100
+  return [clp(Math.round(price))+" por un.",size>1&&r.count>=size&&clp(Math.round(price*size))+" por caja de "+size,
+    r.rate>0&&r.rate+"% en "+r.eligible+" un.",
+    r.rate>0&&r.eligible<r.count&&(r.count-r.eligible)+" un. sueltas a "+clp(r.gross)].filter(Boolean).join(" · ")
+}
 function summary(order:Order,c:SalesPortfolioClient,d:Draft,date:string){
   return ["La Quillotana · Propuesta para "+c.display_name,
     d.store&&"Local · "+d.store,d.payment&&"Pago · "+d.payment,d.delivery&&"Entrega solicitada · "+dateLabel(d.delivery),
-    ...order.rows.map(r=>[r.p&&title(r.p),units(r.count,r.p?.units_per_box),money(r.final)].join(" — ")),
+    ...order.rows.map(r=>[r.p&&title(r.p),units(r.count,r.p?.units_per_box),quoteRate(r),money(r.final)].join(" — ")),
     order.saving>0&&"Ahorro · "+clp(order.saving),"Total con impuestos · "+money(order.gross),
+    "Precios unitarios redondeados. El total se calcula por línea.",
     "Válida el "+dateLabel(date)+", sujeta a confirmación de precio y disponibilidad. Sin reserva de stock.",
     "¿Te parece bien este pedido o cambiamos algo?"].filter(Boolean).join("\n")
 }
@@ -128,7 +137,7 @@ function Editor(props:EditorProps){
   const [notice,notify]=useState("")
   const [checking,check]=useState(false)
   const [editing,edit]=useState<number>()
-  const [approved,approve]=useState(false)
+  const [reviewed,review]=useState("")
   const [shown,show]=useState("")
   const quantity=useRef<HTMLDialogElement>(null)
   const preview=useRef<HTMLDialogElement>(null)
@@ -147,10 +156,11 @@ function Editor(props:EditorProps){
   const policy=action?.policy??null
   const order=useMemo(()=>priceOrder(d.lines,catalog,island,now,policy,simulate),[d.lines,catalog,island,now,policy])
   const stamp=fingerprint(order,catalog,island,publications)
+  const approved=reviewed===stamp
   const valid=order.valid&&(!d.delivery||d.delivery>=day)
   const changed=d.stage&&d.snapshot!==stamp
   const locked=!!d.stage
-  const oc=details?.filter(r=>r.client===customer.client_id)??[]
+  const oc=day===catalog.date?details?.filter(r=>r.client===customer.client_id)??[]:[]
   const ready=valid&&!changed
   const rows=order.rows
   const opportunitiesHere=useMemo(()=>opportunities(catalog,publications,profile,island,d.lines,d.skip??[],now),
@@ -171,14 +181,16 @@ function Editor(props:EditorProps){
   const url=whatsapp(customer.phone)
   const index=useMemo(()=>catalog.items.map(p=>({p,key:fold([p.name,p.description,p.bar_code,p.code,p.category].join(" "))})),[catalog.items])
   const terms=fold(q).split(/\s+/)
-  const results=selected?catalog.items.filter(p=>p.id===selected):index.filter(({key})=>terms.every(t=>key.includes(t))).map(x=>x.p)
+  const results=selected?catalog.items.filter(p=>p.id===selected):q.trim()?
+    index.filter(({key})=>terms.every(t=>key.includes(t))).map(x=>x.p):
+    catalog.items.filter(p=>(available(p,now)??0)>0&&currentPrice(p,island,false,now))
   const current=rows.find(r=>r.id===editing)
   const n=current?.p?.units_per_box??0
   const box=Number.isSafeInteger(n)&&n>1?n:0
   const extra=tip&&!locked?priceOrder([...d.lines,{id:tip.p.id,count:tip.count}],catalog,island,now,policy,simulate):null
   async function replace(lines:DraftLine[]){
     if(busy||locked)return
-    notify("");approve(false);show("")
+    notify("");review("");show("")
     if(await save({...d,lines}))quantity.current?.close()
   }
   function add(p:FieldProduct,count:number){
@@ -214,7 +226,7 @@ function Editor(props:EditorProps){
   }
   async function advance(stage:"sent"|"accepted"){
     if(!await verify())return
-    await save({...d,stage,date:day,snapshot:stamp})
+    await save({...d,stage,date:day,snapshot:stamp,proposal:memo})
   }
   const addControls=(p:FieldProduct)=>{
     const left=(available(p,now)??0)-(d.lines.find(l=>l.id===p.id)?.count??0)
@@ -246,6 +258,7 @@ function Editor(props:EditorProps){
         </div>
         <button disabled={busy} onClick={()=>choose(0)}>Cambiar cliente</button>
       </div>
+      {!details&&<small className="muted">OC del día por confirmar. Antes de registrar, revisa si ya hay un pedido.</small>}
       {oc.length>0&&<p className="order-alert">Ya tiene {oc.length} OC hoy. Revisa antes de repetir productos.</p>}
       <div className="sales-actions">
         {!locked&&<button disabled={busy} onClick={()=>info.current?.showModal()}>Datos de entrega</button>}
@@ -291,13 +304,16 @@ function Editor(props:EditorProps){
         </article>}
         {!locked&&!tip&&!!d.skip?.length&&<button onClick={()=>save({...d,skip:[]})}>Volver a ver sugerencias</button>}
         <section className="card order-review">
-          <div className="sales-line"><h2>Tu propuesta</h2><small className="muted">{saving?"Guardando…":rows.length+" productos · "+rows.reduce((s,r)=>s+r.count,0)+" un."}</small></div>
+          <div className="sales-line"><h2>{changed?"Valores actuales":"Tu propuesta"}</h2><small className="muted">{saving?"Guardando…":rows.length+" productos · "+rows.reduce((s,r)=>s+r.count,0)+" un."}</small></div>
           {proposed?.valid?<div className="order-starter">
             <strong>Pedido sugerido · {money(proposed.gross)}</strong>
             <small className="muted">Promedio por compra, limitado al stock de BC. Verifica con el cliente qué necesita reponer.</small>
             {proposed.rows.map(r=><div key={r.id} className="sales-line"><span>{title(r.p!)}</span><b>{units(r.count,r.p?.units_per_box)}</b></div>)}
             <button className="btn-primary" disabled={busy} onClick={()=>replace(starter)}>Usar esta reposición</button>
           </div>:!rows.length&&<p className="muted">Busca un producto o agrega una reposición. Las sugerencias se suman solo cuando tú las eliges.</p>}
+          {locked&&d.proposal&&<details open={!!changed}>
+            <summary>Propuesta enviada</summary><p style={{whiteSpace:"pre-line"}}>{d.proposal}</p>
+          </details>}
           {changed&&<p role="alert" className="order-alert">La versión guardada cambió o venció. Los valores actuales requieren una nueva revisión y aprobación.</p>}
           {rows.map(r=>{
             const size=r.p?.units_per_box??0
@@ -334,7 +350,7 @@ function Editor(props:EditorProps){
               {order.counts.bonus>0&&<p>Comodín · {order.counts.bonus} cajas</p>}
               {!order.result?.lines.length&&<small>Sin tramos aplicables.</small>}
             </details>}
-            {!!order.saving&&<label className="order-check"><input type="checkbox" checked={approved} onChange={e=>approve(e.target.checked)}/>Revisé los descuentos y excluí las ofertas y remates.</label>}
+            {!!order.saving&&<label className="order-check"><input type="checkbox" checked={approved} onChange={e=>review(e.target.checked?stamp:"")}/>Revisé los descuentos y excluí las ofertas y remates.</label>}
           </>}
           {order.overflow&&<small className="order-alert">Cantidad fuera del rango de la estrategia.</small>}
           {d.delivery&&d.delivery<day&&<p className="order-alert">Actualiza la fecha de entrega.</p>}
@@ -343,9 +359,17 @@ function Editor(props:EditorProps){
           {d.stage==="registered"&&<p>OC {d.folio} · {d.date&&dateLabel(d.date)}</p>}
           {d.stage==="accepted"&&ready&&<>
             <p>Ingresa los productos manualmente en Bsale. Revisa cantidades, descuentos y total antes de vincular el folio.</p>
-            {!!oc.length?oc.map(o=><button key={o.number} disabled={busy||!online||!rows.every(r=>d.checked?.includes(r.id))}
-              onClick={()=>{if(confirm("¿Revisaste las líneas y el total de la OC "+o.number+" de este cliente en Bsale?"))void save({...d,date:day,stage:"registered",folio:o.number})}}>
-              Vincular OC {o.number} · Neto {money(o.net)}</button>):<small>Esperando una OC sincronizada hoy para este cliente.</small>}
+            {!!oc.length?oc.map(o=>{
+              const missing=o.net==null||order.net==null
+              const mismatch=!missing&&Math.round(Number(o.net))!==order.net
+              const warning=missing?"Neto por confirmar. ":mismatch?"El neto de la OC difiere del estimado. ":""
+              return <div key={o.number} className="sales-actions">
+                <button disabled={busy||!online||!rows.every(r=>d.checked?.includes(r.id))}
+                  onClick={()=>{if(confirm(warning+"¿Verificaste productos, cantidades y total de la OC "+o.number+" de este cliente en Bsale?"))void save({...d,date:day,stage:"registered",folio:o.number})}}>
+                  Vincular OC {o.number} · Neto {money(o.net)}</button>
+                {warning&&<small className="order-alert">{warning}</small>}
+              </div>
+            }):<small>Esperando una OC sincronizada hoy para este cliente.</small>}
           </>}
           {locked&&<div className="sales-actions">
             {d.stage==="sent"&&<button disabled={busy||!online||!ready} className="btn-primary" onClick={()=>{if(confirm("¿El cliente aprobó esta propuesta?"))void advance("accepted")}}>Cliente aprobó</button>}
@@ -354,9 +378,9 @@ function Editor(props:EditorProps){
               if(why?.trim())void save({...d,stage:"rejected",reason:why.trim().slice(0,250)})
             }}>Registrar rechazo</button>}
             {d.stage!=="registered"&&<button disabled={busy} onClick={()=>{if(confirm("¿Volver a borrador? Tendrás que confirmar la propuesta nuevamente.")){
-              approve(false);void save({...d,stage:undefined,reason:undefined,snapshot:undefined,checked:[]})
+              show("");review("");void save({...d,stage:undefined,reason:undefined,snapshot:undefined,proposal:undefined,checked:[]})
             }}}>Reabrir borrador</button>}
-            {(d.stage==="registered"||d.stage==="rejected")&&<button disabled={busy} onClick={()=>{if(confirm("¿Reemplazar esta propuesta local por una nueva?"))void save({rev:d.rev,lines:[]})}}>Nueva propuesta</button>}
+            {(d.stage==="registered"||d.stage==="rejected")&&<button disabled={busy} onClick={()=>{if(confirm("¿Reemplazar esta propuesta local por una nueva?")){show("");review("");void save({rev:d.rev,lines:[]})}}}>Nueva propuesta</button>}
           </div>}
         </section>
         {!!rows.length&&<div className="order-bottom">
@@ -418,10 +442,8 @@ function Editor(props:EditorProps){
           <p>{[d.store,d.payment,d.delivery&&"Entrega solicitada el "+dateLabel(d.delivery)].filter(Boolean).join(" · ")}</p>
           {rows.map(r=><article className="order-item" key={r.id}>
             <ProductPhoto url={r.p?.photo}/><strong>{r.p&&title(r.p)}</strong>
-            <small>{units(r.count,r.p?.units_per_box)} · {r.count} un.</small>
-            {!!r.rate&&<small>{r.rate}% de descuento en {r.eligible} un.</small>}
-            <div className="sales-line"><span>{r.gross&&clp(Math.round(r.gross*(100-r.rate)/100))} por un.{r.rate>0&&r.eligible<r.count?" con descuento":""}</span><b>{money(r.final)}</b></div>
-            {!!r.rate&&r.eligible<r.count&&<small>{r.count-r.eligible} un. sueltas a {money(r.gross)}</small>}
+            <small>{units(r.count,r.p?.units_per_box)}{r.p?.units_per_box&&r.p.units_per_box>1&&r.count>=r.p.units_per_box?" · "+r.count+" un.":""}</small>
+            <div className="sales-line"><span>{quoteRate(r)}</span><b>{money(r.final)}</b></div>
           </article>)}
           {!!order.saving&&<p className="sales-ok">Ahorras {clp(order.saving)}</p>}
           <h2>Total con impuestos · {money(order.gross)}</h2>
