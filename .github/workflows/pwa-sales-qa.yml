@@ -67,6 +67,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run test:map
       - run: npm run build
+      - run: node scripts/test-sales-field.mjs
   erp-build:
     runs-on: ubuntu-latest
     timeout-minutes: 20

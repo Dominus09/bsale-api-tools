@@ -119,7 +119,7 @@ export default function ModulosPage() {
       <div className="module-picker-grid">
         {modules.map((mod) => {
           const ready = mod.status === "ready" || mod.id === "vendedores"
-          const available = mod.id === "vendedores" ? !offline : ready || !offline
+          const available = ready || !offline
           const contents = <>
             <div className="module-card-top">
               <span className="module-card-icon"><ModuleIcon id={mod.id} /></span>
@@ -144,3 +144,4 @@ export default function ModulosPage() {
     </div>
   )
 }
+

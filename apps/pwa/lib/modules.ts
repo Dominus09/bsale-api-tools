@@ -37,7 +37,7 @@ export const PWA_MODULES: PwaModuleDef[] = [
     description: "Ruta, pedidos y cartera. Prepara la jornada antes de salir.",
     href: "/vendedores",
     status: "preparing",
-    statusLabel: "En línea",
+    statusLabel: "Ruta offline",
   },
   {
     id: "bodega",

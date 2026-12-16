@@ -465,8 +465,8 @@ async function handleAsset(request) {
 // seller shell and its versioned assets, never business data or API responses.
 self.addEventListener("message", (event) => {
   if (event.data?.type !== "PREPARE_SELLER_SHELL") return;
-  event.waitUntil((async () => {
-    const url = new URL("/vendedores", self.location.origin);
+  event.waitUntil(Promise.allSettled(["/vendedores", APP_SHELL, "/modulos"].map(async pathName => {
+    const url = new URL(pathName, self.location.origin);
     const request = new Request(url.href, { credentials: "omit", redirect: "error" });
     const page = await fetch(request);
     if (!isCacheableAppHtml(request, page)) return;
@@ -486,5 +486,5 @@ self.addEventListener("message", (event) => {
     }));
     const clean = await asCleanResponse(page);
     if (clean) await putClean(PAGE_CACHE, request, clean);
-  })().catch(() => {}));
+  })));
 });

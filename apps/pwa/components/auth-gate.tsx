@@ -15,6 +15,13 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false
+    function sellerEntry(profiles?: string[] | null) {
+      if (cancelled || location.pathname !== "/despachos") return false
+      const roles = profiles?.map(p => p.trim().toLowerCase()) || []
+      if (!roles.includes("vendedor") || roles.includes("chofer")) return false
+      window.location.replace("/vendedores")
+      return true
+    }
     async function run() {
       const token = getToken()
       if (!token) {
@@ -27,6 +34,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         const uid = getSessionUserId()
         if (uid) {
           const meta = await getOfflineMeta(uid)
+          if (sellerEntry(meta?.profiles)) return
           if (!cancelled) {
             setOfflineMode(true)
             setReady(true)
@@ -65,6 +73,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             syncedAt: new Date().toISOString(),
           })
         }
+        if (sellerEntry(me.profiles)) return
         setOfflineMode(false)
         setReady(true)
       } catch (err) {
@@ -73,6 +82,8 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         if (isLikelyOfflineError(err)) {
           const uid = getSessionUserId()
           if (uid && getToken()) {
+            const meta = await getOfflineMeta(uid).catch(() => null)
+            if (sellerEntry(meta?.profiles)) return
             setOfflineMode(true)
             setReady(true)
             return
@@ -114,3 +125,4 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     <div data-offline-mode={offlineMode ? "1" : "0"}>{children}</div>
   )
 }
+
