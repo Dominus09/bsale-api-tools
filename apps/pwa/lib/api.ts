@@ -1062,9 +1062,16 @@ export function getFieldCatalog(signal:AbortSignal){
   return apiFetch<FieldCatalog>("/distribuidora/pwa/sales/field-catalog",{signal,cache:"no-store"})
 }
 
-export type SalesStrategy={id:number;title:string;description:string;flyer:string;starts_on:string;ends_on:string;highlighted:boolean}
+export type SalesStrategy={policy?:import("./discounts").DiscountPolicy|null;revision?:number;id:number;title:string;description:string;flyer:string;starts_on:string;ends_on:string;highlighted:boolean}
 export type WeeklyFocusItem={id:number;reason:string;name?:string;description?:string;bar_code?:string}
 export type SalesPublications={seller:string;date:string;strategies:SalesStrategy[];focus:{week_start:string;revision:number;items:WeeklyFocusItem[]}}
 export function getSalesPublications(signal:AbortSignal){
   return apiFetch<SalesPublications>("/distribuidora/pwa/sales/publications",{signal,cache:"no-store"})
+}
+
+export function checkRecovery(client:number,action:SalesStrategy,last:string,day:string,confirm:boolean){
+  return apiFetch<{registered:boolean;rate:number}>("/distribuidora/pwa/sales/clients/"+client+"/recovery",{
+    method:"POST",cache:"no-store",body:JSON.stringify({strategy_id:action.id,revision:action.revision,
+      expected_date:day,last_purchase:last,confirm})
+  })
 }

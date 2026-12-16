@@ -197,3 +197,10 @@ def get_focus(response:Response,week:date|None=None,user:dict=Depends(require_ma
 @router.put("/distribuidora/sales-management/focus")
 def put_focus(body:sales_publications.Focus,user:dict=Depends(require_management_access)):
     return sales_publications.focus(publication_owner(user),body.week_start,body)
+
+
+@router.post("/distribuidora/pwa/sales/clients/{client_id}/recovery")
+def check_recovery(client_id: int, body: sales_publications.RecoveryCheck,
+                   response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_publications.recovery(user, client_id, body)

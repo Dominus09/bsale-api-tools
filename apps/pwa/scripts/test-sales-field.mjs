@@ -63,7 +63,8 @@ try {
         {id:3,name:"Agotado QA",photo:"https://cat.quillotana.cl/products/zero.webp",available:0},
         {id:4,name:"Stock desconocido QA",photo:"https://cat.quillotana.cl/products/unknown.webp",available:null} ]})
       if(path.endsWith("/publications"))return Response.json({date,seller:seller.code,strategies:[
-        {id:1,title:"Estrategia QA",description:"Condición comercial QA",starts_on:date,ends_on:date,highlighted:true,flyer:"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD70AAAAASUVORK5CYII="}],
+        {id:1,title:"Estrategia QA",revision:1,
+         policy:{boxes:[2,4,7],bottles:[4,6,9],flour:[2],bonus:[1,3],seller_cap:2,pack_cap:2,bonus_cap:2,bonus_label:"Extra QA",volume_label:"Formato QA",volume_enabled:true,volume_min:5,volume_rate:8,recovery_enabled:false},description:"Condición comercial QA",starts_on:date,ends_on:date,highlighted:true,flyer:"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD70AAAAASUVORK5CYII="}],
         focus:{week_start:monday.toISOString().slice(0,10),items:[{id:1,reason:"Prioridad QA"}]}})
       if(path.endsWith("/attention")){
         localStorage.setItem("writes",String(Number(localStorage.getItem("writes"))+1))
@@ -142,6 +143,14 @@ try {
   await page.locator('.sales-drawer a[href="#agenda"]').click()
   await page.getByRole("button",{name:"Ficha",exact:true}).click()
   await page.getByText("Mix sugerido",{exact:true}).waitFor()
+  await page.getByText("Simular descuentos",{exact:true}).click()
+  await page.getByLabel(/Cajas generales/).fill("2")
+  await page.getByLabel(/Formato QA · cajas/).fill("5")
+  await page.getByText(/Requiere Gerencia y factura/).waitFor()
+  await page.getByText(/Volumen autorizado para el vendedor/).waitFor()
+  await page.getByText("8%",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Limpiar cantidades"}).click()
+  console.log("PASS offline simulation with independent approval per line")
   const mix=page.getByRole("button").filter({hasText:"Reposición"})
   await mix.getByText(/970/).waitFor()
   await mix.click()

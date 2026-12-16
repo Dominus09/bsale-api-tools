@@ -3,7 +3,7 @@ import base64
 import binascii
 from contextlib import closing, contextmanager
 from datetime import date, timedelta
-from typing import Literal
+from typing import Literal, Annotated
 
 from fastapi import HTTPException
 from psycopg2 import Error as PgError
@@ -12,7 +12,45 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from backend.services import sales_journey as j
 from backend.services.sales_orders import SELLERS
 
+Threshold = Annotated[int, Field(strict=True, gt=0, le=100000)]
+Rate = Annotated[int, Field(strict=True, gt=0, le=99)]
+Label = Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class DiscountPolicy(BaseModel):
+    """Each threshold index + 1 represents one percentage point."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    boxes: list[Threshold] = Field(min_length=2, max_length=30)
+    bottles: list[Threshold] = Field(min_length=2, max_length=30)
+    flour: list[Threshold] = Field(min_length=1, max_length=30)
+    bonus: list[Threshold] = Field(min_length=1, max_length=29)
+    bonus_label: Label
+    bonus_cap: Rate
+    pack_cap: Rate
+    seller_cap: Rate
+    volume_label: Label
+    volume_min: Threshold
+    volume_rate: Rate
+    volume_enabled: bool = Field(strict=True)
+    recovery_days: int = Field(strict=True, ge=1, le=180)
+    recovery_rate: Rate
+    recovery_enabled: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def verify(self):
+        if any(sorted(set(t)) != t for t in (self.boxes, self.bottles, self.flour)):
+            raise ValueError("Los tramos deben ser crecientes y sin duplicados.")
+        if len(self.boxes) != len(self.bottles) or len(self.bonus)+1 != len(self.boxes):
+            raise ValueError("Faltan tramos o requisitos del comodín.")
+        if self.pack_cap > len(self.boxes) or self.seller_cap > len(self.boxes) or self.bonus_cap > self.seller_cap:
+            raise ValueError("Verifica los topes de descuento.")
+        if self.recovery_enabled and self.recovery_rate > self.seller_cap:
+            raise ValueError("Recuperación supera el máximo del vendedor.")
+        return self
+
+
 class Strategy(BaseModel):
+    policy: DiscountPolicy | None = None
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     title: str = Field(min_length=1,max_length=120)
     description: str = Field(min_length=1,max_length=3000)
@@ -86,7 +124,7 @@ def connection(user, seller=False):
     except PgError:
         raise HTTPException(503,"No se pudo confirmar la publicación.") from None
 
-STRATEGY_FIELDS="id,title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision,updated_at"
+STRATEGY_FIELDS="id,title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision,updated_at,policy"
 def strategies(user):
     with connection(user) as (cur,_,__):
         cur.execute(f"SELECT {STRATEGY_FIELDS} FROM sales.strategies ORDER BY ends_on DESC,id DESC")
@@ -94,15 +132,29 @@ def strategies(user):
 
 def save_strategy(user, body, ident=None):
     with connection(user) as (cur,actor,_):
-        params=(body.title,body.description,body.flyer,body.starts_on,body.ends_on,body.seller_codes,body.highlighted,body.status,actor)
+        if body.policy and body.status=="published":
+            # Serialize concurrent publications, including overlapping seller subsets.
+            cur.execute("SELECT pg_advisory_xact_lock(5076, 1)")
+            cur.execute("""SELECT 1 FROM sales.strategies WHERE status='published' AND policy IS NOT NULL
+                AND id<>%s AND starts_on<=%s AND ends_on>=%s AND
+                (cardinality(seller_codes)=0 OR %s OR seller_codes && %s::text[]) LIMIT 1""",
+                (ident or 0, body.ends_on, body.starts_on, not body.seller_codes, body.seller_codes))
+            if cur.fetchone():
+                raise HTTPException(409,"Ya hay una matriz publicada para estos vendedores y fechas.")
+        if ident and "policy" not in body.model_fields_set:
+            cur.execute("SELECT 1 FROM sales.strategies WHERE id=%s AND policy IS NOT NULL", (ident,))
+            if cur.fetchone():
+                raise HTTPException(409,"Actualiza la ERP antes de editar esta matriz.")
+        policy = Json(body.policy.model_dump()) if body.policy else None
+        params=(body.title,body.description,body.flyer,body.starts_on,body.ends_on,body.seller_codes,body.highlighted,body.status,actor,policy)
         if ident is None:
             if body.revision!=0:
                 raise HTTPException(409,"Revisa la versión.")
-            cur.execute(f"""INSERT INTO sales.strategies (title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,actor_user_id)
-              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING {STRATEGY_FIELDS}""",params)
+            cur.execute(f"""INSERT INTO sales.strategies (title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,actor_user_id,policy)
+              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING {STRATEGY_FIELDS}""",params)
         else:
             cur.execute(f"""UPDATE sales.strategies SET title=%s,description=%s,flyer=%s,starts_on=%s,ends_on=%s,seller_codes=%s,
-              highlighted=%s,status=%s,actor_user_id=%s,revision=revision+1,updated_at=clock_timestamp()
+              highlighted=%s,status=%s,actor_user_id=%s,policy=%s,revision=revision+1,updated_at=clock_timestamp()
               WHERE id=%s AND revision=%s RETURNING {STRATEGY_FIELDS}""",(*params,ident,body.revision))
         row=cur.fetchone()
         if not row:
@@ -163,3 +215,60 @@ def seller_publications(user):
            ORDER BY highlighted DESC,starts_on,id DESC""",(day,day+timedelta(days=14),code))
         items=cur.fetchall()
         return {"seller":code,"date":day,"strategies":items,"focus":enrich(cur,focus_row(cur,monday(day)))}
+
+
+class RecoveryCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    strategy_id: int = Field(gt=0, strict=True)
+    revision: int = Field(gt=0, strict=True)
+    last_purchase: date
+    expected_date: date
+    confirm: bool = Field(default=False, strict=True)
+
+
+def recovery(user, client_id, request: RecoveryCheck):
+    """Validate against BC mirrors on both preview and confirmation. Never write an order."""
+    from backend.services.sales_client_tools import coverage, SCOPE
+    with connection(user, seller=True) as (cur, actor, code):
+        day = j.today()
+        cur.execute("""SELECT policy,revision FROM sales.strategies WHERE id=%s
+            AND policy IS NOT NULL AND status='published' AND %s BETWEEN starts_on AND ends_on
+            AND (cardinality(seller_codes)=0 OR %s=ANY(seller_codes)) FOR SHARE""",
+            (request.strategy_id, day, code))
+        row = cur.fetchone()
+        if not row or request.expected_date != day or request.revision != row["revision"]:
+            raise HTTPException(409, "Actualiza las estrategias del día.")
+        policy = DiscountPolicy.model_validate(row["policy"])
+        if not policy.recovery_enabled:
+            raise HTTPException(409, "Recuperación no habilitada.")
+        cur.execute("""SELECT 1 FROM bsale.rutero WHERE company_id=3 AND activo IS TRUE
+            AND LOWER(BTRIM(vendedor))=%s AND bsale_id=%s FOR SHARE""", (code, client_id))
+        if not cur.fetchone():
+            raise HTTPException(404, "Cliente fuera de cartera.")
+        cur.execute(f"""SELECT MAX(v.emission_date) AS last FROM bsale_raw.documents v
+            WHERE {SCOPE} AND v.document_type_id<>9 AND v.client_id=%s AND v.emission_date<=%s""",
+            (client_id, day))
+        last = cur.fetchone()["last"]
+        if not last or last != request.last_purchase or (day-last).days < policy.recovery_days:
+            raise HTTPException(409, "Última compra no elegible. Actualiza la ficha.")
+        history = coverage(cur, day-timedelta(days=policy.recovery_days), day)
+        if history["closed"] != policy.recovery_days:
+            raise HTTPException(409, "Faltan cierres por conciliar.")
+        cur.execute("""SELECT 1 FROM distribuidora.documents WHERE company_id=3 AND office_id=1
+            AND client_id=%s AND document_type_id=33 AND state=0 AND emission_date>=%s
+            AND emission_date<%s LIMIT 1""", (client_id, last+timedelta(days=1), day+timedelta(days=1)))
+        if cur.fetchone():
+            raise HTTPException(409, "Existe una OC posterior a la última compra. Revisa el pedido.")
+        if request.confirm:
+            cur.execute("""INSERT INTO sales.recovery_uses
+                (client_id,last_purchase,strategy_id,strategy_revision,seller_code,actor_user_id,rate)
+                VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING client_id""",
+                (client_id, last, request.strategy_id, request.revision, code, actor, policy.recovery_rate))
+            used = not cur.fetchone()
+        else:
+            cur.execute("SELECT 1 FROM sales.recovery_uses WHERE client_id=%s AND last_purchase=%s",
+                        (client_id, last))
+            used = bool(cur.fetchone())
+        if used:
+            raise HTTPException(409, "Beneficio ya registrado para este período de inactividad.")
+        return {"registered":request.confirm, "rate":policy.recovery_rate}
