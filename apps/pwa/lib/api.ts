@@ -1053,3 +1053,11 @@ export type RouteSummary={date:string;items:Record<string,{days:number;net:numbe
 export function getRouteSummary(signal:AbortSignal){
   return apiFetch<RouteSummary>("/distribuidora/pwa/sales/route-summary",{signal,cache:"no-store"})
 }
+
+export type FieldProduct=SalesCatalog["items"][number]&{
+  bar_code:string|null; route_net:number|null; island_price:number|null; island_net:number|null
+}
+export type FieldCatalog={seller:string;date:string;melinka:number[];items:FieldProduct[]}
+export function getFieldCatalog(signal:AbortSignal){
+  return apiFetch<FieldCatalog>("/distribuidora/pwa/sales/field-catalog",{signal,cache:"no-store"})
+}

@@ -167,9 +167,9 @@ def profile(user,client_id):
                     CASE WHEN s.api_fetched_at BETWEEN now()-interval '2 hours' AND now()
                          THEN s.quantity_available END AS available
                     FROM bsale.variants v LEFT JOIN bsale.variant_prices vp
-                        ON vp.company_id=3 AND vp.variant_id=v.bsale_id AND vp.price_list_id=13
+                        ON vp.company_id=3 AND vp.variant_id=v.bsale_id AND vp.price_list_id=%s
                     LEFT JOIN bsale_raw.stocks s ON s.company_id=3 AND s.variant_id=v.bsale_id AND s.office_id=1
-                    WHERE v.company_id=3 AND v.bsale_id=ANY(%s)""",([p["variant_id"] for p in products],))
+                    WHERE v.company_id=3 AND v.bsale_id=ANY(%s)""",(16 if (item["city"] or "").strip().lower()=="melinka" else 13, [p["variant_id"] for p in products]))
                 extra={r["bsale_id"]:r for r in cur.fetchall()}
                 for product in products:
                     product.update(extra.get(product["variant_id"],{}))

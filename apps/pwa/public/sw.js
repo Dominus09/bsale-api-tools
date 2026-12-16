@@ -459,3 +459,32 @@ async function handleAsset(request) {
     return syntheticOfflineText();
   }
 }
+
+
+// Next client navigation may only have fetched RSC. Warm the exact public
+// seller shell and its versioned assets, never business data or API responses.
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "PREPARE_SELLER_SHELL") return;
+  event.waitUntil((async () => {
+    const url = new URL("/vendedores", self.location.origin);
+    const request = new Request(url.href, { credentials: "omit", redirect: "error" });
+    const page = await fetch(request);
+    if (!isCacheableAppHtml(request, page)) return;
+    const html = await page.clone().text();
+    const assets = new Set(Array.from(html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+\.(?:js|css)(?:\?[^"]*)?)"/g), m => m[1]));
+    if (!assets.size) return;
+    const cache = await caches.open(ASSET_CACHE);
+    await Promise.all(Array.from(assets, async path => {
+      const asset = new URL(path, url);
+      if (asset.origin !== url.origin || !asset.pathname.startsWith("/_next/static/")) throw Error();
+      if (await cache.match(asset.href)) return;
+      const res = await fetch(asset.href, { credentials: "omit", redirect: "error" });
+      if (!res.ok || isHtmlResponse(res)) throw Error();
+      const clean = await asCleanResponse(res);
+      if (!clean) throw Error();
+      await cache.put(asset.href, clean);
+    }));
+    const clean = await asCleanResponse(page);
+    if (clean) await putClean(PAGE_CACHE, request, clean);
+  })().catch(() => {}));
+});

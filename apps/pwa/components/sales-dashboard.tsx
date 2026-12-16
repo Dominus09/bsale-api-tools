@@ -43,7 +43,7 @@ export function OrderCard({data,orders,expanded=false}:{data:SalesToday;orders:R
   const {row,failed,changed,refresh}=orders
   return <section className="oc-card">
     <div className="sales-line"><strong>Pedidos de hoy · BC</strong><button onClick={refresh} aria-label="Actualizar pedidos">↻</button></div>
-    {row?<><div className="sales-kpis">
+    {row&&!row.synced&&!row.orders?<p>Esperando la primera sincronización de pedidos de hoy.</p>:row?<><div className="sales-kpis">
       <div><b>{clp(row.net)}</b>Neto en OC</div><div><b>{row.orders}</b>Órdenes</div><div><b>{row.customers}</b>Clientes</div>
     </div><small>OC 33 registradas · Actualización cada minuto</small>
     <small>{row.synced?"Última sincronización de una OC · "+new Date(row.synced).toLocaleTimeString("es-CL",{timeZone:"America/Santiago",hour:"2-digit",minute:"2-digit"}):"Sin sincronización de OC visible hoy"}</small>
@@ -51,7 +51,7 @@ export function OrderCard({data,orders,expanded=false}:{data:SalesToday;orders:R
   </section>
 }
 
-import {getCommercialResults,getSalesCatalog,type CommercialResults,type SalesCatalog} from "@/lib/api"
+import {getCommercialResults,type CommercialResults} from "@/lib/api"
 
 export function Commercial({view}:{view:"results"|"focus"|"offers"}){
   const [data,set]=useState<CommercialResults|null>(null)
@@ -84,28 +84,3 @@ export function ProductPhoto({url}:{url?:string|null}){
   return <img key={url} loading="lazy" src={url} width={50} height={56} alt="" referrerPolicy="no-referrer" style={{float:"right",objectFit:"contain",background:"white",borderRadius:8,marginLeft:6}} onError={e=>{e.currentTarget.hidden=true}}/>
 }
 
-export function Catalog(){
-  const [q,search]=useState("")
-  const [data,set]=useState<SalesCatalog|null>(null)
-  const [error,fail]=useState(false)
-  useEffect(()=>{
-    const c=new AbortController()
-    set(null);fail(false)
-    const timer=setTimeout(()=>{
-      void getSalesCatalog(q,c.signal).then(d=>{if(!c.signal.aborted)set(d)}).catch(()=>{if(!c.signal.aborted)fail(true)})
-    },300)
-    return ()=>{clearTimeout(timer);c.abort()}
-  },[q])
-  return <section className="card"><h2>Catálogo · Bodega Central</h2>
-    <p className="muted">Precio bruto de referencia · Ruta/Web 13. Confirma la lista para clientes con condiciones especiales.</p>
-    <input maxLength={80} value={q} placeholder="Producto, variante o código" aria-label="Buscar producto" onChange={e=>search(e.target.value)}/>
-    {!data?<p>{error?"Catálogo no disponible.":"Buscando…"}</p>:<>
-    {data.more&&<p>Primeros 50 resultados. Escribe más para acotar.</p>}
-    {!data.items.length&&<p>Sin coincidencias.</p>}
-    {data.items.map(p=><article key={p.id} style={{padding:"10px 0",borderBottom:"1px solid var(--border)"}}>
-      <ProductPhoto url={p.photo}/><small className="muted">{p.category} · {p.code}</small><b>{p.name}</b> {p.description}
-      <div>{p.route_price!=null?clp(p.route_price):"Precio por confirmar"}</div>
-      <small>{p.units_per_box? p.units_per_box+" un./caja · ":""}{p.available==null?"Stock por confirmar":p.available+" un. disponibles · "+new Date(p.api_fetched_at!).toLocaleTimeString("es-CL",{timeZone:"America/Santiago"})}</small>
-    </article>)}</>}
-  </section>
-}

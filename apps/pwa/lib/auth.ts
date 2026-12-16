@@ -28,6 +28,7 @@ export function getSessionUserId(): string | null {
 }
 
 export function setSession(token: string, email: string, userId: number | string) {
+  localStorage.removeItem("sales-login")
   localStorage.setItem(TOKEN_KEY, token)
   localStorage.setItem(EMAIL_KEY, email)
   localStorage.setItem(USER_ID_KEY, String(userId))
@@ -49,6 +50,8 @@ export function setSession(token: string, email: string, userId: number | string
 export function clearSession() {
   if (typeof window === "undefined") return
   const uid = localStorage.getItem(USER_ID_KEY)
+  localStorage.removeItem("sales-login")
+  void import("./sales-storage").then(m=>m.clearCopies()).catch(()=>{})
   localStorage.removeItem(TOKEN_KEY)
   localStorage.removeItem(EMAIL_KEY)
   localStorage.removeItem(USER_ID_KEY)
@@ -137,3 +140,4 @@ export function jsonAuthHeaders(): HeadersInit {
 export function isUnauthorized(status: number): boolean {
   return status === 401
 }
+
