@@ -1,12 +1,13 @@
 "use client"
 import {useState,useEffect,useMemo} from "react"
+import {useOrderDraft} from "./sales-draft"
 import {SalesIcon} from "./sales-navigation"
 import {useField,Preparation} from "./sales-field-provider"
 import {available,fold,price,units} from "@/lib/sales-field"
 import {clp,ProductPhoto} from "./sales-dashboard"
 
 export function Catalog(){
-  const {pack,client,choose}=useField()
+  const {pack,client,choose,login}=useField()
   const [q,search]=useState("")
   const [category,filter]=useState("")
   const [all,toggle]=useState(false)
@@ -20,6 +21,7 @@ export function Catalog(){
   const index=useMemo(()=>pack?.catalog.items.map(p=>({p,text:fold([p.name,p.description,p.category,p.code,p.bar_code].join(" "))}))??[],[pack])
   const categories=useMemo(()=>Array.from(new Set(index.map(({p})=>p.category||"Otros"))).sort(),[index])
   const island=!!pack?.catalog.melinka.includes(client)
+  const draft=useOrderDraft(login,pack?.catalog.seller??"",clients.find(c=>c.client_id===client),pack?.catalog.items??[],island,net,now)
   const stale=!!pack&&now-pack.at>=7200000
   const includeAll=all||stale
   const tokens=fold(q).split(/\s+/)
@@ -43,6 +45,7 @@ export function Catalog(){
         <div><select aria-label="Categoría" value={category} onChange={e=>filter(e.target.value)}>
           <option value="">Categorías</option>{categories.map(c=><option key={c}>{c}</option>)}</select>
           <button disabled={stale} aria-pressed={!includeAll} onClick={()=>toggle(!all)}>{includeAll?"Todos":"Con stock y precio"}</button></div>
+        {draft.bar}
       </div>
       <p className="muted" role="status">{rows.length.toLocaleString("es-CL")} resultados · Stock de referencia</p>
       {stale&&<p className="field-notice">Stock vencido. Mostramos todas las variantes. Actualiza al recuperar señal.</p>}
@@ -57,6 +60,7 @@ export function Catalog(){
             <b>{value!=null?clp(value):"Precio por confirmar"}{value!=null&&<small> por un.</small>}</b>
             {!!p.units_per_box&&p.units_per_box>1&&<small>Caja × {p.units_per_box}{value!=null?" · "+clp(value*p.units_per_box):""}</small>}
             <small className={qty!=null&&qty>0?"sales-ok":"muted"}>{qty==null?"Stock por confirmar":qty<=0?"Agotado":units(qty,p.units_per_box)}</small>
+            {draft.action(p)}
             <details><summary>Detalle</summary><small>{p.bar_code||p.code} · ID {p.id}</small>
               {qty!=null&&<small>{qty.toLocaleString("es-CL")} un. en BC</small>}
               {p.api_fetched_at&&<small>Stock al {new Date(p.api_fetched_at).toLocaleString("es-CL",{timeZone:"America/Santiago"})}</small>}

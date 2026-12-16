@@ -55,3 +55,39 @@ export function remove(login:Login,v:Visit){
 export function pendingVisits(login:Login,seller:string){
   return run<Visit[]>("visits",false,s=>s.getAll(IDBKeyRange.bound([login.uid,seller],[login.uid,seller,[]])))
 }
+
+// Borradores locales. La copia del catálogo y los tokens se renuevan por separado.
+import type {DraftLine} from "./sales-field"
+export type Draft={rev:number;lines:DraftLine[]}
+export function localDraft(login:Login,seller:string,client:number,change?:Draft):Promise<Draft>{
+  return new Promise((resolve,reject)=>{
+    if(!sameLogin(login)||!seller||!Number.isSafeInteger(client)||client<=0)throw Error("Sesión inválida")
+    const key=[login.uid,seller,client]
+    const req=indexedDB.open("quillotana-sales-drafts",1)
+    req.onupgradeneeded=()=>{req.result.createObjectStore("drafts")}
+    req.onerror=()=>reject(req.error)
+    req.onblocked=()=>reject(Error("Base ocupada"))
+    req.onsuccess=()=>{
+      const db=req.result
+      try{
+        const tx=db.transaction("drafts",change?"readwrite":"readonly")
+        const table=tx.objectStore("drafts")
+        let result:Draft
+        tx.onabort=()=>reject(tx.error??Error("Borrador modificado"))
+        tx.oncomplete=()=>resolve(result)
+        const read=table.get(key)
+        read.onsuccess=()=>{
+          result=read.result??{rev:0,lines:[]}
+          if(!change)return
+          if(!sameLogin(login)||result.rev!==change.rev||change.lines.some(l=>
+              !Number.isSafeInteger(l.id)||l.id<=0||!Number.isSafeInteger(l.count)||l.count<1)){
+            tx.abort()
+            return
+          }
+          result={rev:result.rev+1,lines:change.lines}
+          table.put(result,key)
+        }
+      }catch(e){reject(e)}finally{db.close()}
+    }
+  })
+}

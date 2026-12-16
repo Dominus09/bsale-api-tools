@@ -37,3 +37,18 @@ export function localPortfolio(source:SalesPortfolio,mode:string,q:string,offset
   rows.sort((a,b)=>(sort==="city"?(a.city||"").localeCompare(b.city||"","es"):score(b)-score(a))||a.display_name.localeCompare(b.display_name,"es"))
   return {...source,items:rows.slice(offset,offset+100),offset,has_more:rows.length>offset+100}
 }
+
+export type DraftLine={id:number;count:number}
+export function draftSummary(lines:DraftLine[],catalog:FieldProduct[],island:boolean,net:boolean,now:number){
+  const items=new Map(catalog.map(item=>[item.id,item]))
+  const rows=lines.map(line=>{
+    const p=items.get(line.id)
+    const value=p?price(p,island,net):null
+    const stock=p?available(p,now):null
+    const warning=!p?"Variante fuera del catálogo":stock==null?"Stock por confirmar":
+      stock<line.count?"Stock insuficiente · "+Math.max(0,stock)+" un. en BC":""
+    return {...line,p,value,warning,subtotal:value==null?null:Math.round(value*line.count)}
+  })
+  const total=rows.some(r=>r.subtotal==null)?null:rows.reduce((sum,r)=>sum+(r.subtotal??0),0)
+  return {rows,total}
+}
