@@ -430,7 +430,26 @@ def test_field_catalog_scope_and_freshness(service):
         conn.commit()
         row, = field_catalog(user)["items"]
         assert row["route_price"] == 735 and row["route_net"] == 527 and row["available"] is None
-        assert row["island_price"] is None
+        assert row["island_price"] is None and "rotation" not in row
+        # A missing detail in the last 30 days suppresses all inferred signals.
+        cur.execute("UPDATE bsale_raw.stocks SET api_fetched_at=now()")
+        conn.commit()
+        assert "rotation" not in field_catalog(user)["items"][0]
+        cur.execute("INSERT INTO bsale_raw.document_details VALUES (3,3,202,'a',3,'{}'),(3,3,201,'old',50,'{}'),(3,5,201,'a',25,'{}'),(3,8,201,'a',90,'{}'),(3,52,202,'a',1,'{}')")
+        conn.commit()
+        assert field_catalog(user)["items"][0]["rotation"] == "idle"
+        cur.execute("INSERT INTO bsale_raw.document_details VALUES (3,3,201,'a',4,'{}')")
+        conn.commit()
+        assert field_catalog(user)["items"][0]["rotation"] == "slow"
+        cur.execute("UPDATE bsale_raw.document_details SET quantity=5 WHERE document_id=3 AND document_version_hash='a'")
+        conn.commit()
+        assert "rotation" not in field_catalog(user)["items"][0]
+        cur.execute("UPDATE bsale_raw.document_details SET quantity=1 WHERE document_id=3")
+        cur.execute("DELETE FROM bsale_raw.sales_sync_windows WHERE emission_date='2026-11-30'")
+        conn.commit()
+        assert "rotation" not in field_catalog(user)["items"][0]
+        cur.execute("INSERT INTO bsale_raw.sales_sync_windows SELECT 3,1,k,'2026-11-30','complete' FROM unnest(ARRAY[1,6,9]) k")
+        cur.execute("DELETE FROM bsale_raw.document_details WHERE company_id=3 AND document_id IN (3,5,8,52)")
         cur.execute("UPDATE bsale.rutero SET city=' Melinka ' WHERE bsale_id=101 AND company_id=3")
         cur.execute("UPDATE bsale_raw.stocks SET api_fetched_at=now()")
         conn.commit()

@@ -233,3 +233,61 @@
   .seller .quote-product,.seller .price-board{padding:9px}
   .seller .quote-compare table{font-size:.73rem}
 }
+
+/* One sales workspace, with the product shelf beside the proposal on tablets. */
+.app-shell:has(.order-workspace),.seller:has(.order-workspace){max-width:1320px}
+.order-workspace{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.order-workspace,.order-layout,.order-main,.order-clients{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+.order-workspace .sales-line{flex-wrap:wrap}
+.order-workspace .field-copy,.order-workspace .order-head .sales-line{flex-wrap:nowrap}
+.order-workspace .field-copy{margin:0}
+.order-clients{margin-top:12px;gap:6px;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));max-height:53dvh;overflow:auto}
+.seller .order-clients button{text-align:left;line-height:1.45;height:100%;padding:12px}
+.order-head button,.order-tip button{flex-shrink:0}
+.order-reason,.order-simulator summary{color:#ffabbc;font-weight:650}
+.order-alert{color:#ffd192}
+.order-results{overflow:auto;max-height:29dvh;margin-top:9px;padding-right:4px;scrollbar-width:thin}
+.order-results h3{font-size:.83rem;text-transform:uppercase;letter-spacing:.045em;margin:12px 0;color:#ffc2cc}
+.order-tip,.order-bottom{border-radius:var(--radius);padding:12px 16px}
+.order-tip{border:1px solid #764059;background:linear-gradient(115deg,#481d30,#251a25)}
+.order-tip strong,.order-item strong{display:block;line-height:1.35}
+.order-tip small,.order-item small,.order-row small{line-height:1.45;margin:4px 0}
+.seller .order-tip .sales-line button{font-size:.8rem;background:transparent;border-color:#845166;color:#ffced5}
+.order-tip .sales-line{margin-top:0}
+.order-workspace .order-item,.order-row{padding:12px 0;display:flow-root;border-top:1px solid #353842}
+.seller .order-item,.order-tip .sales-actions{font-size:.85rem}
+.order-row .sales-line strong{max-width:75%}
+.order-row .sales-line b,.order-item .sales-line b{margin-left:auto}
+.seller .order-item .sales-actions button,.seller .order-row button{min-width:42px}
+.seller .order-item .sales-actions button:last-child{background:#35232d;border-color:#804358;color:#ffd5dc}
+.order-check{display:flex;gap:10px;align-items:center;line-height:1.4;font-size:.85rem;margin:8px 0}
+.seller .order-check input{width:21px;height:21px;flex-shrink:0;accent-color:#c4293c}
+.order-bottom{background:#211f29;box-shadow:0 -6px 16px #05050933;border:1px solid #4c3f4c;font-size:.9rem}
+.order-bottom strong{font-size:1.18rem}
+.order-bottom .sales-actions button{flex:1}
+.order-bottom small{color:#c4c6d0}
+.order-customer>section{max-width:680px;margin:0 auto;line-height:1.5}
+.order-customer>section>.sales-line:first-child{margin-bottom:18px;color:#ff9faf;letter-spacing:.09em}
+.order-customer h2{padding:10px 0}
+.order-customer .order-item{margin-top:10px}
+@media(min-width:760px){
+  .order-layout:not(.is-locked){grid-template-columns:minmax(0,1.45fr) minmax(305px,1fr)}
+  .order-find{grid-area:1/2;position:sticky;top:10px}
+  .order-results{max-height:calc(95dvh - 200px)}
+  .order-main{grid-area:1/1}
+  .order-bottom{position:sticky;bottom:6px}
+  .order-head{display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;align-items:center}
+  .order-head>.sales-line{flex:1 1 42%}
+  .order-head>.sales-actions{flex:1 1 32%;justify-content:flex-end}
+  .order-head>.order-alert{order:3;width:100%}
+  .order-start{max-width:1080px;width:100%;margin:auto}
+  .order-layout.is-locked{max-width:800px;margin:auto;width:100%}
+}
+@media print{
+  body:has(.order-customer[open]) *{visibility:hidden}
+  body .seller .order-customer[open]{display:block;position:absolute;inset:0;height:auto;overflow:visible;padding:0;background:white}
+  body .seller .order-customer[open],body .seller .order-customer[open] *{visibility:visible;color:black!important}
+  body .seller .order-customer[open] :is(button,.sales-actions,[role=status]),.order-customer[open]::backdrop{display:none}
+  .order-customer article{break-inside:avoid}
+  body:has(.order-customer[open]) *:not(:has(.order-customer[open])):not(.order-customer[open],.order-customer[open] *){display:none!important}
+}

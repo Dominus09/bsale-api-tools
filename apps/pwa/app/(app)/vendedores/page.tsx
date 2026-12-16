@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import {SalesMap} from "@/components/sales-map"
 import {clp,OrderCard,RouteCard,useOrders,whatsapp} from "@/components/sales-dashboard"
 import "./sales.css"
-import {Negotiation} from "@/components/sales-discounts"
+import {Orders} from "@/components/sales-draft"
 import {Publications} from "@/components/sales-publications"
 import {Catalog} from "@/components/sales-catalog"
 import {FieldProvider,Preparation} from "@/components/sales-field-provider"
@@ -210,7 +210,7 @@ export default function VendedoresPage() {
     history.replaceState(history.state,"","#"+next);profile.reset();setView(next);window.scrollTo(0,0)
   }
   const onBack=()=>go("home")
-  const tiles=sections.slice(1).filter(([id])=>id!=="orders")
+  const tiles=sections.slice(1).filter(([id])=>id!=="negotiate")
   return <FieldProvider buyers={buyers} login={login} day={data} online={online&&!copy}><div className="seller">
     {view!=="home"&&<div className="sales-context"><SalesIcon id={view}/>{sections.find(x=>x[0]===view)?.[1]}<button onClick={onBack}>← Inicio</button></div>}
     {(!online||copy)&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
@@ -225,7 +225,8 @@ export default function VendedoresPage() {
           }}>Descartar copia</button></>}</div>)}
     </details>}
     {!data?.seller&&view!=="home"?<p>{loading?"Cargando…":error||"Sin agenda disponible."}</p>:
-    view==="negotiate"?<Negotiation/>:view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:view==="orders"?<section className="card"><h2>Pedidos</h2><p style={{color:"#ffcf65",fontWeight:700}}>Coming soon</p><p>El tomador de pedidos se habilitará después de validar la integración con Bsale. Por ahora, registra las OC en Bsale y consulta el catálogo aquí.</p></section>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
+    view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:
+    view==="orders"||view==="negotiate"?<Orders online={online&&!copy} details={buyers?orders.row?.details:undefined}/>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
     view==="clients"||view==="recover"?<SalesClientTools key={view} buyers={buyers} recover={view==="recover"}/>:
     profile.id!=null?<SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>:<>
     <section className="day-heading">

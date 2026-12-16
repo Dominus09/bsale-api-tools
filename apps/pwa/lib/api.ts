@@ -1055,6 +1055,7 @@ export function getRouteSummary(signal:AbortSignal){
 }
 
 export type FieldProduct=SalesCatalog["items"][number]&{
+  rotation?:"idle"|"slow"
   route_at?:string|null; island_at?:string|null; bar_code:string|null; route_net:number|null; island_price:number|null; island_net:number|null
 }
 export type FieldCatalog={price_source?:string;seller:string;date:string;melinka:number[];items:FieldProduct[]}

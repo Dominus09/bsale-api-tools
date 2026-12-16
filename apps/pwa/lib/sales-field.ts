@@ -47,7 +47,7 @@ export function localPortfolio(source:SalesPortfolio,mode:string,q:string,offset
   return {...source,items:rows.slice(offset,offset+100),offset,has_more:rows.length>offset+100}
 }
 
-export type DraftLine={id:number;count:number}
+export type DraftLine={id:number;count:number;excluded?:boolean}
 export function draftSummary(lines:DraftLine[],catalog:FieldProduct[],island:boolean,net:boolean,now:number){
   const items=new Map(catalog.map(item=>[item.id,item]))
   const rows=lines.map(line=>{
@@ -212,4 +212,85 @@ export function suggestedQuantity(item:FieldProduct,kind:LineKind,stock:number|n
   const ideal=repeat?Math.max(1,Math.round(mean)):1
   const count=Math.min(ideal,Math.floor(stock/size),99999)
   return {count,repeat,limited:count<ideal}
+}
+
+// Keep recommendations independent of the transaction. A seller must add every line.
+export function opportunities(catalog:FieldCatalog,news:SalesPublications|null,profile:SalesClientProfile|null,
+  island:boolean,lines:DraftLine[],skip:number[],now:number){
+  const day=santiagoDay(new Date(now))
+  if(catalog.date!==day)return []
+  const focus=new Map<number,string>()
+  if(news?.seller===catalog.seller&&news.date===day&&news.focus.week_start===salesWeek(day))
+    for(const f of news.focus.items)focus.set(f.id,f.reason)
+  const prior=profile?.date===day?profile.habitual:[]
+  const history=new Set(prior.map(h=>h.variant_id))
+  const categories=new Set(prior.map(h=>fold(h.product_type||"")).filter(Boolean))
+  const basket=new Set(lines.map(l=>l.id))
+  const matching=new Set(catalog.items.filter(p=>basket.has(p.id)).map(p=>fold(p.category||"")).filter(Boolean))
+  const ignored=new Set([...skip,...basket])
+  return catalog.items.flatMap(p=>{
+    const chosen=focus.has(p.id)
+    if(ignored.has(p.id)||(!chosen&&!p.rotation))return []
+    const category=fold(p.category||"")
+    const affinity=categories.has(category)||matching.has(category)
+    const known=history.has(p.id)
+    // With no buying signal only a manager's explicit priority can prompt a pitch.
+    if(!chosen&&!known&&!affinity)return []
+    const stock=available(p,now)
+    const value=currentPrice(p,island,false,now)
+    if(stock==null||stock<1||!value)return []
+    const box=p.units_per_box
+    const count=box&&Number.isSafeInteger(box)&&box>1&&stock>=box?box:1
+    const match=known?"Ya lo compró":matching.has(category)?"Combina con el pedido":affinity?"Compra esta categoría":"Prioridad de la ruta"
+    const movement=p.rotation==="idle"?"Sin ventas en BC en 30 días":p.rotation==="slow"?"Baja rotación en BC":""
+    const reason=[chosen?"Foco semanal":null,movement,match].filter(Boolean).join(" · ")
+    return [{p,count,stock,value,reason,note:focus.get(p.id),
+      rank:(chosen?8:0)+(affinity?4:0)+(p.rotation==="idle"?2:p.rotation?1:0)+(known?0:1)}]
+  }).sort((a,b)=>b.rank-a.rank||b.stock/b.count-a.stock/a.count||a.p.id-b.p.id)
+}
+
+export function buyingRhythm(profile:SalesClientProfile){
+  if(!profile.coverage.recent_complete)return null
+  const dates=[...new Set(profile.recent_purchases
+    .filter(d=>[1,6].includes(d.document_type_id))
+    .map(d=>Date.parse(d.purchase_date)).filter(t=>t<Date.parse(profile.date)&&Date.parse(profile.date)-t<=30*86400000))]
+    .sort((a,b)=>b-a)
+  return dates.length>=3?Math.round((dates[0]-dates[dates.length-1])/(dates.length-1)/86400000):null
+}
+
+// Keep the group engine authoritative. Count complete cases, individual multipacks
+// and eligible bottles separately. Loose units and uncertain formats stay at list.
+export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean,now:number,
+  policy:DiscountPolicy|null,simulate:typeof import("./discounts").simulate){
+  const lookup=new Map(catalog.items.map(p=>[p.id,p]))
+  const counts={boxes:0,volume:0,packs:0,bonus:0,bottles:0,flour:0}
+  const sameDay=catalog.date===santiagoDay(new Date(now))
+  const inputs=lines.map(l=>{
+    const p=lookup.get(l.id)
+    const gross=p&&sameDay?currentPrice(p,island,false,now):null
+    const net=p&&sameDay?currentPrice(p,island,true,now):null
+    const stock=p&&sameDay?available(p,now):null
+    const warning=!p?"Fuera de catálogo":!gross?"Actualizar precio":stock==null?"Verificar stock":
+      stock<l.count?"Solo "+Math.max(stock,0)+" un. en BC":""
+    const kind=p&&gross&&policy&&!l.excluded?(bonusFormat(p,policy)?"bonus":productLine(p,policy)):null
+    const size=kind==="bottles"||kind==="packs"?1:p?.units_per_box
+    const factor=size&&Number.isSafeInteger(size)&&size>0?size:0
+    const n=kind&&factor&&kind!=="flour"?Math.floor(l.count/factor):0
+    if(kind)counts[kind]+=n
+    return {...l,p,stock,gross,net,warning,kind,eligible:n*factor}
+  })
+  const overflow=Object.values(counts).some(n=>n>99999)
+  const result=policy&&!overflow?simulate(policy,counts):null
+  const rows=inputs.map(r=>{
+    const tier=result?.lines.find(t=>t.kind===r.kind)
+    const rate=r.eligible?tier?.authorized??0:0
+    const manager=!!(tier?.manager&&r.eligible)
+    const subtotal=(price:number|null)=>price==null?null:Math.round(price*(r.count-rate*r.eligible/100))
+    const final=subtotal(r.gross)
+    const saving=r.gross&&final!=null?Math.round(r.gross*r.count)-final:0
+    return {...r,rate,manager,final,subtotalNet:subtotal(r.net),saving}
+  })
+  const total=(key:"final"|"subtotalNet")=>rows.some(r=>r[key]==null)?null:rows.reduce((sum,r)=>sum+r[key]!,0)
+  return {rows,counts,result,overflow,valid:!!rows.length&&!overflow&&!rows.some(r=>r.warning),
+    gross:total("final"),net:total("subtotalNet"),saving:rows.reduce((s,r)=>s+r.saving,0)}
 }

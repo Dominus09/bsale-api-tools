@@ -35,7 +35,7 @@ export function useProfileNavigation(){
 }
 
 export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;ordered?:boolean}){
-  const {pack,choose,publications,agenda}=useField()
+  const {pack,choose,openOrder,publications,agenda}=useField()
   const [selected,pick]=useState<number|null>(null)
   const [tab,change]=useState("Resumen")
   const [gross,setGross]=useState(false)
@@ -109,6 +109,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
         {phone.length>=7&&<a className="btn" href={"tel:"+phone}><SalesIcon id="calls"/>Llamar</a>}
         {whatsapp(phone)&&<a className="btn" href={whatsapp(phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
         {nav&&<a className="btn" href={nav} target="_blank" rel="noreferrer">{client?.latitude==null?"Dirección":"Cómo llegar"}</a>}
+        {catalog&&<button className="btn-primary" onClick={()=>openOrder(id)}><SalesIcon id="orders"/>Armar pedido</button>}
         {catalog&&<button onClick={()=>{choose(id);location.hash="catalog"}}>Catálogo</button>}
       </div>
     </header>
