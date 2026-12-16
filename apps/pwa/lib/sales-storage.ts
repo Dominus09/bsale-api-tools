@@ -58,7 +58,30 @@ export function pendingVisits(login:Login,seller:string){
 
 // Borradores locales. La copia del catálogo y los tokens se renuevan por separado.
 import type {DraftLine} from "./sales-field"
-export type Draft={rev:number;lines:DraftLine[]}
+export type Draft={
+  rev:number;lines:DraftLine[];skip?:number[];client?:number
+  store?:string;payment?:string;delivery?:string
+  stage?:"sent"|"accepted"|"rejected"|"registered";snapshot?:string;proposal?:string
+  checked?:number[];reason?:string;folio?:number;date?:string
+}
+export function listDrafts(login:Login,seller:string):Promise<Draft[]>{
+  return new Promise((resolve,reject)=>{
+    if(!sameLogin(login)||!seller)throw Error("Sesión inválida")
+    const req=indexedDB.open("quillotana-sales-drafts",1)
+    req.onupgradeneeded=()=>{req.result.createObjectStore("drafts")}
+    req.onerror=()=>reject(req.error)
+    req.onblocked=()=>reject(Error("Base ocupada"))
+    req.onsuccess=()=>{
+      const db=req.result
+      try{
+        const table=db.transaction("drafts").objectStore("drafts")
+        const rows=table.getAll(IDBKeyRange.bound([login.uid,seller],[login.uid,seller,[]]))
+        rows.onerror=()=>reject(rows.error)
+        rows.onsuccess=()=>resolve(sameLogin(login)?rows.result.filter(d=>d.lines.length):[])
+      }catch(e){reject(e)}finally{db.close()}
+    }
+  })
+}
 export function localDraft(login:Login,seller:string,client:number,change?:Draft):Promise<Draft>{
   return new Promise((resolve,reject)=>{
     if(!sameLogin(login)||!seller||!Number.isSafeInteger(client)||client<=0)throw Error("Sesión inválida")
@@ -79,12 +102,12 @@ export function localDraft(login:Login,seller:string,client:number,change?:Draft
         read.onsuccess=()=>{
           result=read.result??{rev:0,lines:[]}
           if(!change)return
-          if(!sameLogin(login)||result.rev!==change.rev||change.lines.some(l=>
-              !Number.isSafeInteger(l.id)||l.id<=0||!Number.isSafeInteger(l.count)||l.count<1)){
+          if(!sameLogin(login)||result.rev!==change.rev||change.lines.length!==new Set(change.lines.map(l=>l.id)).size||change.lines.some(l=>
+              !Number.isSafeInteger(l.id)||l.id<=0||!Number.isSafeInteger(l.count)||l.count<1||l.count>999999)){
             tx.abort()
             return
           }
-          result={rev:result.rev+1,lines:change.lines}
+          result={...change,rev:result.rev+1,client}
           table.put(result,key)
         }
       }catch(e){reject(e)}finally{db.close()}

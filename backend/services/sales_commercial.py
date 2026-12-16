@@ -116,6 +116,35 @@ def catalog(user, query):
         return {"items": items[:50], "more":len(items)>50}
 
 
+def _rotation(cur, day):
+    """Only expose flags for stocked BC variants. No live requests or customer detail."""
+    from backend.services.sales_client_tools import coverage, SCOPE
+    cutoff = day - timedelta(days=30)
+    if not coverage(cur, cutoff, day)["recent_complete"]:
+        return {}
+    cur.execute(f"""
+        WITH invoices AS (
+            SELECT v.bsale_id,v.version_hash,v.emission_date,v.details_complete
+            FROM bsale_raw.documents v
+            WHERE {SCOPE} AND v.document_type_id IN (1,6)
+              AND v.emission_date >= %s AND v.emission_date < %s
+        ), lines AS (
+            SELECT v.emission_date,v.details_complete,d.variant_id,d.quantity
+            FROM invoices v LEFT JOIN bsale_raw.document_details d
+            ON d.company_id=3 AND d.document_id=v.bsale_id
+              AND d.document_version_hash=v.version_hash
+        ), movement AS (
+            SELECT variant_id,COALESCE(SUM(quantity) FILTER (WHERE emission_date >= %s),0) AS volume
+            FROM lines WHERE details_complete AND variant_id IS NOT NULL AND quantity>0
+            GROUP BY variant_id
+        )
+        SELECT variant_id,volume FROM movement
+        WHERE NOT EXISTS (SELECT 1 FROM lines WHERE emission_date >= %s AND
+              (details_complete IS NOT TRUE OR quantity IS NULL OR (quantity>0 AND variant_id IS NULL)))
+    """, (day - timedelta(days=90), day, cutoff, cutoff))
+    return {r["variant_id"]: r["volume"] for r in cur.fetchall()}
+
+
 def field_catalog(user):
     """One read-only BC snapshot. Include island prices only for assigned island routes."""
     from backend.services.sales_client_tools import CITY
@@ -159,4 +188,17 @@ def field_catalog(user):
             ORDER BY p.name,v.description,v.bsale_id
         """, (bool(island),))
         items = cur.fetchall()
+        # A late reporting load must never prevent sellers downloading their catalog.
+        cur.execute("SAVEPOINT rotation")
+        try:
+            movement = _rotation(cur, day)
+        except PgError:
+            cur.execute("ROLLBACK TO SAVEPOINT rotation")
+            movement = {}
+        cur.execute("RELEASE SAVEPOINT rotation")
+        for product in items:
+            sold = movement.get(product["id"])
+            stock = product["available"]
+            if sold is not None and stock and stock > 0 and stock >= sold * 3:
+                product["rotation"] = "idle" if sold == 0 else "slow"
         return {"seller": code, "date": day, "melinka": island, "items": items, "price_source": "raw-v2"}

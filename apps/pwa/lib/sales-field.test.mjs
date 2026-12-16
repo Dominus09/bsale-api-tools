@@ -224,3 +224,82 @@ test("La reposición es un promedio limitado a existencias completas, con foco c
  assert.deepEqual(suggestedMix(profile,catalog,{...news,seller:"b"},now),[])
  assert.deepEqual(suggestedMix(profile,catalog,news,now+7200001),[])
 })
+
+import {priceOrder,opportunities,buyingRhythm} from './sales-field.ts'
+const at=Date.parse(p.api_fetched_at),today=santiagoDay(new Date(at))
+const article={...p,id:1,route_price:100,route_net:80,island_price:150,category:"Bebidas",
+ name:"Refresco QA",description:"Lata 200 cc",route_at:p.api_fetched_at,island_at:p.api_fetched_at,available:500,units_per_box:6}
+const catalog={items:[article],seller:"v",date:today,melinka:[99]}
+const qaRules={...rules,volume_label:"Marca QA 250 cc × 12",bonus_label:"Extra QA lata 450 cc × 6"}
+test("Pedido mixto con sueltas, elegibilidad y topes. Unidades y neto no se redondean antes de sumar",()=>{
+ const calc=(count,excluded=false)=>priceOrder([{id:1,count,excluded}],catalog,false,at,qaRules,simulate)
+ assert.equal(calc(11).saving,0)
+ assert.equal(calc(13).gross,1288)
+ assert.equal(calc(13).net,1030)
+ assert.equal(calc(12,true).saving,0)
+ assert.equal(calc(60).rows[0].manager,true)
+ assert.equal(calc(60).rows[0].rate,2)
+ assert.equal(calc(501).valid,false)
+ assert.equal(priceOrder([{id:1,count:12}],catalog,true,at,qaRules,simulate).gross,1782)
+ assert.equal(priceOrder([{id:1,count:12}],catalog,false,at+7200001,qaRules,simulate).valid,false)
+ assert.equal(priceOrder([{id:1,count:12}],catalog,false,at+86400001,qaRules,simulate).gross,null)
+ assert.equal(priceOrder([{id:3,count:1}],catalog,false,at,null,simulate).valid,false)
+})
+test("Un formato especial aporta a la escala pero su beneficio es exclusivo",()=>{
+ const special={...article,id:2,category:"Cervezas",name:"Marca QA",description:"Desechable 250 cc (SEC 12)",units_per_box:12}
+ const bonus={...article,id:3,name:"Extra QA",description:"Lata 450 cc (SEC 6)"}
+ const calc=n=>priceOrder([{id:1,count:12},{id:2,count:12*n},{id:3,count:6}],{...catalog,items:[article,special,bonus]},false,at,qaRules,simulate)
+ assert.equal(calc(4).result.special,false)
+ assert.equal(calc(5).result.total,7)
+ assert.deepEqual(calc(5).rows.map(r=>r.rate),[2,8,0])
+ assert.equal(calc(5).counts.bonus,1)
+})
+test("Oportunidad de BC por afinidad, sin sumar al pedido ni filtrar datos de otro vendedor",()=>{
+ const items=[{...article,rotation:"idle"},{...article,id:2,category:"Otra",rotation:"slow"},
+   {...article,id:3,rotation:"slow",available:0},{...article,id:4,rotation:"idle",island_price:null}]
+ const profile={date:today,habitual:[{variant_id:9,product_type:"Bebidas"}]}
+ const news={date:today,seller:"v",focus:{week_start:salesWeek(today),items:[{id:2,reason:"De temporada"}]}}
+ const suggest=(update,lines=[],skip=[],now=at)=>opportunities({...catalog,items},update,profile,true,lines,skip,now).map(r=>r.p.id)
+ assert.deepEqual(suggest(news),[2,1])
+ assert.deepEqual(suggest({...news,seller:"otro"}),[1])
+ assert.deepEqual(suggest(news,[{id:2,count:1}],[1]),[])
+ assert.deepEqual(suggest(news,[],[],at+7200001),[])
+ assert.deepEqual(opportunities({...catalog,items},null,null,false,[],[],at),[])
+})
+test("Ritmo con tres días de compra distintos y sin contar notas de crédito",()=>{
+ const profile={date:today,coverage:{recent_complete:true},recent_purchases:[1,6,6,1,9].map((document_type_id,i)=>({
+   document_type_id,purchase_date:"2026-12-"+["01","05","05","09","14"][i]}))}
+ assert.equal(buyingRhythm(profile),4)
+ assert.equal(buyingRhythm({...profile,coverage:{recent_complete:false}}),null)
+})
+
+import {orderCatalog,bonusOpportunity} from './sales-field.ts'
+test("Una caja de la campaña concuerda con SEC y formato aunque la marca esté invertida",()=>{
+ const boost={...article,id:5,category:"Licor",name:"ZZ Producto",description:"Pomelo 8° 450 ML (SEC 6)",units_per_box:null}
+ const policy={...qaRules,bonus_label:"Producto ZZ lata 450 cc × 6"}
+ const source={...catalog,items:[article,boost]}
+ const projected=orderCatalog(source,policy)
+ assert.equal(projected.items[1].units_per_box,6)
+ assert.equal(source.items[1].units_per_box,null)
+ assert.equal(bonusFormat(projected.items[1],policy),true)
+ for(const description of ["450 ML (SEC 8)","450 ML","Botella 450 ML (SEC 6)","750 ML (SEC 6)","Pack 450 ml (SEC 6)","Combo 450 ML (SEC 6)"]){
+   const alt=orderCatalog({...catalog,items:[{...boost,description}]},policy).items[0]
+   assert.equal(alt.units_per_box,null)
+   assert.equal(bonusFormat(alt,policy),false)
+ }
+ const base=[{id:1,count:12}]
+ const basket=priceOrder(base,projected,false,at,policy,simulate)
+ assert.equal(basket.rows[0].rate,1)
+ const hint=skip=>bonusOpportunity(projected,basket,policy,simulate,false,skip,at)
+ assert.equal(hint([])?.count,6)
+ assert.equal(hint([5]),null)
+ const multi={...policy,bonus:[2,3,4]}
+ const tier=priceOrder(base,projected,false,at,multi,simulate)
+ assert.equal(bonusOpportunity(projected,tier,multi,simulate,false,[],at).count,12)
+ const limited={...projected,items:[article,{...projected.items[1],available:11}]}
+ assert.equal(bonusOpportunity(limited,tier,multi,simulate,false,[],at),null)
+ const result=priceOrder([...base,{id:5,count:6}],projected,false,at,policy,simulate)
+ assert.equal(result.counts.bonus,1)
+ assert.equal(result.rows[0].rate,2)
+ assert.equal(result.rows[1].rate,0)
+})

@@ -47,7 +47,7 @@ export function localPortfolio(source:SalesPortfolio,mode:string,q:string,offset
   return {...source,items:rows.slice(offset,offset+100),offset,has_more:rows.length>offset+100}
 }
 
-export type DraftLine={id:number;count:number}
+export type DraftLine={id:number;count:number;excluded?:boolean}
 export function draftSummary(lines:DraftLine[],catalog:FieldProduct[],island:boolean,net:boolean,now:number){
   const items=new Map(catalog.map(item=>[item.id,item]))
   const rows=lines.map(line=>{
@@ -165,12 +165,31 @@ function format(label:string){
   return {name,count,size:ml(text)}
 }
 
+function labelKey(name:string){
+  return words(name).split(" ").filter(t=>t&&t!=="lata").sort().join(" ")
+}
+function matchesBonus(item:FieldProduct,bonus:ReturnType<typeof format>){
+  const text=fold([item.name,item.description].join(" "))
+  const packaging=text.match(/\bsec\s*(\d+)/)?.[1]
+  return !!bonus.size&&bonus.count>0&&!!bonus.name&&labelKey(item.name)===labelKey(bonus.name)&&
+    ml(text)===bonus.size&&(!packaging||Number(packaging)===bonus.count)&&
+    !/\b(packs?|maletas?|remates?|ofertas?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|combos?|botellas?|retornable|display)\b|\+|[x×]\s*\d+/.test(text+" "+fold(item.category||""))
+}
 export function bonusFormat(item:FieldProduct,policy:DiscountPolicy){
   const bonus=format(policy.bonus_label)
-  const text=fold(item.name+" "+item.description)
-  return !!bonus.size&&bonus.count>0&&ml(text)===bonus.size&&bonus.count===item.units_per_box&&
-    words(text).includes(bonus.name.replace(/\s+lata$/,""))&&
-    !/\b(pack|maleta|remate|oferta|promo|sin descuento)\b/.test(text)
+  return bonus.count===item.units_per_box&&matchesBonus(item,bonus)
+}
+
+// Only project a missing case size into the proposal. Do not mutate the field snapshot.
+// The seller confirms the package before sharing any discount dependent on it.
+export function orderCatalog(source:FieldCatalog,policy:DiscountPolicy|null):FieldCatalog{
+  if(!policy)return source
+  const bonus=format(policy.bonus_label)
+  return {...source,items:source.items.map(p=>{
+    if(p.units_per_box!=null||!p.description||!bonus.count)return p
+    const sec=p.description.match(/\(sec\s*(\d+)\)\s*$/i)?.[1]
+    return sec&&Number(sec)===bonus.count&&matchesBonus(p,bonus)?{...p,units_per_box:bonus.count}:p
+  })}
 }
 
 export function productLine(item:FieldProduct,p:DiscountPolicy):LineKind|null{
@@ -180,7 +199,7 @@ export function productLine(item:FieldProduct,p:DiscountPolicy):LineKind|null{
   const title=words(text)
   if(!name||/\b(ofertas?|remates?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|excluid[oa]s?|combo)\b/.test(category+" "+title))return null
   const bonus=format(p.bonus_label)
-  if(bonus.name&&title.includes(bonus.name.replace(/\s+lata$/,"")))return null
+  if(bonus.name&&(title.includes(bonus.name.replace(/\s+lata$/,""))||matchesBonus(item,bonus)))return null
   const beer=/^cervezas?$/.test(category)
   if(/\b(packs?|maletas?|displays?)\b/.test(title)){
     return beer&&/\b(?:pack|maleta|x)\s*(?:x\s*)?(?:12|18|24)\b/.test(title)?"packs":null
@@ -212,4 +231,114 @@ export function suggestedQuantity(item:FieldProduct,kind:LineKind,stock:number|n
   const ideal=repeat?Math.max(1,Math.round(mean)):1
   const count=Math.min(ideal,Math.floor(stock/size),99999)
   return {count,repeat,limited:count<ideal}
+}
+
+// Keep recommendations independent of the transaction. A seller must add every line.
+export function opportunities(catalog:FieldCatalog,news:SalesPublications|null,profile:SalesClientProfile|null,
+  island:boolean,lines:DraftLine[],skip:number[],now:number){
+  const day=santiagoDay(new Date(now))
+  if(catalog.date!==day)return []
+  const focus=new Map<number,string>()
+  if(news?.seller===catalog.seller&&news.date===day&&news.focus.week_start===salesWeek(day))
+    for(const f of news.focus.items)focus.set(f.id,f.reason)
+  const prior=profile?.date===day?profile.habitual:[]
+  const history=new Set(prior.map(h=>h.variant_id))
+  const categories=new Set(prior.map(h=>fold(h.product_type||"")).filter(Boolean))
+  const basket=new Set(lines.map(l=>l.id))
+  const matching=new Set(catalog.items.filter(p=>basket.has(p.id)).map(p=>fold(p.category||"")).filter(Boolean))
+  const ignored=new Set([...skip,...basket])
+  return catalog.items.flatMap(p=>{
+    const chosen=focus.has(p.id)
+    if(ignored.has(p.id)||(!chosen&&!p.rotation))return []
+    const category=fold(p.category||"")
+    const affinity=categories.has(category)||matching.has(category)
+    const known=history.has(p.id)
+    // With no buying signal only a manager's explicit priority can prompt a pitch.
+    if(!chosen&&!known&&!affinity)return []
+    const stock=available(p,now)
+    const value=currentPrice(p,island,false,now)
+    if(stock==null||stock<1||!value)return []
+    const box=p.units_per_box
+    const count=box&&Number.isSafeInteger(box)&&box>1&&stock>=box?box:1
+    const match=known?"Ya lo compró":matching.has(category)?"Combina con el pedido":affinity?"Compra esta categoría":"Prioridad de la ruta"
+    const movement=p.rotation==="idle"?"Sin ventas en BC en 30 días":p.rotation==="slow"?"Baja rotación en BC":""
+    const reason=[chosen?"Foco semanal":null,movement,match].filter(Boolean).join(" · ")
+    return [{p,count,stock,value,reason,note:focus.get(p.id),
+      rank:(chosen?8:0)+(affinity?4:0)+(p.rotation==="idle"?2:p.rotation?1:0)+(known?0:1)}]
+  }).sort((a,b)=>b.rank-a.rank||b.stock/b.count-a.stock/a.count||a.p.id-b.p.id)
+}
+
+// A qualifying addition can improve both groups. Only suggest a real
+// stocked product when adding it increases the seller-authorized saving.
+export function bonusOpportunity(catalog:FieldCatalog,order:ReturnType<typeof priceOrder>,
+  policy:DiscountPolicy|null,simulate:typeof import("./discounts").simulate,
+  island:boolean,skip:number[],now:number){
+  if(!policy||!order.valid||!order.result||order.counts.bonus>=99999||catalog.date!==santiagoDay(new Date(now)))return null
+  const {boxes,bottles}=order.result
+  const remaining=[boxes.missing,bottles.missing].filter((n):n is number=>n!=null&&n>0&&order.counts.bonus+n<=99999)
+  const offer=[...new Set(remaining)].sort((a,b)=>a-b).map(add=>{
+    const improved=simulate(policy,{...order.counts,bonus:order.counts.bonus+add})
+    const gains=improved.lines.filter(l=>!l.manager&&l.authorized>(order.result?.lines.find(t=>t.kind===l.kind)?.authorized??0))
+    return {add,gains}
+  }).find(o=>o.gains.length)
+  if(!offer)return null
+  const ignored=new Set([...skip,...order.rows.map(r=>r.id)])
+  const bonus=format(policy.bonus_label)
+  const count=bonus.count*offer.add
+  if(!Number.isSafeInteger(count)||count<=0||count>999999)return null
+  const candidates=catalog.items.flatMap(p=>{
+    if(ignored.has(p.id)||p.units_per_box!==bonus.count||!matchesBonus(p,bonus))return []
+    const stock=available(p,now)
+    const value=currentPrice(p,island,false,now)
+    if(!value||stock==null||stock<count)return []
+    const reason=(offer.add===1?"Una caja mejora":offer.add+" cajas mejoran")+" el descuento · "+offer.gains.map(l=>l.label+" al "+l.authorized+"%").join(" · ")
+    return [{p,stock,value,count,reason,note:"Comodín de la estrategia vigente"}]
+  })
+  return candidates.sort((a,b)=>Number(!!b.p.rotation)-Number(!!a.p.rotation)||b.stock-a.stock)[0]??null
+}
+
+export function buyingRhythm(profile:SalesClientProfile){
+  if(!profile.coverage.recent_complete)return null
+  const dates=[...new Set(profile.recent_purchases
+    .filter(d=>[1,6].includes(d.document_type_id))
+    .map(d=>Date.parse(d.purchase_date)).filter(t=>t<Date.parse(profile.date)&&Date.parse(profile.date)-t<=30*86400000))]
+    .sort((a,b)=>b-a)
+  return dates.length>=3?Math.round((dates[0]-dates[dates.length-1])/(dates.length-1)/86400000):null
+}
+
+// Keep the group engine authoritative. Count complete cases, individual multipacks
+// and eligible bottles separately. Loose units and uncertain formats stay at list.
+export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean,now:number,
+  policy:DiscountPolicy|null,simulate:typeof import("./discounts").simulate){
+  const lookup=new Map(catalog.items.map(p=>[p.id,p]))
+  const counts={boxes:0,volume:0,packs:0,bonus:0,bottles:0,flour:0}
+  const sameDay=catalog.date===santiagoDay(new Date(now))
+  const inputs=lines.map(l=>{
+    const p=lookup.get(l.id)
+    const gross=p&&sameDay?currentPrice(p,island,false,now):null
+    const net=p&&sameDay?currentPrice(p,island,true,now):null
+    const stock=p&&sameDay?available(p,now):null
+    const warning=!p?"Fuera de catálogo":!gross?"Actualizar precio":stock==null?"Verificar stock":
+      stock<l.count?"Solo "+Math.max(stock,0)+" un. en BC":""
+    const kind=p&&gross&&policy&&!l.excluded?(bonusFormat(p,policy)?"bonus":productLine(p,policy)):null
+    const size=kind==="bottles"||kind==="packs"?1:p?.units_per_box
+    const factor=size&&Number.isSafeInteger(size)&&size>0?size:0
+    const n=kind&&factor&&kind!=="flour"?Math.floor(l.count/factor):0
+    if(kind)counts[kind]+=n
+    return {...l,p,stock,gross,net,warning,kind,eligible:n*factor}
+  })
+  const overflow=Object.values(counts).some(n=>n>99999)
+  const result=policy&&!overflow?simulate(policy,counts):null
+  const rows=inputs.map(r=>{
+    const tier=result?.lines.find(t=>t.kind===r.kind)
+    const rate=r.eligible?tier?.authorized??0:0
+    const manager=!!(tier?.manager&&r.eligible)
+    const subtotal=(price:number|null)=>price==null?null:Math.round(price*(100*r.count-rate*r.eligible)/100)
+    const final=subtotal(r.gross)
+    const saving=r.gross&&final!=null?Math.round(r.gross*r.count)-final:0
+    return {...r,rate,manager,final,subtotalNet:subtotal(r.net),saving}
+  })
+  const total=(key:"final"|"subtotalNet")=>rows.some(r=>r[key]==null)?null:rows.reduce((sum,r)=>sum+r[key]!,0)
+  return {rows,counts,result,overflow,valid:!!rows.length&&!overflow&&!rows.some(r=>r.warning),
+    gross:total("final"),net:total("subtotalNet"),saving:rows.reduce((s,r)=>s+r.saving,0)}
 }

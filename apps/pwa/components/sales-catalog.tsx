@@ -9,7 +9,7 @@ import {available,fold,price,units,isMelinka,santiagoDay} from "@/lib/sales-fiel
 import {clp,ProductPhoto} from "./sales-dashboard"
 
 export function Catalog(){
-  const {pack,client,choose,publications}=useField()
+  const {pack,client,choose,publications,openOrder}=useField()
   const [selection,pick]=useState<number|null>(null)
   const [q,search]=useState("")
   const [category,filter]=useState("")
@@ -76,6 +76,7 @@ export function Catalog(){
           </CopyProduct>
           <div className="sku">
             {strategy&&value!=null&&<button className="offer-quote" onClick={()=>pick(p.id)}>Cotizar</button>}
+            {!!client&&<button className="offer-quote" onClick={()=>openOrder(client,p.id)}>Ver en pedido</button>}
             <details><summary>Detalle</summary><small>{p.bar_code||p.code} · ID {p.id}</small>
               {qty!=null&&<small>{qty.toLocaleString("es-CL")} un. en BC</small>}
               {value!=null&&<small>Precio al {new Date((island?p.island_at:p.route_at)!).toLocaleString("es-CL",{timeZone:"America/Santiago"})}</small>}

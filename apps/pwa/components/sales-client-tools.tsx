@@ -6,7 +6,7 @@ import {CopyProduct} from "./sales-barcode"
 import {whatsapp,ProductPhoto} from "./sales-dashboard"
 import {useEffect,useLayoutEffect,useRef,useState} from "react"
 import {useField} from "./sales-field-provider"
-import {netTrend,localPortfolio,units,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
+import {opportunities,netTrend,localPortfolio,units,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
 import {useSalesProfile} from "./use-sales-profile"
 import {getSalesPortfolio,type SalesPortfolio,type SalesProductHistory} from "@/lib/api"
 
@@ -35,7 +35,7 @@ export function useProfileNavigation(){
 }
 
 export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;ordered?:boolean}){
-  const {pack,choose,publications,agenda}=useField()
+  const {pack,choose,openOrder,publications,agenda}=useField()
   const [selected,pick]=useState<number|null>(null)
   const [tab,change]=useState("Resumen")
   const [gross,setGross]=useState(false)
@@ -86,6 +86,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
   const partial=coverage.closed<coverage.expected
   const trendLabel=trend?trend.percent.toLocaleString("es-CL",{signDisplay:"exceptZero",maximumFractionDigits:1})+"%":
     coverage.comparison_complete&&coverage.recent_complete?"Sin base":"Parcial"
+  const tip=pack&&catalog&&!ordered?opportunities(pack.catalog,publications,profile,island,[],mix.map(r=>r.product.id),now)[0]:null
   const offer=mix[0]
   const restore=offer&&coverage.recent_complete&&profile.not_recent.some(h=>h.variant_id===offer.product.id)
   const advice=ordered?"Ya tiene una OC hoy. Revisa el pedido en Bsale antes de ofrecer más productos.":
@@ -109,6 +110,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
         {phone.length>=7&&<a className="btn" href={"tel:"+phone}><SalesIcon id="calls"/>Llamar</a>}
         {whatsapp(phone)&&<a className="btn" href={whatsapp(phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
         {nav&&<a className="btn" href={nav} target="_blank" rel="noreferrer">{client?.latitude==null?"Dirección":"Cómo llegar"}</a>}
+        {catalog&&<button className="btn-primary" onClick={()=>openOrder(id)}><SalesIcon id="orders"/>Armar pedido</button>}
         {catalog&&<button onClick={()=>{choose(id);location.hash="catalog"}}>Catálogo</button>}
       </div>
     </header>
@@ -132,6 +134,16 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
           {active&&<DiscountTools key={[id,active.id,active.revision,day,stats.last_purchase].join(":")} action={active} day={day} profile={profile} ordered={ordered}/>}
         </div>
         <p>{advice}</p>
+        {tip&&<article className="order-tip">
+          <ProductPhoto url={tip.p.photo}/>
+          <small className="order-reason">Para ampliar el pedido</small>
+          <strong>{tip.p.name} {tip.p.description}</strong>
+          <small>{tip.reason}</small>
+          {tip.note&&<p>{tip.note}</p>}
+          <div className="sales-line"><span>{money(tip.value)} por un. · {units(tip.stock,tip.p.units_per_box)} BC</span>
+            <button onClick={()=>openOrder(id,tip.p.id)}>Ver en pedido</button>
+          </div>
+        </article>}
         {mix.length?<small className="muted">{island?"Melinka":"Ruta Facturas"} · Bruto por unidad · Stock de referencia BC</small>:
           <small className="muted">Sin sugerencias con historial, precio y stock recientes. Revisa Productos o actualiza el catálogo.</small>}
         <div className="offer-grid">
