@@ -1,5 +1,5 @@
 "use client"
-import {whatsapp} from "./sales-dashboard"
+import {whatsapp,ProductPhoto} from "./sales-dashboard"
 import {useEffect,useState} from "react"
 import {getSalesPortfolio,getSalesClientProfile,type SalesPortfolio,type SalesClientProfile,type SalesProductHistory} from "@/lib/api"
 
@@ -19,10 +19,11 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
   },[id,revision])
   function products(rows:SalesProductHistory[]){
     return rows.length?rows.map(p=><article key={p.variant_id} style={{borderTop:"1px solid var(--border)",padding:"10px 0"}}>
-      <small className="muted">{p.product_type||"Tipo no disponible"}</small>
+      <ProductPhoto url={p.photo}/><small className="muted">{p.product_type||"Tipo no disponible"}</small>
       <strong>{p.product_name||p.variant||"Producto sin nombre registrado"}</strong>
        {p.variant}
       <small title={p.sku||""} className="muted">{p.purchases} {p.purchases===1?"compra":"compras"} · {Number(p.units).toLocaleString("es-CL")} un. · {fmt(p.last_purchase)}</small>
+      <small>{p.units_per_box?p.units_per_box+" un./caja · ":""}{p.available==null?"Stock por confirmar":p.available+" un. BC"}{p.price_gross!=null?" · Ruta 13 bruto "+money(p.price_gross):""}</small>
     </article>):<p className="muted">No hay productos que cumplan este criterio en el historial consultado.</p>
   }
   return <div style={{display:"grid",gap:12}}>
@@ -47,15 +48,15 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
         <div style={{borderTop:"1px solid #ffffff35",paddingTop:12,marginTop:14,fontSize:14}}>
           {profile.stats.purchases_30d} {profile.stats.purchases_30d===1?"documento":"documentos"} de venta · {profile.stats.credits_30d} NC por {money(gross?profile.stats.credit_gross_30d:profile.stats.credit_net_30d)}
         </div>
-        <p style={{fontSize:13,color:"#ffdebb",marginBottom:0}}>{profile.coverage.recent_complete?"Hasta ayer":"Carga parcial · faltan días por conciliar"}</p>
+        <p style={{fontSize:13,color:"#ffdebb",marginBottom:0}}>{profile.coverage.recent_complete?"Hasta ayer":"Monto parcial · faltan días"}</p>
       </div>
       <div className="meta-row"><span>Última compra registrada</span><strong>{fmt(profile.stats.last_purchase)}</strong></div>
       <div className="meta-row"><span>Días desde esa compra</span><strong>{profile.stats.days_without_purchase??"—"}</strong></div>
-      <p className="muted">Bodega Central · Desde {fmt(profile.history_from)} · {profile.coverage.closed}/{profile.coverage.expected} días cerrados conciliados. Incluye las compras del cliente con otros vendedores.</p>
+      <p className="muted">Bodega Central · Desde {fmt(profile.history_from)} · {profile.coverage.closed}/{profile.coverage.expected} días disponibles. Incluye las compras del cliente con otros vendedores.</p>
       {profile.coverage.comparison_complete&&profile.stats.decline!=null&&<p>Variación neta frente a los 30 días anteriores · {money(-profile.stats.decline)}</p>}
       {profile.client.observations?<p>{profile.client.observations}</p>:null}</>}
     </section>
-    {tab==="Resumen"&&<section className="card"><h2>Qué ofrecer</h2><p className="muted">{profile.coverage.recent_complete?"Productos de al menos dos documentos de venta sin compra registrada en 30 días.":"Las sugerencias se habilitan al conciliar los últimos 30 días cerrados."}</p>{profile.coverage.recent_complete&&products(profile.not_recent)}</section>}
+    {tab==="Resumen"&&<section className="card"><h2>Qué ofrecer</h2><p className="muted">{profile.coverage.recent_complete?"Productos de al menos dos documentos de venta sin compra registrada en 30 días.":"Historial reciente incompleto. Revisa las compras registradas en Productos."}</p>{profile.coverage.recent_complete&&products(profile.not_recent)}</section>}
     {tab==="Productos"&&<section className="card"><h2>Productos habituales</h2><p className="muted">Unidades facturadas en los últimos 180 días, sin descontar devoluciones.</p>{products(profile.habitual.filter(p=>p.purchases>1))}
     <h2>Una compra registrada</h2>{products(profile.habitual.filter(p=>p.purchases===1))}</section>}
     {tab==="Gestiones"&&<section className="card"><h2>Últimas gestiones</h2>{profile.history?.length?profile.history.map((h,i)=><article key={i}>

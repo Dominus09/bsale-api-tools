@@ -118,8 +118,8 @@ export default function ModulosPage() {
 
       <div className="module-picker-grid">
         {modules.map((mod) => {
-          const ready = mod.status === "ready"
-          const available = ready || !offline
+          const ready = mod.status === "ready" || mod.id === "vendedores"
+          const available = mod.id === "vendedores" ? !offline : ready || !offline
           const contents = <>
             <div className="module-card-top">
               <span className="module-card-icon"><ModuleIcon id={mod.id} /></span>
@@ -127,7 +127,7 @@ export default function ModulosPage() {
             </div>
             <strong className="module-card-title">{mod.title}</strong>
             <p className="muted">{mod.description}</p>
-            <span className="module-card-cta">{ready ? "Entrar al módulo" : available ? "Ver estado" : "Disponible con conexión"}{available ? <span aria-hidden="true"> →</span> : null}</span>
+            <span className="module-card-cta">{ready && available ? "Entrar al módulo" : available ? "Ver estado" : "Disponible con conexión"}{available ? <span aria-hidden="true"> →</span> : null}</span>
           </>
           return available ? (
             <AppLink key={mod.id} href={mod.href} prefetch={false}
@@ -140,7 +140,7 @@ export default function ModulosPage() {
           )
         })}
       </div>
-      <p className="module-picker-note">Solo aparecen los módulos asignados a tu perfil. Puedes cambiar de área desde el menú sin cerrar sesión.</p>
+      <p className="module-picker-note">Solo aparecen los módulos asignados a tu perfil. {modules.length>1?"Puedes cambiar de área desde el menú sin cerrar sesión.":""}</p>
     </div>
   )
 }

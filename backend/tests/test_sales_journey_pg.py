@@ -397,3 +397,5 @@ def test_closed_history_and_decline_order(service):
     assert rows[0]["last_net"]==100000
     assert crm.portfolio(seller,sort="drop")["items"][0]["decline"]==1000
     assert crm.profile(seller,101)["stats"]["last_purchase"]==date(2026,10,1)
+    summary=crm.route_summary(seller)["items"]
+    assert summary[101]["net"]==100000 and 104 not in summary

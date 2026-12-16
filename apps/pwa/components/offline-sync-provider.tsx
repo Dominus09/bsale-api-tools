@@ -47,7 +47,7 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<OfflineSyncRuntimeState>(() =>
     offlineSyncRuntime.getState(),
   )
-  const sales=usePathname()?.startsWith("/vendedores")
+  const driver=!usePathname()?.match(/^\/(vendedores|modulos|bodega|supervision)(\/|$)/)
   const [panelOpen, setPanelOpen] = useState(false)
 
   useEffect(() => {
@@ -95,8 +95,8 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
   return (
     <OfflineSyncCtx.Provider value={value}>
       {children}
-      {!sales && <OfflinePrepModal />}
-      {!sales && panelOpen ? <OfflineStatusPanel onClose={() => setPanelOpen(false)} /> : null}
+      {driver && <OfflinePrepModal />}
+      {driver && panelOpen ? <OfflineStatusPanel onClose={() => setPanelOpen(false)} /> : null}
     </OfflineSyncCtx.Provider>
   )
 }

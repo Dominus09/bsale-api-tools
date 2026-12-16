@@ -238,7 +238,7 @@ export function AppMenu() {
 
   return (
     <div className="topbar-actions">
-      {!inSales && <OfflineStatusIndicator />}
+      {inChofer && <OfflineStatusIndicator />}
       <button
         type="button"
         className="icon-btn"

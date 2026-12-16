@@ -70,3 +70,30 @@ def test_simple_attention_and_client_contracts(monkeypatch):
     assert write.call_args.args[:3]==({"id":2},42,101)
     assert c.get("/distribuidora/pwa/sales/clients?mode=inactive").status_code==200
     read.assert_called_once_with({"id":2},"inactive","",0)
+
+
+def test_order_identity_and_owner_controls(monkeypatch):
+    from backend.services import sales_orders
+    app=FastAPI()
+    app.include_router(r.router)
+    client=TestClient(app)
+    report=Mock(return_value={"items":[]})
+    monkeypatch.setattr(sales_orders,"report",report)
+    def denied():
+        raise HTTPException(403,"Denied")
+    app.dependency_overrides[r.require_seller]=denied
+    for suffix in ("orders","results","catalog","route-summary"):
+        assert client.get("/distribuidora/pwa/sales/"+suffix).status_code==403
+    app.dependency_overrides[r.require_management_access]=lambda:{"id":5}
+    monkeypatch.setattr(r,"is_owner",lambda user:user["id"]==1)
+    base="/distribuidora/sales-management/"
+    assert client.get(base+"orders").status_code==403
+    assert client.get(base+"plan/vendedor_1").status_code==403
+    report.assert_not_called()
+    app.dependency_overrides[r.require_seller]=lambda:{"id":2}
+    response=client.get("/distribuidora/pwa/sales/orders?seller_id=80&management=true")
+    assert response.status_code==200 and "no-store" in response.headers["cache-control"]
+    report.assert_called_once_with({"id":2})
+    app.dependency_overrides[r.require_management_access]=lambda:{"id":1}
+    assert client.get(base+"orders").status_code==200
+    report.assert_called_with({"id":1},management=True)

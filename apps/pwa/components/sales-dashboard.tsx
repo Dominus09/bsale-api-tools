@@ -13,7 +13,7 @@ export function useOrders(code?:string,date?:string){
   const [failed,setFailed]=useState(false)
   const [revision,setRevision]=useState(0)
   useEffect(()=>{
-    if(!code)return
+    if(!code){setReport(null);return}
     let active=true
     let ctrl:AbortController|undefined
     async function refresh(){
@@ -36,7 +36,7 @@ export function useOrders(code?:string,date?:string){
     return ()=>{active=false;ctrl?.abort();clearInterval(timer);document.removeEventListener("visibilitychange",refresh)}
   },[code,date,revision])
   const row=report?.date===date?report?.items.find(r=>r.code===code):undefined
-  return {row,failed,changed:!!report&&report.date!==date,refresh:()=>setRevision(v=>v+1)}
+  return {row,failed,changed:!!report&&!!date&&report.date>date,refresh:()=>setRevision(v=>v+1)}
 }
 
 export function OrderCard({data,orders,expanded=false}:{data:SalesToday;orders:ReturnType<typeof useOrders>;expanded?:boolean}){
@@ -79,6 +79,11 @@ export function Commercial({view}:{view:"results"|"focus"|"offers"}){
   </section>
 }
 
+export function ProductPhoto({url}:{url?:string|null}){
+  if(!url||!/^https:\/\/cat\.quillotana\.cl\/products\/[a-zA-Z0-9_-]+\.webp$/.test(url))return null
+  return <img key={url} loading="lazy" src={url} width={50} height={56} alt="" referrerPolicy="no-referrer" style={{float:"right",objectFit:"contain",background:"white",borderRadius:8,marginLeft:6}} onError={e=>{e.currentTarget.hidden=true}}/>
+}
+
 export function Catalog(){
   const [q,search]=useState("")
   const [data,set]=useState<SalesCatalog|null>(null)
@@ -98,7 +103,7 @@ export function Catalog(){
     {data.more&&<p>Primeros 50 resultados. Escribe más para acotar.</p>}
     {!data.items.length&&<p>Sin coincidencias.</p>}
     {data.items.map(p=><article key={p.id} style={{padding:"10px 0",borderBottom:"1px solid var(--border)"}}>
-      <small className="muted">{p.category} · {p.code}</small><b>{p.name}</b> {p.description}
+      <ProductPhoto url={p.photo}/><small className="muted">{p.category} · {p.code}</small><b>{p.name}</b> {p.description}
       <div>{p.route_price!=null?clp(p.route_price):"Precio por confirmar"}</div>
       <small>{p.units_per_box? p.units_per_box+" un./caja · ":""}{p.available==null?"Stock por confirmar":p.available+" un. disponibles · "+new Date(p.api_fetched_at!).toLocaleTimeString("es-CL",{timeZone:"America/Santiago"})}</small>
     </article>)}</>}

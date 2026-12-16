@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react"
 import {SalesMap} from "@/components/sales-map"
-import {Commercial,Catalog,OrderCard,useOrders,whatsapp} from "@/components/sales-dashboard"
+import {clp,Commercial,Catalog,OrderCard,useOrders,whatsapp} from "@/components/sales-dashboard"
 import "./sales.css"
-import { getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
+import { getRouteSummary,type RouteSummary,getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
 import { SalesCallList } from "@/components/sales-calls"
 import { SalesClientTools, SalesProfile } from "@/components/sales-client-tools"
 import { setActiveModuleId } from "@/lib/modules"
@@ -65,8 +65,22 @@ export default function VendedoresPage() {
     }catch(e){setError((e instanceof Error?e.message:"No se confirmó el cambio.")+" Actualiza la agenda antes de reintentar.")}
     finally{starting.current=false;setBusy(false)}
   }
+  const [summary,setSummary]=useState<RouteSummary|null>(null)
+  useEffect(()=>{
+    setSummary(null)
+    if(view!=="agenda"||!data?.seller)return
+    const controller=new AbortController()
+    void getRouteSummary(controller.signal).then(s=>{if(!controller.signal.aborted&&s.date===data.date)setSummary(s)}).catch(()=>{})
+    return ()=>controller.abort()
+  },[view,data?.seller?.code,data?.date,revision])
   const [map,showMap]=useState(false)
   const orders=useOrders(data?.seller?.code,data?.date)
+  useEffect(()=>{
+    if(orders.changed&&!busy&&data&&online){
+      setView("home");setProfileId(null);setSearch("");setFilter("all")
+      setRevision(n=>n+1)
+    }
+  },[orders.changed,busy,data,online])
   const [filter,setFilter]=useState("all")
   const pending=data?.attention_progress?.pending??data?.planned??0
   const done=(data?.planned??0)-pending
@@ -74,7 +88,7 @@ export default function VendedoresPage() {
   const q=search.trim().toLowerCase()
   const rows=(data?.items||[]).filter(c=>{
     const ordered=orders.row?.details.some(d=>d.client===c.client_bsale_id)
-    return (filter==="all"||(filter==="ordered"?ordered:filter==="pending"?!c.attention:!!c.attention))&&
+    return (filter==="all"||(filter==="risk"?(summary?.items[c.client_bsale_id]?.days??0)>=30:(filter==="ordered"?ordered:filter==="pending"?!c.attention:!!c.attention)))&&
       [c.display_name,c.address,c.city,String(c.client_bsale_id)].join(" ").toLowerCase().includes(q)
   })
   function go(next:typeof view){
@@ -107,8 +121,9 @@ export default function VendedoresPage() {
     {data?.seller&&view==="results"&&<Commercial view="results"/>}
     {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title])=><button key={key} disabled={!online||busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}>{title}</button>)}</div>}
     {view==="agenda"&&data?.seller?<section className="card">
-      <div className="sales-actions">{[["all","Todos"],["pending","Pendientes"],["done","Gestionados"],["ordered","Con OC"]].map(([key,title])=><button key={key} disabled={key==="ordered"&&!orders.row} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
+      <div className="sales-actions">{[["all","Todos"],["pending","Pendientes"],["done","Gestionados"],["ordered","Con OC"],["risk","30+ días"]].map(([key,title])=><button key={key} disabled={(key==="ordered"&&!orders.row)||(key==="risk"&&!summary)} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
       {filter==="ordered"&&!orders.row&&<p>Órdenes sin confirmar.</p>}
+      {summary&&summary.coverage.closed<summary.coverage.expected&&<small>Historial parcial hasta ayer. Verifica antes de contactar.</small>}
       <button onClick={()=>showMap(v=>!v)}>{map?"Ocultar mapa":"Ver mapa"}</button>
       {map&&<SalesMap rows={rows} select={id=>{setProfileId(id);window.scrollTo(0,0)}}/>}
       <input aria-label="Buscar cliente" placeholder="Buscar cliente, ciudad o dirección" value={search} onChange={e=>setSearch(e.target.value)} style={{width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}} />
@@ -116,10 +131,12 @@ export default function VendedoresPage() {
       <div style={{display:"grid",gap:10}}>
       {rows.map(c=>{
         const nav=c.latitude!=null&&c.longitude!=null?buildGoogleMapsNavigation({latitude:c.latitude,longitude:c.longitude,city:c.city,clientName:c.display_name}).google_maps_url:buildAddressSearchUrl({address:c.address,city:c.city,clientName:c.display_name})
+        const last=summary?.items[c.client_bsale_id]
         const phone=(c.phone||"").replace(/[^+\d]/g,"")
         return <article key={c.client_bsale_id} style={{border:"1px solid var(--border)",borderRadius:12,padding:12,background:"var(--surface-2)"}}>
           <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{c.position}. {c.display_name}</strong><span className="pill">{c.attention_type==="telefonico"?"Teléfono":"Terreno"}</span></div>
           <p className="muted" style={{margin:"6px 0"}}>{[c.address,c.city].filter(Boolean).join(" · ")||"Sin dirección"}</p>
+          {last&&<small className="muted">Última venta registrada hace {last.days} días · {clp(last.net)} neto</small>}
           {c.observations?<p style={{fontSize:".88rem"}}>{c.observations}</p>:null}
           {data.journey&&data.attention_enabled?<div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:8}}>
             <button aria-pressed={c.attention?.status==="done"} className={c.attention?.status==="done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!online} onClick={()=>void mark(c,"done")}>{c.attention_type==="terreno"?"Visitado":"Contactado"}</button>

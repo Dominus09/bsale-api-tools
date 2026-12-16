@@ -1010,7 +1010,7 @@ export type SalesClientStats={decline:number|null;last_net:number|null;net_histo
 export type SalesPortfolioClient=SalesClientStats&{client_id:number;display_name:string;city:string|null;phone:string|null}
 export type SalesCoverage={comparison_complete:boolean;closed:number;expected:number;recent_complete:boolean}
 export type SalesPortfolio={coverage:SalesCoverage;items:SalesPortfolioClient[];has_more:boolean;offset:number;date:string;history_from:string;source:string;recovery_days:number}
-export type SalesProductHistory={variant_id:number;product_name:string|null;product_type:string|null;variant:string|null;sku:string|null;purchases:number;units:number|string;last_purchase:string}
+export type SalesProductHistory={photo?:string|null;units_per_box?:number|null;available?:number|null;price_gross?:number|null;variant_id:number;product_name:string|null;product_type:string|null;variant:string|null;sku:string|null;purchases:number;units:number|string;last_purchase:string}
 export type SalesClientProfile={history?:{day:string;channel:string;status:string;reason:string|null;note:string|null}[];coverage:SalesCoverage;client:{client_id:number;display_name:string;city:string|null;phone:string|null;observations:string|null};stats:SalesClientStats;recent_purchases:{purchase_date:string;document_type_id:number;number:number|null;amount:number|string;net:number|string|null}[];habitual:SalesProductHistory[];not_recent:SalesProductHistory[];date:string;history_from:string;source:string}
 export function getSalesPortfolio(mode:"all"|"inactive"|"no_history",q:string,offset:number,signal?:AbortSignal,sort="oldest"){
   return apiFetch<SalesPortfolio>("/distribuidora/pwa/sales/clients?"+new URLSearchParams({sort,mode,q,offset:String(offset)}),{cache:"no-store",signal})
@@ -1045,7 +1045,11 @@ export type CommercialResults={date:string;closed:number;expected:number;net:num
 export function getCommercialResults(signal:AbortSignal){
   return apiFetch<CommercialResults>("/distribuidora/pwa/sales/results",{signal,cache:"no-store"})
 }
-export type SalesCatalog={more:boolean;items:{id:number;name:string;category:string|null;description:string;code:string;units_per_box:number|null;route_price:number|null;available:number|null;api_fetched_at:string|null}[]}
+export type SalesCatalog={more:boolean;items:{id:number;name:string;category:string|null;description:string;code:string;units_per_box:number|null;photo:string|null;route_price:number|null;available:number|null;api_fetched_at:string|null}[]}
 export function getSalesCatalog(q:string,signal:AbortSignal){
   return apiFetch<SalesCatalog>("/distribuidora/pwa/sales/catalog?q="+encodeURIComponent(q),{signal,cache:"no-store"})
+}
+export type RouteSummary={date:string;items:Record<string,{days:number;net:number|null}>;coverage:SalesCoverage}
+export function getRouteSummary(signal:AbortSignal){
+  return apiFetch<RouteSummary>("/distribuidora/pwa/sales/route-summary",{signal,cache:"no-store"})
 }

@@ -146,3 +146,9 @@ def save_plan(code: str, body: sales_commercial.Plan, response: Response, user: 
         raise HTTPException(403, "Solo gerencia.")
     response.headers["Cache-Control"] = "private, no-store"
     return sales_commercial.manage(user, code, body)
+
+
+@router.get("/distribuidora/pwa/sales/route-summary")
+def route_summary(response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_client_tools.route_summary(user)

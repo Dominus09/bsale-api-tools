@@ -12,7 +12,7 @@ import {
 
 /** Único aviso compacto de conexión / sync. */
 export function OfflineSyncBanner() {
-  return usePathname()?.startsWith("/vendedores") ? null : <DriverBanner />
+  return usePathname()?.startsWith("/despachos") ? <DriverBanner /> : null
 }
 function DriverBanner() {
   const [online, setOnline] = useState(true)

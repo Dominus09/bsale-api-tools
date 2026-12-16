@@ -95,7 +95,9 @@ def catalog(user, query):
     with client_scope(user) as (conn,_,day), conn.cursor(cursor_factory=RealDictCursor) as cur:
         term = "%"+query.strip()+"%"
         cur.execute("""SELECT v.bsale_id AS id,p.name,t.name AS category,v.description,v.code,
-                v.units_per_box, s.api_fetched_at, route.price_gross AS route_price,
+                v.units_per_box, s.api_fetched_at,
+                (SELECT min(cv.image_url) FROM bsale.catalog_view cv WHERE cv.variant_id=v.bsale_id
+                 AND cv.image_url='https://cat.quillotana.cl/products/'||trim(v.bar_code)||'.webp') AS photo, route.price_gross AS route_price,
                 CASE WHEN s.api_fetched_at BETWEEN now()-interval '2 hours' AND now()
                      THEN s.quantity_available END AS available
             FROM bsale.variants v JOIN bsale.products p ON p.company_id=3 AND p.bsale_id=v.product_id

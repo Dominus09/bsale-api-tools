@@ -158,6 +158,21 @@ def profile(user,client_id):
         )
         SELECT * FROM enriched ORDER BY purchases DESC,units DESC,variant_id LIMIT 30""",(client_id,start,day))
         products=[dict(r) for r in cur.fetchall()]
+        if products:
+            cur.execute("SELECT to_regclass('bsale.catalog_view') IS NOT NULL AS ready")
+            if cur.fetchone()["ready"]:
+                cur.execute("""SELECT v.bsale_id, v.units_per_box, vp.price_gross,
+                    (SELECT min(cv.image_url) FROM bsale.catalog_view cv WHERE cv.variant_id=v.bsale_id
+                     AND cv.image_url='https://cat.quillotana.cl/products/'||trim(v.bar_code)||'.webp') AS photo,
+                    CASE WHEN s.api_fetched_at BETWEEN now()-interval '2 hours' AND now()
+                         THEN s.quantity_available END AS available
+                    FROM bsale.variants v LEFT JOIN bsale.variant_prices vp
+                        ON vp.company_id=3 AND vp.variant_id=v.bsale_id AND vp.price_list_id=13
+                    LEFT JOIN bsale_raw.stocks s ON s.company_id=3 AND s.variant_id=v.bsale_id AND s.office_id=1
+                    WHERE v.company_id=3 AND v.bsale_id=ANY(%s)""",([p["variant_id"] for p in products],))
+                extra={r["bsale_id"]:r for r in cur.fetchall()}
+                for product in products:
+                    product.update(extra.get(product["variant_id"],{}))
         # Show only the most frequently purchased SKUs as suggestions, not assumed lost sales.
         habitual=products[:10]
         cov=coverage(cur,start,day)
@@ -177,3 +192,18 @@ def profile(user,client_id):
             history=cur.fetchall()
         return {"history":history,"coverage":cov,"client":dict(item),"stats":stats,"recent_purchases":recent,"habitual":habitual,
                 "not_recent":discontinued,"date":day,"history_from":start,"source":SOURCE}
+
+
+def route_summary(user):
+    """One request for the active portfolio, independent of order refresh and visit writes."""
+    with client_scope(user) as (conn,code,day), conn.cursor(cursor_factory=RealDictCursor) as cur:
+        start = day-timedelta(days=HISTORY_DAYS)
+        cur.execute(f"""SELECT DISTINCT ON (v.client_id) v.client_id,v.emission_date AS last_purchase,
+                   {NET} AS last_net
+            FROM bsale_raw.documents v
+            WHERE {SCOPE} AND v.document_type_id IN (1,6) AND v.emission_date>=%s AND v.emission_date<%s
+              AND EXISTS (SELECT 1 FROM bsale.rutero r WHERE r.company_id=3 AND r.activo
+                  AND lower(trim(r.vendedor))=%s AND r.bsale_id=v.client_id)
+            ORDER BY v.client_id,v.emission_date DESC,v.bsale_id DESC""",(start,day,code))
+        items={r["client_id"]:{"days":(day-r["last_purchase"]).days,"net":r["last_net"]} for r in cur.fetchall()}
+        return {"date":day,"items":items,"coverage":coverage(cur,start,day)}
