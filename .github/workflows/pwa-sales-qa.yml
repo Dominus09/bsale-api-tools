@@ -5,6 +5,8 @@ on:
     paths:
       - 'backend/routers/sales_journey.py'
       - 'backend/services/sales_journey.py'
+      - 'backend/services/sales_publications.py'
+      - 'backend/sql/075_sales_publications_PROPOSED.sql'
       - 'backend/services/sales_attention.py'
       - 'backend/services/sales_rutero.py'
       - 'backend/services/sales_client_tools.py'
@@ -20,24 +22,10 @@ permissions:
   contents: read
 jobs:
   postgres-and-contracts:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       LQ_SALES_JOURNEY_PG_QA: '1'
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: lq_qa
-          POSTGRES_PASSWORD: qa_only_not_production
-          POSTGRES_DB: lq_sales_journey_qa
-        ports:
-          - 55432:5432
-        options: >-
-          --health-cmd "pg_isready -U lq_qa -d lq_sales_journey_qa"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +34,18 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest httpx
-      - run: python -m pytest -q backend/tests/test_sales_journey_http.py backend/tests/test_sales_journey_pg.py backend/tests/test_auth_multiapp.py
+      - name: Test against an isolated PostgreSQL instance
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          export PGPASSWORD="$POSTGRES_PASSWORD"
+          export PGDATA="$RUNNER_TEMP/pg-sales"
+          export PATH="$(pg_config --bindir):$PATH"
+          initdb -D "$PGDATA" -U lq_qa --auth=scram-sha-256 --pwfile=<(printf '%s\n' "$POSTGRES_PASSWORD")
+          pg_ctl -D "$PGDATA" -o "-p 55432 -h 127.0.0.1 -k $RUNNER_TEMP" -l "$RUNNER_TEMP/pg-sales.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop' EXIT
+          createdb -h 127.0.0.1 -p 55432 -U lq_qa lq_sales_journey_qa
+          python -m pytest -q backend/tests/test_sales_journey_http.py backend/tests/test_sales_journey_pg.py backend/tests/test_auth_multiapp.py
   pwa-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 20

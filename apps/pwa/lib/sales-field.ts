@@ -1,4 +1,4 @@
-import type {FieldProduct,SalesAttentionStatus,SalesToday,SalesPortfolio} from "./api"
+import type {FieldCatalog,SalesClientProfile,SalesPublications,FieldProduct,SalesAttentionStatus,SalesToday,SalesPortfolio} from "./api"
 
 export function santiagoDay(now=new Date()){
   return new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Santiago"}).format(now)
@@ -31,7 +31,7 @@ export function decide(v:Visit,day:SalesToday){
 export function localPortfolio(source:SalesPortfolio,mode:string,q:string,offset:number,sort:string){
   if(sort==="drop"&&!source.coverage.comparison_complete)throw Error("Faltan cierres para comparar.")
   const rows=source.items.filter(c=>(mode==="all"||(mode==="inactive"?
-    (c.days_without_purchase??-1)>=source.recovery_days:c.last_purchase==null))&&
+    (c.days_without_purchase??-1)>=source.recovery_days:mode==="no_geo"?c.no_geo===true:mode==="no_phone"?c.no_phone===true:c.last_purchase==null))&&
     fold([c.display_name,c.city,c.client_id].join(" ")).includes(fold(q)))
   const score=(c:typeof rows[number])=>Number((sort==="value"?c.net_history:sort==="drop"?c.decline:c.days_without_purchase)??-Infinity)
   rows.sort((a,b)=>(sort==="city"?(a.city||"").localeCompare(b.city||"","es"):score(b)-score(a))||a.display_name.localeCompare(b.display_name,"es"))
@@ -51,4 +51,46 @@ export function draftSummary(lines:DraftLine[],catalog:FieldProduct[],island:boo
   })
   const total=rows.some(r=>r.subtotal==null)?null:rows.reduce((sum,r)=>sum+(r.subtotal??0),0)
   return {rows,total}
+}
+
+export function salesWeek(day:string){
+  const monday=new Date(day+"T12:00:00Z")
+  monday.setUTCDate(monday.getUTCDate()-((monday.getUTCDay()+6)%7))
+  return monday.toISOString().slice(0,10)
+}
+
+export function suggestedMix(profile:SalesClientProfile,catalog:FieldCatalog,news:SalesPublications|null,now:number){
+  const day=santiagoDay(new Date(now))
+  const rows:{product:FieldProduct;reason:string;stock:number;gross:number}[]=[]
+  if(profile.date!==day||catalog.date!==day)return rows
+  const island=catalog.melinka.includes(profile.client.client_id)||fold(profile.client.city||"")==="melinka"
+  const products=new Map(catalog.items.map(p=>[p.id,p]))
+  const categories=new Set(profile.habitual.map(h=>fold(h.product_type||"")).filter(Boolean))
+  const prior=new Set(profile.habitual.map(h=>h.variant_id))
+  function add(id:number,reason:string){
+    const product=products.get(id)
+    if(!product||rows.length>=4||rows.some(r=>r.product.id===id))return
+    const stock=available(product,now)
+    const gross=price(product,island,false)
+    const age=now-Date.parse((island?product.island_at:product.route_at)||"")
+    if(stock!=null&&stock>0&&gross!=null&&age>=0&&age<86400000)rows.push({product,reason,stock,gross})
+  }
+  const focus=new Map<number,string>()
+  if(news?.seller===catalog.seller&&news.date===day&&news.focus.week_start===salesWeek(day)){
+    for(const item of news.focus.items){
+      const category=fold(products.get(item.id)?.category||"")
+      if(prior.has(item.id)||categories.has(category))focus.set(item.id,item.reason)
+    }
+  }
+  const previous=profile.coverage.recent_complete?profile.not_recent:[]
+  const missed=new Set(previous.map(p=>p.variant_id))
+  const regular=[...previous,...profile.habitual].filter(h=>h.purchases>=2)
+  function repeat(h:typeof regular[number]){
+    const label=missed.has(h.variant_id)?"Sin compra en 30 días":"Reposición · "+h.purchases+" compras"
+    add(h.variant_id,label+(focus.has(h.variant_id)?" · Foco: "+focus.get(h.variant_id):""))
+  }
+  for(const h of regular){repeat(h);if(rows.length===2)break}
+  for(const [id,reason] of focus)add(id,"Foco semanal · "+reason)
+  regular.forEach(repeat)
+  return rows
 }

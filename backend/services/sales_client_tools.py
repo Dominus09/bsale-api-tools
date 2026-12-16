@@ -83,7 +83,7 @@ def portfolio(user,mode="all",q="",offset=0,sort="oldest"):
         start=day-timedelta(days=HISTORY_DAYS)
         cutoff=day-timedelta(days=RECOVERY_DAYS)
         search="%"+q.strip()+"%"
-        conditions={"all":"TRUE","inactive":"last_purchase <= %s","no_history":"last_purchase IS NULL"}
+        conditions={"all":"TRUE","inactive":"last_purchase <= %s","no_history":"last_purchase IS NULL","no_geo":"no_geo","no_phone":"no_phone"}
         order={"oldest":"last_purchase ASC NULLS LAST","value":"net_history DESC NULLS LAST",
                "city":"city ASC NULLS LAST","drop":"decline DESC NULLS LAST"}
         if sort not in order:
@@ -92,14 +92,16 @@ def portfolio(user,mode="all",q="",offset=0,sort="oldest"):
             raise HTTPException(422,"Filtro no válido.")
         cur.execute(f"""
             WITH portfolio AS (
-                SELECT r.bsale_id AS client_id,{NAME} AS display_name,{CITY} AS city,r.phone
+                SELECT r.bsale_id AS client_id,{NAME} AS display_name,{CITY} AS city,r.phone,
+                    NOT (COALESCE(r.lat BETWEEN -56 AND -17,false) AND COALESCE(r.lon BETWEEN -76 AND -66,false)) AS no_geo,
+                    COALESCE(length(regexp_replace(r.phone,'[^0-9]','','g'))<7,true) AS no_phone
                 FROM bsale.rutero r WHERE r.company_id=3 AND r.activo IS TRUE
                     AND LOWER(BTRIM(r.vendedor))=%s
                     AND (COALESCE({NAME},'') ILIKE %s OR COALESCE({CITY},'') ILIKE %s
                          OR r.bsale_id::text ILIKE %s)
             ), docs AS ({DOCS}), data AS (
                 SELECT p.*, {STATS} FROM portfolio p LEFT JOIN docs d USING(client_id)
-                GROUP BY p.client_id,p.display_name,p.city,p.phone
+                GROUP BY p.client_id,p.display_name,p.city,p.phone,p.no_geo,p.no_phone
             )
             SELECT * FROM data WHERE {conditions[mode]}
             ORDER BY {order[sort]},display_name,client_id LIMIT 101 OFFSET %s
