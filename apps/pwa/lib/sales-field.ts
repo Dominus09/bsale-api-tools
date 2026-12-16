@@ -1,4 +1,4 @@
-import type {FieldCatalog,SalesClientProfile,SalesPublications,FieldProduct,SalesAttentionStatus,SalesToday,SalesPortfolio} from "./api"
+import type {SellerOrders,FieldCatalog,SalesClientProfile,SalesPublications,FieldProduct,SalesAttentionStatus,SalesToday,SalesPortfolio} from "./api"
 
 export function santiagoDay(now=new Date()){
   return new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Santiago"}).format(now)
@@ -93,4 +93,48 @@ export function suggestedMix(profile:SalesClientProfile,catalog:FieldCatalog,new
   for(const [id,reason] of focus)add(id,"Foco semanal · "+reason)
   regular.forEach(repeat)
   return rows
+}
+
+// Only compare the two closed 30-day windows when both are complete.
+// The API returns decline = prior net (after credit notes) minus current net.
+export function netTrend({stats,coverage}:SalesClientProfile){
+  if(!coverage.recent_complete||!coverage.comparison_complete||stats.net_30d==null||stats.decline==null)return null
+  const change=-Number(stats.decline)
+  const prior=Number(stats.net_30d)-change
+  if(!Number.isFinite(prior)||!Number.isFinite(change)||prior<=0)return null
+  return {prior,change,percent:Math.round(1000*change/prior)/10}
+}
+
+type OrderRow=SellerOrders["items"][number]
+export function routeProgress(day:SalesToday,waiting:Map<number,Visit>,row?:OrderRow){
+  const status=new Map<number,SalesAttentionStatus|"pending">()
+  let attended=0, missed=0, local=0
+  for(const c of day.items){
+    const id=c.client_bsale_id
+    const queued=waiting.get(id)
+    const state=c.attention?.status??queued?.status??"pending"
+    if(queued&&!c.attention)local++
+    if(state==="done")attended++
+    if(state==="not_done")missed++
+    status.set(id,state)
+  }
+  const pending=day.items.length-attended-missed
+  const coverage=day.planned?Math.round(100*attended/day.planned):null
+  const types={done:0,not_done:0,pending:0,outside:0}
+  const buyers=new Set<number>()
+  let unidentified=0
+  // A buyer may have several orders. An order never marks a visit.
+  if(row?.synced&&row.code===day.seller?.code){
+    for(const {client} of row.details){
+      if(!client){unidentified++;continue}
+      if(buyers.has(client))continue
+      buyers.add(client)
+      types[status.get(client)??"outside"]++
+    }
+    if(row.orders===row.details.length&&row.customers===buyers.size){
+      const effectiveness=attended?Math.round(100*types.done/attended):null
+      return {attended,missed,pending,coverage,local,status,orders:{buyers,types,unidentified,effectiveness}}
+    }
+  }
+  return {attended,missed,pending,coverage,local,status,orders:null}
 }

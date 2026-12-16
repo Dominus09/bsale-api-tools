@@ -11,7 +11,12 @@ export function Publications({focus=false}:{focus?:boolean}){
   const {publications,pack,refresh}=useField()
   const [now,setNow]=useState(Date.now)
   const [upcoming,setUpcoming]=useState(false)
-  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),30000);return ()=>clearInterval(timer)},[])
+  useEffect(()=>{
+    const sync=()=>setNow(Date.now())
+    const timer=setInterval(sync,30000)
+    document.addEventListener("visibilitychange",sync)
+    return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",sync)}
+  },[])
   const day=santiagoDay(new Date(now))
   const week=salesWeek(day)
   const rows=publications?.strategies.filter(s=>s.ends_on>=day&&(upcoming?s.starts_on>day:s.starts_on<=day))??[]
@@ -31,11 +36,15 @@ export function Publications({focus=false}:{focus?:boolean}){
         <div className="sales-actions"><button aria-pressed={!upcoming} onClick={()=>setUpcoming(false)}>Vigentes</button><button aria-pressed={upcoming} onClick={()=>setUpcoming(true)}>Próximas</button></div>
         {!rows.length?<p className="muted">No hay estrategias {upcoming?"próximas":"vigentes"}.</p>:rows.map(s=><article key={s.id} style={{border:"1px solid var(--border)",borderRadius:14,padding:14,display:"grid",gap:10}}>
           <div className="sales-line"><strong>{s.title}</strong>{s.highlighted&&<span className="pill">Destacada</span>}</div>
+          <small className={upcoming?"muted":"sales-ok"}>{dateLabel(s.starts_on)} al {dateLabel(s.ends_on)}</small>
+          {s.policy&&s.policy.volume_enabled&&<p><strong>{s.policy.volume_label}</strong> · {s.policy.volume_rate}% desde {s.policy.volume_min} cajas solo en este formato. Suma al grupo 01.</p>}
           {s.policy&&!upcoming&&(publications.date===day?
             <DiscountTools key={s.id+":"+s.revision+":"+day} action={s} day={day}/>:<small>Actualiza la matriz de hoy para simular.</small>)}
+          <details className="sales-detail">
+          <summary>{s.flyer?"Ver condiciones y flyer":"Ver condiciones"}</summary>
           {s.flyer&&<><img src={s.flyer} alt={"Flyer de "+s.title} style={{width:"100%",maxHeight:650,objectFit:"contain",borderRadius:10}}/><a className="btn btn-ghost" href={s.flyer} download={"estrategia-"+s.id}>Descargar flyer</a></>}
           <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",margin:0}}>{s.description}</p>
-          <small className={upcoming?"muted":"sales-ok"}>{dateLabel(s.starts_on)} al {dateLabel(s.ends_on)}</small>
+          </details>
         </article>)}
       </>}
     </>}

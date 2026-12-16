@@ -40,15 +40,53 @@ export function useOrders(code?:string,date?:string){
   return {row,failed,changed:!!report&&!!date&&report.date>date,refresh:()=>setRevision(v=>v+1)}
 }
 
-export function OrderCard({data,orders,expanded=false}:{data:SalesToday;orders:ReturnType<typeof useOrders>;expanded?:boolean}){
+import type {routeProgress} from "@/lib/sales-field"
+type Progress=ReturnType<typeof routeProgress>
+
+export function RouteCard({progress,planned,review}:{progress:Progress;planned:number;review:()=>void}){
+  const {attended,pending,missed,local,coverage,orders}=progress
+  return <section className="card route-progress">
+    <div className="sales-line"><h2>Mi ruta</h2><span>{planned} programados</span></div>
+    <div className="route-counts">
+      <div><b className="sales-ok">{attended}</b>Atendidos</div>
+      <div><b className="sales-amber">{pending}</b>Pendientes</div>
+      <div><b>{missed}</b>No atendidos</div>
+    </div>
+    {!!planned&&<><div className="sales-line"><small>Cobertura de atención</small><strong>{coverage}%</strong></div>
+      <progress value={attended} max={planned} aria-label="Cobertura de atención"/></>}
+    {!!local&&<small className="sales-amber">El avance incluye {local} {local===1?"gestión local":"gestiones locales"} por confirmar.</small>}
+    {orders&&<>
+      {orders.types.pending>0&&<button className="review-orders" onClick={review}>Revisar {orders.types.pending} {orders.types.pending===1?"pendiente":"pendientes"} con OC <span aria-hidden="true">›</span></button>}
+      <details className="sales-detail">
+        <summary>Clientes con OC por estado de atención</summary>
+        <div className="meta-row"><span>Atendidos con OC</span><b>{orders.types.done}</b></div>
+        <div className="meta-row"><span>Pendientes con OC</span><b>{orders.types.pending}</b></div>
+        <div className="meta-row"><span>No atendidos con OC</span><b>{orders.types.not_done}</b></div>
+        <div className="meta-row"><span>Fuera de la ruta de hoy</span><b>{orders.types.outside}</b></div>
+        {!!orders.unidentified&&<small className="sales-amber">{orders.unidentified} OC sin cliente identificado</small>}
+        <p>De {attended} atendidos, {orders.types.done} con OC y {attended-orders.types.done} sin OC registrada.</p>
+        <small className="muted">Efectividad OC · {orders.effectiveness==null?"Sin atenciones":orders.effectiveness+"%"} · Cada cliente cuenta una vez. Se cruzan las OC sincronizadas de hoy con tu agenda.</small>
+      </details>
+    </>}
+  </section>
+}
+
+export function OrderCard({data,orders,progress}:{data:SalesToday;orders:ReturnType<typeof useOrders>;progress:Progress}){
   const {row,failed,changed,refresh}=orders
+  const labels={done:"Atendido",pending:"Atención pendiente",not_done:"No atendido",outside:"Fuera de ruta"}
   return <section className="oc-card">
     <div className="sales-line"><strong>Pedidos de hoy · BC</strong><button onClick={refresh} aria-label="Actualizar pedidos">↻</button></div>
-    {row&&!row.synced&&!row.orders?<p>Esperando la primera sincronización de pedidos de hoy.</p>:row?<><div className="sales-kpis">
-      <div><b>{clp(row.net)}</b>Neto en OC</div><div><b>{row.orders}</b>Órdenes</div><div><b>{row.customers}</b>Clientes</div>
-    </div><small>OC 33 registradas · Actualización cada minuto</small>
-    <small>{row.synced?"Última sincronización de una OC · "+new Date(row.synced).toLocaleTimeString("es-CL",{timeZone:"America/Santiago",hour:"2-digit",minute:"2-digit"}):"Sin sincronización de OC visible hoy"}</small>
-    {!!row.orders&&<details open={expanded}><summary>Ver pedidos</summary>{row.details.map(d=><div key={d.number} className="sales-line"><span>#{d.number} · {data.items.find(c=>c.client_bsale_id===d.client)?.display_name??(d.client?"Cliente "+d.client:"Sin cliente")}</span><b>{clp(d.net)}</b></div>)}</details>}</>:<p role="status">{changed?"Cambió el día. Actualiza la agenda.":failed?"Pedidos no disponibles. Reintenta con ↻.":"Consultando órdenes…"}</p>}
+    {row&&!row.synced&&!row.orders?<p>Esperando la primera sincronización de pedidos de hoy.</p>:row?<>
+      <div className="sales-kpis">
+        <div><b>{clp(row.net)}</b>Neto en OC</div><div><b>{row.orders}</b>Órdenes</div><div><b>{row.customers}</b>Clientes</div>
+      </div>
+      <small>OC 33 · Consulta cada minuto{row.synced?" · Última OC sincronizada a las "+new Date(row.synced).toLocaleTimeString("es-CL",{timeZone:"America/Santiago",hour:"2-digit",minute:"2-digit"}):""}</small>
+      {!progress.orders&&<small>Cruce con la ruta por confirmar.</small>}
+      {!!row.orders&&<details className="sales-detail"><summary>Ver pedidos</summary>{row.details.map(d=>
+        <div key={d.number} className="oc-row"><span>#{d.number} · {data.items.find(c=>c.client_bsale_id===d.client)?.display_name??(d.client?"Cliente "+d.client:"Sin cliente")}
+          {!!d.client&&progress.orders&&<small>{labels[progress.status.get(d.client)??"outside"]}</small>}</span>
+          <b>{clp(d.net)}</b></div>)}</details>}
+    </>:<p role="status">{changed?"Cambió el día. Actualiza la agenda.":failed?"Pedidos no disponibles. Reintenta con ↻.":"Consultando órdenes…"}</p>}
   </section>
 }
 
@@ -96,4 +134,3 @@ export function ProductPhoto({url}:{url?:string|null}){
   if(!path)return null
   return <img key={path+":"+retry} loading="lazy" src={path} width={50} height={56} alt="" referrerPolicy="no-referrer" style={{float:"right",objectFit:"contain",background:"white",borderRadius:8,marginLeft:6}} onError={e=>{const img=e.currentTarget;if(navigator.onLine&&url&&img.src!==url)img.src=url;else img.hidden=true}}/>
 }
-

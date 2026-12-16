@@ -111,3 +111,41 @@ test("Cada grupo comprueba su propio requisito y rechaza cantidades inválidas",
  assert.equal(r.bottles.missing,1)
  for(const n of [NaN,-1,0.5,100000])assert.throws(()=>quote({volume:n}))
 })
+
+import {netTrend,routeProgress} from './sales-field.ts'
+test("Compara netos después de NC solo con base positiva y cierres completos",()=>{
+ const stats={net_30d:"750",decline:"250"}
+ const coverage={recent_complete:true,comparison_complete:true}
+ assert.deepEqual(netTrend({stats,coverage}),{prior:1000,change:-250,percent:-25})
+ assert.equal(netTrend({stats:{net_30d:1250,decline:-250},coverage}).percent,25)
+ for(const update of [{decline:null},{net_30d:null},{decline:-750},{decline:-850},{net_30d:"?"}]){
+   assert.equal(netTrend({stats:{...stats,...update},coverage}),null)
+ }
+ for(const key of Object.keys(coverage))assert.equal(netTrend({stats,coverage:{...coverage,[key]:false}}),null)
+})
+test("Distingue compradores de pedidos, atención pendiente, fuera de ruta y pedidos sin cliente",()=>{
+ const day={seller:{code:"a"},planned:4,items:[{client_bsale_id:1,attention:{status:"done"}},
+   {client_bsale_id:2},{client_bsale_id:3},{client_bsale_id:4,attention:{status:"not_done"}}]}
+ const waiting=new Map([[2,{status:"done"}],[4,{status:"done"}]])
+ const row={code:"a",synced:"ok",orders:6,customers:4,details:[2,2,3,4,5,null].map(client=>({client}))}
+ const r=routeProgress(day,waiting,row)
+ assert.deepEqual([r.attended,r.pending,r.missed,r.coverage,r.local],[2,1,1,50,1])
+ assert.deepEqual(r.orders.types,{done:1,not_done:1,pending:1,outside:1})
+ assert.equal(r.orders.unidentified,1)
+ assert.equal(r.orders.effectiveness,50)
+ assert.equal(r.status.get(3),"pending")
+ for(const update of [{synced:null},{code:"b"},{orders:7},{customers:0}]){
+   assert.equal(routeProgress(day,waiting,{...row,...update}).orders,null)
+ }
+ assert.equal(routeProgress(day,waiting).orders,null)
+})
+test("Puede haber OC aunque no coincidan con los atendidos",()=>{
+ const day={seller:{code:"a"},planned:3,items:[{client_bsale_id:1,attention:{status:"done"}},{client_bsale_id:2},{client_bsale_id:3}]}
+ const row={code:"a",synced:"ok",orders:2,customers:2,details:[{client:2},{client:10}]}
+ const result=routeProgress(day,new Map(),row)
+ assert.equal(result.orders.effectiveness,0)
+ assert.deepEqual(result.orders.types,{done:0,not_done:0,pending:1,outside:1})
+ const empty=routeProgress({...day,planned:0,items:[]},new Map(),row)
+ assert.equal(empty.orders.effectiveness,null)
+ assert.equal(empty.coverage,null)
+})

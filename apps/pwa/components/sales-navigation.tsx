@@ -9,6 +9,7 @@ export const sections=[
   ["recover","Recuperar","Clientes sin compra reciente","M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v5l3 2"],
   ["orders","Pedidos","Coming soon","M3 3h2l3 12h11l2-9H6M9 21h.1M18 21h.1"],
   ["catalog","Catálogo","Precios y existencias","M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
+  ["negotiate","Negociar","Simular descuentos","M5 3h14v18H5zM8 7h8M8 11h1m3 0h.1m3 0h1M8 15h1m3 0h.1m3 0v3M8 18h1m3 0h.1"],
   ["offers","Estrategias","Descuentos y condiciones","M3 3h10l9 9-10 10-9-9zM8 7a1 1 0 1 0 .1 0"],
   ["focus","Foco semanal","Prioridades de venta","M12 2l3 6.5 7 1-5 5 1.2 7-6.2-3.4-6.2 3.4 1.2-7-5-5 7-1z"]
 ] as const
@@ -23,7 +24,7 @@ export function SalesMenu({close}:{close:()=>void}){
   const [active]=useState(screenFromHash)
   return <nav aria-label="Vendedores">{["Mi jornada","Gestión comercial","Herramientas de venta"].map((title,i)=>
     <section key={title} className="drawer-section sales-drawer"><h3>{title}</h3>
-      {sections.slice(i*3,i*3+3).map(([id,label,help])=>
+      {sections.slice(i*3,i===2?undefined:i*3+3).map(([id,label,help])=>
         <a key={id} href={"#"+id} aria-current={active===id?"page":undefined} onClick={()=>{close();window.dispatchEvent(new CustomEvent("sales:go",{detail:id}))}}>
           <SalesIcon id={id}/><span>{label}<small style={id==="orders"?{color:"#ffcf65"}:undefined}>{help}</small></span>
         </a>)}

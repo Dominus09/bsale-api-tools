@@ -1,18 +1,41 @@
 "use client"
 import {DiscountTools} from "./sales-discounts"
+import {buildAddressSearchUrl,buildGoogleMapsNavigation} from "@/lib/navigation"
+import {SalesIcon} from "./sales-navigation"
 import {CopyProduct} from "./sales-barcode"
 import {whatsapp,ProductPhoto} from "./sales-dashboard"
-import {useEffect,useState} from "react"
+import {useEffect,useLayoutEffect,useRef,useState} from "react"
 import {useField,profileKey} from "./sales-field-provider"
-import {localPortfolio,units,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
+import {netTrend,localPortfolio,units,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
 import {read,save,sameLogin} from "@/lib/sales-storage"
 import {ApiError,getSalesPortfolio,getSalesClientProfile,type SalesPortfolio,type SalesClientProfile,type SalesProductHistory} from "@/lib/api"
 
 const money=(n:number|string|null)=>n==null?"Sin neto":new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0}).format(Number(n))
 const fmt=(d:string|null)=>d?d.split("-").reverse().join("/"):"Sin compra registrada"
 const field={width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}
-export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
-  const {pack,login,choose,publications}=useField()
+// Returning from a profile should keep the seller's place in a long route or portfolio.
+export function useProfileNavigation(){
+  const [id,select]=useState<number|null>(null)
+  const position=useRef(0)
+  const returning=useRef(false)
+  useLayoutEffect(()=>{
+    if(id==null&&returning.current){
+      returning.current=false
+      window.scrollTo(0,position.current)
+    }
+  },[id])
+  function open(client:number){
+    position.current=window.scrollY
+    select(client)
+    window.scrollTo(0,0)
+  }
+  function back(){returning.current=true;select(null)}
+  function reset(){returning.current=false;select(null)}
+  return {id,open,back,reset}
+}
+
+export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;ordered?:boolean}){
+  const {pack,login,choose,publications,agenda}=useField()
   const [cached,offline]=useState(false)
   const [tab,change]=useState("Resumen")
   const [gross,setGross]=useState(false)
@@ -28,6 +51,7 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
         if(!navigator.onLine)throw Error()
         const result=await getSalesClientProfile(id,ctrl.signal)
         if(ctrl.signal.aborted||!login||!sameLogin(login))return
+        if(result.client.client_id!==id||result.date!==santiagoDay())throw Error()
         setProfile(result)
         if(key)void save(login,key,result).catch(()=>{})
       }catch(e){
@@ -35,7 +59,7 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
         if(e instanceof ApiError&&e.status<500){setError(e.message);return}
         const copy=key&&login?await read<SalesClientProfile>(login,key).catch(()=>null):null
         if(ctrl.signal.aborted)return
-        if(copy&&copy.date===pack?.catalog.date&&login&&sameLogin(login)){
+        if(copy&&copy.client.client_id===id&&copy.date===pack?.catalog.date&&copy.date===santiagoDay()&&login&&sameLogin(login)){
           offline(true);setProfile(copy)
         }else setError("Ficha sin descargar. Reintenta con conexión.")
       }
@@ -44,7 +68,12 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
     return ()=>ctrl.abort()
   },[id,revision,login,pack?.catalog.seller,pack?.catalog.date])
   const [now,tick]=useState(Date.now)
-  useEffect(()=>{const timer=setInterval(()=>tick(Date.now()),30000);return ()=>clearInterval(timer)},[])
+  useEffect(()=>{
+    const sync=()=>tick(Date.now())
+    const timer=setInterval(sync,30000)
+    document.addEventListener("visibilitychange",sync)
+    return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",sync)}
+  },[])
   const day=santiagoDay(new Date(now))
   const island=!!pack?.catalog.melinka.includes(id)||fold(profile?.client.city||"")==="melinka"
   const mix=profile&&pack&&profile.client.client_id===id?suggestedMix(profile,pack.catalog,publications,now):[]
@@ -63,62 +92,107 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
       </CopyProduct>
     </article>}):<p className="muted">No hay productos que cumplan este criterio en el historial consultado.</p>
   }
-  return <div style={{display:"grid",gap:12}}>
-    <button className="btn btn-ghost" onClick={onBack}>← Volver</button>
-    {error?<section className="card"><p role="alert">{error}</p><button className="btn" onClick={()=>setRevision(v=>v+1)}>Reintentar</button></section>:null}
-    {!profile&&!error?<section className="card">Consultando historial…</section>:null}
-    {profile?<><section className="card">
-      <p className="module-picker-kicker">Mi cartera · ficha comercial</p>
-      <h2>{profile.client.display_name}</h2><p className="muted">{profile.client.city}</p>
-      {cached&&<p className="field-notice">Ficha descargada · Precios de referencia</p>}
-      <div className="sales-actions">
-      {pack?.portfolio.items.some(c=>c.client_id===id)&&<button onClick={()=>{choose(id);location.hash="catalog"}}>Catálogo</button>}
-      {profile.client.phone?<a className="btn btn-ghost" href={"tel:"+profile.client.phone.replace(/[^+\d]/g,"")}>Llamar cliente</a>:null}
-      {whatsapp(profile.client.phone)&&<a className="btn" href={whatsapp(profile.client.phone)} target="_blank" rel="noreferrer">WhatsApp</a>}</div>
-      <div className="sales-actions">{["Resumen","Productos","Documentos","Gestiones"].map(k=><button key={k} aria-pressed={tab===k} onClick={()=>change(k)}>{k}</button>)}</div>
-      {tab==="Resumen"&&<>
-      <section style={{marginTop:16,display:"grid",gap:10}}>
-        <h2>Mix sugerido</h2>
-        {profile.client.client_id===id&&actions.filter(a=>a.policy).map(a=>
-          <DiscountTools key={[id,a.id,a.revision,day,profile.stats.last_purchase].join(":")} action={a} day={day} profile={profile}/>)}
+  const client=agenda?.items.find(c=>c.client_bsale_id===id)
+  const nav=client?.latitude!=null&&client.longitude!=null?
+    buildGoogleMapsNavigation({latitude:client.latitude,longitude:client.longitude,city:client.city,clientName:client.display_name}).google_maps_url:
+    client?.address?buildAddressSearchUrl({address:client.address,city:client.city,clientName:client.display_name}):null
+  const phone=(profile?.client.phone||client?.phone||"").replace(/[^+\d]/g,"")
+  const catalog=pack?.portfolio.items.some(c=>c.client_id===id)
+  const active=actions.find(a=>a.policy)
+  const back=<button onClick={onBack}>← Volver</button>
+  if(!profile||profile.client.client_id!==id||profile.date!==day)return <div className="sales-profile">{back}
+    {error||profile?.date&&profile.date!==day?<section className="card">
+      <p role="alert">{error||"Cambió el día. Actualiza la ficha."}</p>
+      <button onClick={()=>setRevision(v=>v+1)}>Reintentar</button>
+    </section>:<section role="status" className="card">Consultando historial…</section>}
+  </div>
+  const {stats,coverage}=profile
+  const trend=netTrend(profile)
+  const days=stats.days_without_purchase
+  const partial=coverage.closed<coverage.expected
+  const trendLabel=trend?trend.percent.toLocaleString("es-CL",{signDisplay:"exceptZero",maximumFractionDigits:1})+"%":
+    coverage.comparison_complete&&coverage.recent_complete?"Sin base":"Parcial"
+  const offer=mix[0]
+  const restore=offer&&coverage.recent_complete&&profile.not_recent.some(h=>h.variant_id===offer.product.id)
+  const advice=ordered?"Ya tiene una OC hoy. Revisa el pedido en Bsale antes de ofrecer más productos.":
+    !coverage.recent_complete?"Confirma la última compra antes de ofrecer reposición.":
+    days==null?"Consulta qué productos trabaja el local y revisa el catálogo.":
+    restore?"Pregunta por "+offer.product.name+". Lleva 30 días o más sin comprar este formato.":
+    trend&&trend.percent<0?"El neto bajó. Pregunta qué le quedó en stock antes de reponer.":
+    days>=30?"Retoma el contacto y confirma qué le falta en el local.":
+    offer?"Pregunta cuánto le queda de "+offer.product.name+" y revisen si necesita reponer.":"Revisa los productos habituales antes de cotizar."
+  const total=gross?stats.gross_30d:stats.net_30d
+  return <div className="sales-profile">
+    <header className="profile-header">
+      <div className="sales-line">{back}
+        <small className="muted">{cached?"Ficha descargada":"Ficha comercial"} · {island?"Melinka":"Ruta Facturas"}</small>
+      </div>
+      <h1>{profile.client.display_name}</h1>
+      <p className="muted">{[client?.address,profile.client.city||client?.city].filter(Boolean).join(" · ")}</p>
+      <div className="profile-actions">
+        {phone.length>=7&&<a className="btn" href={"tel:"+phone}><SalesIcon id="calls"/>Llamar</a>}
+        {whatsapp(phone)&&<a className="btn" href={whatsapp(phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
+        {nav&&<a className="btn" href={nav} target="_blank" rel="noreferrer">{client?.latitude==null?"Dirección":"Cómo llegar"}</a>}
+        {catalog&&<button onClick={()=>{choose(id);location.hash="catalog"}}>Catálogo</button>}
+      </div>
+    </header>
+    <div className="profile-tabs" role="group" aria-label="Información del cliente">
+      {["Resumen","Productos","Documentos","Gestiones"].map(k=>
+        <button key={k} aria-pressed={tab===k} onClick={()=>change(k)}>{k}</button>)}
+    </div>
+    {tab==="Resumen"&&<>
+      <section className="card profile-pulse">
+        <div className="profile-kpis">
+          <div><small>Última compra</small><b>{days==null?"Sin registro":days===1?"Ayer":"Hace "+days+" días"}</b><small>{stats.last_purchase?fmt(stats.last_purchase):"En 180 días"}</small></div>
+          <div><small>Último neto</small><b>{stats.last_net==null?"—":money(stats.last_net)}</b><small>Por documento</small></div>
+          <div><small>Compras en 30 días</small><b>{!coverage.recent_complete&&!stats.purchases_30d?"—":stats.purchases_30d}</b><small>Facturas y boletas</small></div>
+          <div><small>Variación neta</small><b className={!trend||!trend.percent?"":trend.percent>0?"sales-ok":"sales-amber"}>{trendLabel}</b><small>30 días vs. 30 previos</small></div>
+        </div>
+        <small className="profile-source">BC · Hasta ayer{partial?" · Historial parcial, "+coverage.closed+"/"+coverage.expected+" días":""}</small>
+      </section>
+      {profile.client.observations&&<p className="field-notice">{profile.client.observations}</p>}
+      <section className="card sales-offer">
+        <div className="offer-heading"><h2>Qué ofrecer hoy</h2>
+          {active&&<DiscountTools key={[id,active.id,active.revision,day,stats.last_purchase].join(":")} action={active} day={day} profile={profile}/>}
+        </div>
+        <p>{advice}</p>
         {mix.length?<small className="muted">{island?"Melinka":"Ruta Facturas"} · Bruto por unidad · Stock de referencia BC</small>:
           <small className="muted">Sin sugerencias con historial, precio y stock recientes. Revisa Productos o actualiza el catálogo.</small>}
-        {mix.map(({product:p,reason,stock,gross})=><article key={p.id} style={{borderTop:"1px solid var(--border)",paddingTop:10}}>
-          <CopyProduct code={p.bar_code}>
-            <ProductPhoto url={p.photo}/>
-            <small style={{display:"block",color:"#ffa3b4"}}>{reason}</small>
-            <strong>{p.name}</strong>{" "}{p.description}
-            <small style={{display:"block"}}>{money(gross)} · {units(stock,p.units_per_box)} BC</small>
-          </CopyProduct>
-        </article>)}
-        {actions.length>0&&<><h3>Estrategias de tu ruta</h3>
-          <small className="muted">Revisa las condiciones antes de ofrecer un descuento. Los precios del mix son de lista.</small>
-          {actions.map(a=><details key={a.id} style={{background:"var(--surface-2)",borderRadius:12,padding:12,overflowWrap:"anywhere"}}>
-            <summary style={{cursor:"pointer"}}>{a.highlighted?"★ ":""}{a.title} · Hasta {fmt(a.ends_on)}</summary>
-            <p style={{whiteSpace:"pre-wrap"}}>{a.description}</p>
-            {a.flyer&&<img src={a.flyer} alt={a.title} style={{width:"100%",maxHeight:550,objectFit:"contain"}}/>}
-          </details>)}</>}
+        <div className="offer-grid">
+          {mix.map(({product:p,reason,stock,gross})=>{
+            const history=profile.habitual.find(h=>h.variant_id===p.id)??profile.not_recent.find(h=>h.variant_id===p.id)
+            return <article key={p.id}>
+            <CopyProduct code={p.bar_code}>
+              <ProductPhoto url={p.photo}/>
+              <small className="offer-reason">{reason}</small>
+              <strong>{p.name}</strong>{" "}{p.description}
+              {history&&<small className="muted">Última compra del formato · {fmt(history.last_purchase)}</small>}
+              <small className="offer-price"><b>{money(gross)}</b> · {units(stock,p.units_per_box)} BC</small>
+            </CopyProduct>
+          </article>})}
+        </div>
       </section>
-      <div style={{marginTop:14,padding:16,borderRadius:16,background:"linear-gradient(125deg,#50132c,#27141e)",color:"white"}}>
-        <div style={{display:"flex",flexWrap:"wrap",alignItems:"center",justifyContent:"space-between",gap:8}}>
-          <strong>Últimos 30 días</strong>
-          <div style={{display:"flex",padding:3,borderRadius:30,background:"rgba(0,0,0,.25)"}}>
-          {[false,true].map(b=><button key={String(b)} aria-pressed={gross===b} onClick={()=>setGross(b)}
-            style={{background:gross===b?"white":"transparent",color:gross===b?"#56132b":"white",border:0,borderRadius:25,padding:"10px 16px",fontWeight:650}}>{b?"Bruto":"Neto"}</button>)}</div>
+      <section className="card profile-finance">
+        <div className="sales-line"><strong>Últimos 30 días</strong>
+          <div className="sales-actions">{[false,true].map(b=><button key={String(b)} aria-pressed={gross===b} onClick={()=>setGross(b)}>{b?"Bruto":"Neto"}</button>)}</div>
         </div>
-        <p style={{fontSize:"clamp(1.5rem,7vw,2rem)",fontWeight:750,margin:"16px 0 2px",fontVariantNumeric:"tabular-nums"}}>{!profile.coverage.recent_complete&&Number(gross?profile.stats.gross_30d:profile.stats.net_30d)===0?"Por confirmar":money(gross?profile.stats.gross_30d:profile.stats.net_30d)}</p>
-        <span>Venta {gross?"bruta":"neta"} después de NC</span>
-        <div style={{borderTop:"1px solid #ffffff35",paddingTop:12,marginTop:14,fontSize:14}}>
-          {profile.stats.purchases_30d} {profile.stats.purchases_30d===1?"documento":"documentos"} de venta · {profile.stats.credits_30d} NC por {money(gross?profile.stats.credit_gross_30d:profile.stats.credit_net_30d)}
-        </div>
-        <p style={{fontSize:13,color:"#ffdebb",marginBottom:0}}>{profile.coverage.recent_complete?"Hasta ayer":"Monto parcial · faltan días"}</p>
-      </div>
-      <div className="meta-row"><span>Última compra registrada</span><strong>{fmt(profile.stats.last_purchase)}</strong></div>
-      <div className="meta-row"><span>Días desde esa compra</span><strong>{profile.stats.days_without_purchase??"—"}</strong></div>
-      <p className="muted">Bodega Central · Desde {fmt(profile.history_from)} · {profile.coverage.closed}/{profile.coverage.expected} días disponibles. Incluye las compras del cliente con otros vendedores.</p>
-      {profile.coverage.comparison_complete&&profile.stats.decline!=null&&<p>Variación neta frente a los 30 días anteriores · {money(-profile.stats.decline)}</p>}
-      {profile.client.observations?<p>{profile.client.observations}</p>:null}</>}
-    </section>
+        <h2>{total==null||!coverage.recent_complete&&Number(total)===0?"Por confirmar":money(total)}</h2>
+        <small>Venta {gross?"bruta":"neta"} después de NC{!coverage.recent_complete?" · Monto parcial":""}</small>
+        <details className="sales-detail">
+          <summary>Ver detalle de compras</summary>
+          <p>{stats.purchases_30d} {stats.purchases_30d===1?"documento":"documentos"} de venta · {stats.credits_30d} NC por {money(gross?stats.credit_gross_30d:stats.credit_net_30d)}</p>
+          {trend&&<p>Neto de los 30 días anteriores · {money(trend.prior)}<br/>Variación neta · {money(trend.change)}</p>}
+          <small className="muted">Bodega Central · Desde {fmt(profile.history_from)} · {coverage.closed}/{coverage.expected} días disponibles. Incluye compras con otros vendedores.</small>
+        </details>
+      </section>
+      {actions.length>0&&<section className="card"><h2>Estrategias vigentes</h2>
+        {actions.map(a=><details key={a.id} className="sales-detail">
+          <summary>{a.highlighted?"★ ":""}{a.title}<small>Hasta el {fmt(a.ends_on)}</small></summary>
+          <p style={{whiteSpace:"pre-wrap"}}>{a.description}</p>
+          {a.flyer&&<img src={a.flyer} alt={a.title}/>}
+        </details>)}
+      </section>}
+    </>}
     {tab==="Productos"&&<section className="card"><h2>Para recuperar</h2><p className="muted">{profile.coverage.recent_complete?"Productos de al menos dos documentos de venta sin compra registrada en 30 días.":"Historial reciente incompleto. Revisa las compras registradas más abajo."}</p>{profile.coverage.recent_complete&&products(profile.not_recent)}</section>}
     {tab==="Productos"&&<section className="card"><h2>Productos habituales</h2><p className="muted">Unidades facturadas en los últimos 180 días, sin descontar devoluciones.</p>{products(profile.habitual.filter(p=>p.purchases>1))}
     <h2>Una compra registrada</h2>{products(profile.habitual.filter(p=>p.purchases===1))}</section>}
@@ -133,10 +207,10 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
         return <div className="meta-row" key={i}><span>{credit?"Nota de crédito":p.document_type_id===6?"Factura":"Boleta"} {p.number??""}<br/><small className="muted">{fmt(p.purchase_date)}</small></span>
           <strong style={{fontVariantNumeric:"tabular-nums"}}>{money(credit&&amount!=null?-Number(amount):amount)}</strong></div>
       }):<p className="muted">Sin documentos en la ventana consultada.</p>}
-    </section>}</>:null}
+    </section>}
   </div>
 }
-export function SalesClientTools({onBack,recover=false}:{onBack:()=>void;recover?:boolean}){
+export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers?:Set<number>}){
   const {pack}=useField()
   const [sort,order]=useState(recover?"value":"oldest")
   const [mode,setMode]=useState<"all"|"inactive"|"no_history"|"no_geo"|"no_phone">(recover?"inactive":"all")
@@ -145,7 +219,7 @@ export function SalesClientTools({onBack,recover=false}:{onBack:()=>void;recover
   const [offset,setOffset]=useState(0)
   const [data,setData]=useState<SalesPortfolio|null>(null)
   const [error,setError]=useState("")
-  const [selected,setSelected]=useState<number|null>(null)
+  const profile=useProfileNavigation()
   const [revision,setRevision]=useState(0)
   useEffect(()=>{
     const ctrl=new AbortController();setData(null);setError("")
@@ -157,11 +231,9 @@ export function SalesClientTools({onBack,recover=false}:{onBack:()=>void;recover
     void getSalesPortfolio(mode,search,offset,ctrl.signal,sort).then(v=>{if(!ctrl.signal.aborted)setData(v)}).catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:"Cartera no disponible.")})
     return ()=>ctrl.abort()
   },[mode,search,offset,revision,sort,pack])
-  if(selected!=null)return <SalesProfile id={selected} onBack={()=>setSelected(null)}/>
+  if(profile.id!=null)return <SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>
   return <div style={{display:"grid",gap:12}}>
-    <button className="btn btn-ghost" onClick={onBack}>← Mi jornada</button>
     <section className="card" style={{display:"grid",gap:10}}>
-      <p className="module-picker-kicker">Herramientas comerciales</p><h2>{recover?"Recuperar clientes":"Mi cartera"}</h2>
       <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
       {([["inactive","30+ días"],["all","Todos"],["no_history","Sin historial"]] as const).map(([k,label])=><button key={k} aria-pressed={mode===k} className={mode===k?"btn btn-primary":"btn"} onClick={()=>{setMode(k);setOffset(0)}}>{label}</button>)}
       </div>
@@ -185,7 +257,7 @@ export function SalesClientTools({onBack,recover=false}:{onBack:()=>void;recover
         {c.net_history!=null&&<div className="meta-row"><span>Neto registrado · 180 días</span><strong>{money(c.net_history)}</strong></div>}
         {sort==="drop"&&c.decline!=null&&<p>Variación neta · {money(-c.decline)}</p>}
         <div className="meta-row"><span>Neto con NC · 30 días</span><strong>{!data.coverage.recent_complete&&Number(c.net_30d)===0?"Por confirmar":money(c.net_30d)}</strong></div>
-        <button className="btn btn-primary btn-compact" onClick={()=>{setSelected(c.client_id);window.scrollTo(0,0)}}>Ver ficha</button>
+        <button className="btn btn-primary btn-compact" onClick={()=>profile.open(c.client_id)}>Ver ficha</button>
       </article>)}
       <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
         <button className="btn" disabled={!offset} onClick={()=>setOffset(n=>Math.max(0,n-100))}>Anterior</button>

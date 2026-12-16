@@ -2,18 +2,19 @@
 
 import { useEffect, useRef, useState } from "react"
 import {SalesMap} from "@/components/sales-map"
-import {clp,OrderCard,useOrders,whatsapp} from "@/components/sales-dashboard"
+import {clp,OrderCard,RouteCard,useOrders,whatsapp} from "@/components/sales-dashboard"
 import "./sales.css"
+import {Negotiation} from "@/components/sales-discounts"
 import {Publications} from "@/components/sales-publications"
 import {Catalog} from "@/components/sales-catalog"
 import {FieldProvider,Preparation} from "@/components/sales-field-provider"
 import {SalesIcon,sections,screenFromHash,type Screen} from "@/components/sales-navigation"
 import {ApiError} from "@/lib/api"
-import {decide,santiagoDay,type Visit} from "@/lib/sales-field"
+import {routeProgress,decide,santiagoDay,type Visit} from "@/lib/sales-field"
 import {enqueue,fieldLogin,pendingVisits,read,remove,save,sameLogin,type Login} from "@/lib/sales-storage"
 import { getRouteSummary,type RouteSummary,getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
 import { SalesCallList } from "@/components/sales-calls"
-import { SalesClientTools, SalesProfile } from "@/components/sales-client-tools"
+import { SalesClientTools, SalesProfile, useProfileNavigation } from "@/components/sales-client-tools"
 import { setActiveModuleId } from "@/lib/modules"
 import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
 
@@ -31,7 +32,7 @@ export default function VendedoresPage() {
   const [online,setOnline] = useState(true)
   const starting = useRef(false)
   const [view,setView]=useState<Screen>("home")
-  const [profileId,setProfileId]=useState<number|null>(null)
+  const profile=useProfileNavigation()
   const version=useRef(0)
   const [login,setLogin]=useState<Login|null>(null)
   const [queue,setQueue]=useState<Visit[]>([])
@@ -175,7 +176,7 @@ export default function VendedoresPage() {
   const [summary,setSummary]=useState<RouteSummary|null>(null)
   useEffect(()=>{
     setSummary(null)
-    if(!online||copy)setFilter(f=>f==="risk"||f==="ordered"?"all":f)
+    if(!online||copy)setFilter(f=>f==="risk"||f==="ordered"||f==="pendingOrders"?"all":f)
     if(view!=="agenda"||!data?.seller||!online||copy)return
     const controller=new AbortController()
     void getRouteSummary(controller.signal).then(s=>{if(!controller.signal.aborted&&s.date===data.date&&s.coverage&&s.items)setSummary(s)}).catch(()=>{})
@@ -185,31 +186,31 @@ export default function VendedoresPage() {
   const orders=useOrders(online&&!copy?data?.seller?.code:undefined,data?.date)
   useEffect(()=>{
     if(orders.changed&&!busy&&data&&online){
-      go("home");setProfileId(null);setSearch("");setFilter("all")
+      go("home");setSearch("");setFilter("all")
       setRevision(n=>n+1)
     }
   },[orders.changed,busy,data,online])
   const [filter,setFilter]=useState("all")
-  const waiting=new Map(queue.filter(v=>v.journey===data?.journey?.id&&v.date===data?.date).map(v=>[v.client,v]))
-  const pending=data?.items.filter(c=>!c.attention&&!waiting.has(c.client_bsale_id)).length??0
-  const done=(data?.planned??0)-pending
-  const attended=(data?.items??[]).filter(c=>(waiting.get(c.client_bsale_id)??c.attention)?.status==="done")
-  const orderedIds=new Set(orders.row?.details.map(d=>d.client)??[])
-  const withOrder=attended.filter(c=>orderedIds.has(c.client_bsale_id)).length
-  // An empty or incomplete mirror is not proof that no order exists.
-  const ordersKnown=!!orders.row?.synced
-  const percent=data?.planned?Math.round(100*attended.length/data.planned):0
+  const waiting=new Map(queue.filter(v=>v.seller===data?.seller?.code&&v.journey===data?.journey?.id&&v.date===data?.date).map(v=>[v.client,v]))
+  const progress=data?routeProgress(data,waiting,online&&!copy?orders.row:undefined):null
+  const buyers=progress?.orders?.buyers
   const q=search.trim().toLowerCase()
   const rows=(data?.items||[]).filter(c=>{
-    const ordered=orders.row?.details.some(d=>d.client===c.client_bsale_id)
-    return (filter==="all"||(filter==="risk"?(summary?.items[c.client_bsale_id]?.days??0)>=30:(filter==="ordered"?ordered:filter==="pending"?!(c.attention||waiting.has(c.client_bsale_id)):!!c.attention||waiting.has(c.client_bsale_id))))&&
-      [c.display_name,c.address,c.city,String(c.client_bsale_id)].join(" ").toLowerCase().includes(q)
+    const id=c.client_bsale_id
+    const pending=progress?.status.get(id)==="pending"
+    const matches=filter==="all"||(filter==="risk"?(summary?.items[id]?.days??0)>=30:
+      filter==="ordered"?buyers?.has(id):filter==="pendingOrders"?pending&&buyers?.has(id):
+      filter==="pending"?pending:!pending)
+    return matches&&[c.display_name,c.address,c.city,String(id)].join(" ").toLowerCase().includes(q)
   })
+  function review(){
+    setFilter("pendingOrders");setSearch("");showMap(false);go("agenda")
+  }
   function go(next:typeof view){
-    history.replaceState(history.state,"","#"+next);setProfileId(null);setView(next);window.scrollTo(0,0)
+    history.replaceState(history.state,"","#"+next);profile.reset();setView(next);window.scrollTo(0,0)
   }
   const onBack=()=>go("home")
-  const tiles=sections.slice(1)
+  const tiles=sections.slice(1).filter(([id])=>id!=="orders")
   return <FieldProvider login={login} day={data} online={online&&!copy}><div className="seller">
     {view!=="home"&&<div className="sales-context"><SalesIcon id={view}/>{sections.find(x=>x[0]===view)?.[1]}<button onClick={onBack}>← Inicio</button></div>}
     {(!online||copy)&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
@@ -224,41 +225,41 @@ export default function VendedoresPage() {
           }}>Descartar copia</button></>}</div>)}
     </details>}
     {!data?.seller&&view!=="home"?<p>{loading?"Cargando…":error||"Sin agenda disponible."}</p>:
-    view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:view==="orders"?<section className="card"><h2>Pedidos</h2><p style={{color:"#ffcf65",fontWeight:700}}>Coming soon</p><p>El tomador de pedidos se habilitará después de validar la integración con Bsale. Por ahora, registra las OC en Bsale y consulta el catálogo aquí.</p></section>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
-    view==="clients"||view==="recover"?<SalesClientTools key={view} recover={view==="recover"} onBack={onBack}/>:
-    profileId!=null?<SalesProfile id={profileId} onBack={()=>setProfileId(null)}/>:<>
-    <section className="card">
-      <div className="sales-line"><div><small className="muted">{data?.date.split("-").reverse().join("/")}</small>
-      <h2>{view==="home"?data?.seller?.name||"Mi jornada":"Mi ruta"}</h2></div>
-      <button className="btn btn-ghost" aria-label="Actualizar agenda y pedidos" disabled={!online||busy||loading} onClick={()=>{orders.refresh();setRevision(n=>n+1)}}>↻</button></div>
-
-      {error?<div className="banner banner-error" role="alert">{error}</div>:null}
-      {loading?<p role="status" className="muted">Consultando tu agenda…</p>:null}
-      {data&&!data.seller?<p className="muted">Tu cuenta PWA debe vincularse con un vendedor real desde Gestión vendedores PWA en el ERP. No se asigna una cartera automáticamente.</p>:null}
-      {data?.seller?<><div className="meta-row"><span>Clientes programados</span><strong>{data.planned}</strong></div><div className="meta-row"><span>Jornada</span><strong>{data.journey?"Iniciada "+localTime(data.journey.started_at):"Sin iniciar"}</strong></div>
-      {data.legacy_activity?<div className="banner banner-error">Ya hay actividad en la aplicación anterior para hoy. Consulta a gerencia; no se inicia una segunda jornada.</div>:null}
-      {!data.journey?<button type="button" className="btn btn-primary" style={{width:"100%",marginTop:12}} disabled={copy||!data.can_start||busy||loading||!online} onClick={()=>void start()}>{busy?"Confirmando inicio…":"Iniciar jornada"}</button>:<p role="status" style={{color:"var(--ok)"}}>Agenda guardada</p>}
-      {!data.planned?<p className="muted">No hay clientes programados para este día en el rutero.</p>:null}</>:null}
-
-      {data?.seller&&<><div className="sales-kpis" style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10,marginTop:14}}>
-      <div><b>{attended.length}</b>Atendidos</div><div><b>{ordersKnown?withOrder:"—"}</b>Atendidos con OC</div>
-      <div><b>{ordersKnown?attended.length-withOrder:"—"}</b>Sin OC registrada</div><div><b>{pending}</b>Pendientes</div>
-      <div><b>{done-attended.length}</b>No atendidos</div><div><b>{ordersKnown&&attended.length?Math.round(100*withOrder/attended.length)+"%":"—"}</b>Efectividad OC</div>
-      </div><div className="sales-line"><span>Cobertura de ruta</span><b>{percent}%</b></div>
-      {ordersKnown&&<small className="muted">Según OC sincronizadas; puede cambiar durante el día.</small>}
-      <progress value={percent} max={100} aria-label="Avance de ruta"/></>}
+    view==="negotiate"?<Negotiation/>:view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:view==="orders"?<section className="card"><h2>Pedidos</h2><p style={{color:"#ffcf65",fontWeight:700}}>Coming soon</p><p>El tomador de pedidos se habilitará después de validar la integración con Bsale. Por ahora, registra las OC en Bsale y consulta el catálogo aquí.</p></section>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
+    view==="clients"||view==="recover"?<SalesClientTools key={view} buyers={buyers} recover={view==="recover"}/>:
+    profile.id!=null?<SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>:<>
+    <section className="day-heading">
+      <div className="sales-line"><div>
+        <small className="muted">{data?.date.split("-").reverse().join("/")}{data?.seller&&<> · {data.journey?"En ruta desde "+localTime(data.journey.started_at):"Sin iniciar"}</>}</small>
+        <h2>{data?.seller?.name||"Mi jornada"}</h2></div>
+        <button aria-label="Actualizar agenda y pedidos" disabled={!online||busy||loading} onClick={()=>{orders.refresh();setRevision(n=>n+1)}}>↻</button>
+      </div>
+      {error&&<div className="banner banner-error" role="alert">{error}</div>}
+      {loading&&!data&&<p role="status" className="muted">Consultando tu agenda…</p>}
+      {data&&!data.seller&&<p className="muted">Vincula esta cuenta con un vendedor desde Gestión vendedores PWA en el ERP.</p>}
+      {data?.seller&&<>
+        {data.legacy_activity&&<div className="banner banner-error">Ya hay actividad en la aplicación anterior para hoy. Consulta a gerencia antes de iniciar.</div>}
+        {!data.journey&&<button type="button" className="btn btn-primary" disabled={copy||!data.can_start||busy||loading||!online} onClick={()=>void start()}>{busy?"Confirmando inicio…":"Iniciar jornada"}</button>}
+        {!data.planned&&<p className="muted">No hay clientes programados para este día en el rutero.</p>}
+      </>}
     </section>
-    {data?.seller&&(view==="home"||view==="agenda")&&<Preparation/>}
-    {online&&!copy&&data?.seller&&view==="home"&&<OrderCard orders={orders} data={data}/>}
-    {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}><SalesIcon id={key}/><span>{title}<small style={key==="orders"?{color:"#ffcf65"}:undefined}>{help}</small></span></button>)}</div>}
-    {view==="agenda"&&data?.seller?<section className="card">
-      <div className="sales-actions">{[["all","Todos"],["pending","Pendientes"],["done","Gestionados"],["ordered","Con OC"],["risk","30+ días"]].map(([key,title])=><button key={key} disabled={(key==="ordered"&&!orders.row)||(key==="risk"&&!summary)} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
-      {filter==="ordered"&&!orders.row&&<p>Órdenes sin confirmar.</p>}
+    {data?.seller&&progress&&<>
+      <div className={view==="home"?"sales-overview":""}>
+        {view==="home"&&(online&&!copy?<OrderCard orders={orders} data={data} progress={progress}/>:<section className="oc-card"><p>Pedidos de hoy · BC</p><small>Las OC se consultarán al recuperar la señal.</small></section>)}
+        <RouteCard planned={data.planned} progress={progress} review={review}/>
+      </div>
+      <Preparation/>
+    </>}
+    {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}><SalesIcon id={key}/><span>{title}<small>{help}</small></span></button>)}</div>}
+    {view==="agenda"&&data?.seller?<section className="card route-list">
+      <div className="sales-actions">{[["all","Todos"],["pending","Pendientes"],["done","Gestionados"],["ordered","Con OC"],...(filter==="pendingOrders"?[["pendingOrders","Pendientes con OC"]]:[]),["risk","30+ días"]].map(([key,title])=><button key={key} disabled={((key==="ordered"||key==="pendingOrders")&&!buyers)||(key==="risk"&&!summary)} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
+      {(filter==="ordered"||filter==="pendingOrders")&&!buyers&&<p>Órdenes sin confirmar.</p>}
       {summary&&summary.coverage.closed<summary.coverage.expected&&<small>Historial parcial hasta ayer. Verifica antes de contactar.</small>}
       <button onClick={()=>showMap(v=>!v)}>{map?"Ocultar mapa":"Ver mapa"}</button>
-      {map&&<SalesMap rows={rows} select={id=>{setProfileId(id);window.scrollTo(0,0)}}/>}
+      {map&&<SalesMap rows={rows} select={profile.open}/>}
       <input aria-label="Buscar cliente" placeholder="Buscar cliente, ciudad o dirección" value={search} onChange={e=>setSearch(e.target.value)} style={{width:"100%",minHeight:44,border:"1px solid var(--border)",borderRadius:12,padding:10,background:"var(--surface-2)",color:"var(--text)"}} />
       <p className="muted">{rows.length} de {data.planned} clientes</p>
+      {filter==="pendingOrders"&&buyers&&!rows.length&&!q&&<p>Sin atenciones pendientes con OC. <button onClick={()=>setFilter("all")}>Ver toda la ruta</button></p>}
       <div style={{display:"grid",gap:10}}>
       {rows.map(c=>{
         const nav=c.latitude!=null&&c.longitude!=null?buildGoogleMapsNavigation({latitude:c.latitude,longitude:c.longitude,city:c.city,clientName:c.display_name}).google_maps_url:buildAddressSearchUrl({address:c.address,city:c.city,clientName:c.display_name})
@@ -271,8 +272,8 @@ export default function VendedoresPage() {
           {last&&<small className="muted">Última venta registrada hace {last.days} días · {clp(last.net)} neto</small>}
           {c.observations?<p style={{fontSize:".88rem"}}>{c.observations}</p>:null}
           {data.journey&&data.attention_enabled?<div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:8}}>
-            <button aria-pressed={(local??c.attention)?.status==="done"} className={c.attention?.status==="done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!!local||!!c.attention&&(!online||copy)} onClick={()=>void mark(c,"done")}>{c.attention_type==="terreno"?"Visitado":"Contactado"}</button>
-            <button aria-pressed={(local??c.attention)?.status==="not_done"} className={c.attention?.status==="not_done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!!local||!!c.attention&&(!online||copy)} onClick={()=>void mark(c,"not_done")}>{c.attention_type==="terreno"?"No visitado":"No contactado"}</button>
+            <button aria-pressed={(c.attention??local)?.status==="done"} className={c.attention?.status==="done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!!local||!!c.attention&&(!online||copy)} onClick={()=>void mark(c,"done")}>{c.attention_type==="terreno"?"Visitado":"Contactado"}</button>
+            <button aria-pressed={(c.attention??local)?.status==="not_done"} className={c.attention?.status==="not_done"?"btn btn-primary btn-compact":"btn btn-compact"} disabled={busy||loading||!!local||!!c.attention&&(!online||copy)} onClick={()=>void mark(c,"not_done")}>{c.attention_type==="terreno"?"No visitado":"No contactado"}</button>
           </div>:null}
           {data.notes_enabled&&c.attention&&<details key={c.attention.recorded_at}><summary>{c.attention.reason||"Motivo y observación"}</summary>
           <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void mark(c,c.attention!.status,{reason:String(f.get("reason")||""),note:String(f.get("note")||"")})}}>
@@ -281,10 +282,10 @@ export default function VendedoresPage() {
             <textarea aria-label="Observación" name="note" maxLength={400} defaultValue={c.attention.note||""}/>
             <button disabled={busy||!online||copy||loading||!!local}>Guardar observación</button>
           </form></details>}
-          {orders.row?.details.some(d=>d.client===c.client_bsale_id)&&<small className="sales-ok">Con pedido hoy</small>}
-          <small className="muted">{local?"Guardado aquí · Falta confirmar":c.attention?"Registrado a las "+localTime(c.attention.recorded_at):"Pendiente"}</small>
+          {buyers?.has(c.client_bsale_id)&&<small className="sales-ok">{!c.attention&&!local?"Con pedido hoy · Falta registrar atención":"Con pedido hoy"}</small>}
+          <small className="muted">{local?"Guardado aquí · Falta confirmar":c.attention?"Registrado a las "+localTime(c.attention.recorded_at):buyers?.has(c.client_bsale_id)?null:"Pendiente"}</small>
           <div className="sales-actions">
-          <button className="btn btn-ghost btn-compact" disabled={busy} onClick={()=>{setProfileId(c.client_bsale_id);window.scrollTo(0,0)}}>Ficha</button>
+          <button className="btn btn-ghost btn-compact" disabled={busy} onClick={()=>profile.open(c.client_bsale_id)}>Ficha</button>
           {whatsapp(phone)&&<a className="btn btn-ghost btn-compact" href={whatsapp(phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
             {nav&&c.attention_type==="terreno"?<a className="btn btn-ghost btn-compact" href={nav} target="_blank" rel="noopener noreferrer">{c.latitude==null?"Buscar dirección":"Cómo llegar"}</a>:null}
             {phone.length>=7?<a className="btn btn-ghost btn-compact" href={"tel:"+phone}>Llamar</a>:null}
