@@ -51,7 +51,9 @@ try {
       const coverage={closed:92,expected:180,recent_complete:false,comparison_complete:false}
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
       if(path.endsWith("/clients"))return Response.json({date,coverage,items:[{client_id:42,display_name:client.display_name,city:client.city,no_geo:true,no_phone:false},{client_id:43,display_name:"QA Ruta",city:"Quellón",no_geo:false,no_phone:true}],has_more:false})
-      if(path.endsWith("/clients/42"))return Response.json({date})
+      if(path.endsWith("/clients/42"))return Response.json({date,coverage,history_from:date,stats:{net_30d:0,credits_30d:0,purchases_30d:0,credit_net_30d:0},
+        client:{client_id:42,display_name:client.display_name,city:client.city},not_recent:[],recent_purchases:[],
+        habitual:[{variant_id:1,purchases:3,product_type:"Bebidas",units:6,last_purchase:date}]})
       if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,price_source:"raw-v2",melinka:[42],items:[
         {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
          route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970},
@@ -136,6 +138,16 @@ try {
   console.log("PASS offline publications, missing-data filters and orders placeholder")
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#agenda"]').click()
+  await page.getByRole("button",{name:"Ficha",exact:true}).click()
+  await page.getByText("Mix sugerido",{exact:true}).waitFor()
+  const mix=page.getByRole("button").filter({hasText:"Reposición"})
+  await mix.getByText(/970/).waitFor()
+  await mix.click()
+  assert.equal(await page.evaluate(()=>window.copied),"0012345678901")
+  await page.locator("summary").filter({hasText:"Estrategia QA"}).click()
+  await page.getByText("Condición comercial QA",{exact:true}).waitFor()
+  await page.getByRole("button",{name:/Volver/}).click()
+  console.log("PASS offline route profile, active strategy, Melinka price and barcode")
   await page.getByRole("button",{name:"Contactado",exact:true}).click()
   await page.getByText(/Guardado aquí/).waitFor()
   await page.close()

@@ -22,7 +22,7 @@ permissions:
   contents: read
 jobs:
   postgres-and-contracts:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       LQ_SALES_JOURNEY_PG_QA: '1'
@@ -38,13 +38,13 @@ jobs:
         run: |
           export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
           echo "::add-mask::$POSTGRES_PASSWORD"
-          docker run --rm --detach --name sales-qa -p 127.0.0.1:55432:5432 \
-            -e POSTGRES_USER=lq_qa -e POSTGRES_DB=lq_sales_journey_qa -e POSTGRES_PASSWORD postgres:16
-          trap 'docker stop sales-qa' EXIT
-          for attempt in {1..30}; do
-            if docker exec sales-qa pg_isready -h 127.0.0.1 -U lq_qa -d lq_sales_journey_qa; then break; fi
-            sleep 2
-          done
+          export PGPASSWORD="$POSTGRES_PASSWORD"
+          export PGDATA="$RUNNER_TEMP/pg-sales"
+          export PATH="$(pg_config --bindir):$PATH"
+          initdb -D "$PGDATA" -U lq_qa --auth=scram-sha-256 --pwfile=<(printf '%s\n' "$POSTGRES_PASSWORD")
+          pg_ctl -D "$PGDATA" -o "-p 55432 -h 127.0.0.1 -k $RUNNER_TEMP" -l "$RUNNER_TEMP/pg-sales.log" -w start
+          trap 'pg_ctl -D "$PGDATA" -m fast -w stop' EXIT
+          createdb -h 127.0.0.1 -p 55432 -U lq_qa lq_sales_journey_qa
           python -m pytest -q backend/tests/test_sales_journey_http.py backend/tests/test_sales_journey_pg.py backend/tests/test_auth_multiapp.py
   pwa-regression:
     runs-on: ubuntu-latest
