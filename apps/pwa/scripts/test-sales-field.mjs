@@ -129,8 +129,10 @@ try {
   await page.locator('.sales-drawer a[href="#clients"]').click()
   await page.getByRole("button",{name:"Sin georreferencia",exact:true}).click()
   await page.getByText("Cliente QA",{exact:true}).waitFor()
-  assert.equal(await page.getByText("QA Ruta",{exact:true}).count(),0)
+  await page.getByText("QA Ruta",{exact:true}).waitFor({state:"detached"})
+  await page.getByText("Cliente QA",{exact:true}).waitFor()
   await page.getByRole("button",{name:"Sin teléfono",exact:true}).click()
+  await page.getByText("Cliente QA",{exact:true}).waitFor({state:"detached"})
   await page.getByText("QA Ruta",{exact:true}).waitFor()
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#orders"]').click()
@@ -160,7 +162,7 @@ try {
   assert.equal(await page.evaluate(()=>localStorage.getItem("writes")),"1")
   console.log("PASS menu, prices, offline restart, persistence and reconnect")
 } catch(e) {
-  if(page&&!page.isClosed())console.error(page.url(),(await page.locator("body").innerText()).slice(0,500))
+  if(page&&!page.isClosed())console.error(page.url(),(await page.locator("body").innerText()).slice(0,1800))
   throw e
 } finally {
   await browser?.close()
