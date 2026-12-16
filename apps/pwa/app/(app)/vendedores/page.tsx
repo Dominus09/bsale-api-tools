@@ -211,7 +211,7 @@ export default function VendedoresPage() {
   }
   const onBack=()=>go("home")
   const tiles=sections.slice(1).filter(([id])=>id!=="orders")
-  return <FieldProvider login={login} day={data} online={online&&!copy}><div className="seller">
+  return <FieldProvider buyers={buyers} login={login} day={data} online={online&&!copy}><div className="seller">
     {view!=="home"&&<div className="sales-context"><SalesIcon id={view}/>{sections.find(x=>x[0]===view)?.[1]}<button onClick={onBack}>← Inicio</button></div>}
     {(!online||copy)&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
     {storageError&&<div className="field-notice">No se pudo preparar el almacenamiento. Verifica el espacio del equipo.</div>}

@@ -190,3 +190,46 @@
   .seller .profile-actions :is(button,.btn){font-size:.9rem}
   .seller .qty-step{flex-basis:190px}
 }
+
+/* Cotización por formato. La vista pública siempre cubre el simulador. */
+.seller .offer-quote,.seller .try-count{background:#1a332e;color:#89efc2;border-color:#365b51;width:100%}
+.seller .offer-quote{margin-top:8px}
+.quote-search,.quote-card,.quote-matches[open]{display:grid;gap:9px;grid-template-columns:minmax(0,1fr)}
+.seller .quote-search summary,.seller .quote-compare summary{font-size:.87rem;font-weight:600;color:#ffadbd}
+.seller .quote-matches button{width:100%;text-align:left;font-weight:400;margin-top:5px;overflow-wrap:anywhere}
+.quote-matches small{margin-top:3px}
+.quote-product{background:#20232c;border:1px solid #393e49;border-radius:16px;padding:12px}
+.quote-product>.sales-line{margin:0 0 10px}
+.quote-product .sales-actions{margin:0}
+.quote-card>button{overflow-wrap:anywhere}
+.quote-card>button img{width:64px;height:72px;margin-bottom:4px}
+.quote-card>button>small{margin:3px 0}
+.quote-card .qty-row{border-top:1px solid #ffffff20;padding-top:10px}
+.price-board{display:grid;gap:10px;padding:14px;border:1px solid #793849;border-radius:14px;background:linear-gradient(125deg,#5a1b32,#281925)}
+.quote-prices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:10px 0;font-variant-numeric:tabular-nums;line-height:1.2}
+.quote-prices>div:only-child{grid-column:1/-1}
+.quote-prices small,.quote-prices s{color:#f5c8d3}
+.quote-prices s{display:block;margin:4px 0 0;font-size:.9rem}
+.quote-prices b{display:block;font-size:clamp(1.15rem,5.65vw,1.68rem);letter-spacing:-.03em;margin-top:3px}
+.quote-check{display:grid;gap:6px}
+.pitch{border-left:3px solid #f58499;padding:4px 10px;color:#f8dde6}
+.seller .quote-remove{display:block;width:100%;background:transparent;border:0;color:#c6c9d2;font-weight:500;font-size:.8rem}
+.quote-compare table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:.81rem;text-align:right;font-variant-numeric:tabular-nums}
+.quote-compare :is(td,th){padding:8px 0;border-bottom:1px solid #ffffff1f}
+.quote-compare :is(td,th):first-child{text-align:left;width:30%}
+.quote-compare :is(td,th):nth-child(2){width:15%}
+.seller .quote-compare td small{font-size:.7rem}
+.quote-compare>small{margin-top:6px}
+.customer-quote,.customer-quote::backdrop{background:#0c0d12;color:#fcfcff}
+.seller .customer-quote{inset:0;margin:0;width:100%;height:100%;max-width:none;max-height:none;border:0;overflow:auto;overscroll-behavior:contain;padding:calc(14px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));overflow-wrap:anywhere}
+.customer-sheet{display:grid;max-width:560px;gap:18px;margin:auto;text-align:center;line-height:1.4}
+.customer-sheet>.sales-line{margin:0}
+.seller .customer-sheet img{width:100%;height:clamp(110px,32dvh,340px);margin:0!important;padding:15px;border-radius:18px!important}
+.seller .customer-sheet h2{font-size:clamp(1.5rem,6vw,2.1rem);line-height:1.18}
+.seller .customer-sheet small{font-size:.95rem}
+.customer-sheet .quote-prices b{font-size:clamp(1.4rem,7vw,2.4rem)}
+.customer-sheet .price-board strong{font-size:1.15rem}
+@media(max-width:374px){
+  .seller .quote-product,.seller .price-board{padding:9px}
+  .seller .quote-compare table{font-size:.73rem}
+}

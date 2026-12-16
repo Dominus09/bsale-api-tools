@@ -1,3 +1,4 @@
+import type {DiscountPolicy,LineKind} from "./discounts"
 import type {SellerOrders,FieldCatalog,SalesClientProfile,SalesPublications,FieldProduct,SalesAttentionStatus,SalesToday,SalesPortfolio} from "./api"
 
 export function santiagoDay(now=new Date()){
@@ -15,6 +16,14 @@ export function units(n:number,box:number|null|undefined){
 export function price(p:FieldProduct,island:boolean,net:boolean){
   const amount=island?(net?p.island_net:p.island_price):(net?p.route_net:p.route_price)
   return amount!=null&&amount>0?amount:null
+}
+export function isMelinka(catalog:FieldCatalog,id:number,city?:string|null){
+  return catalog.melinka.includes(id)||fold(city||"")==="melinka"
+}
+export function currentPrice(p:FieldProduct,island:boolean,net:boolean,now:number){
+  const age=now-Date.parse((island?p.island_at:p.route_at)||"")
+  const value=price(p,island,net)
+  return age>=0&&age<86400000&&value!=null&&Number.isFinite(Number(value))?Number(value):null
 }
 export function available(p:FieldProduct,now:number){
   const age=now-Date.parse(p.api_fetched_at||"")
@@ -63,7 +72,7 @@ export function suggestedMix(profile:SalesClientProfile,catalog:FieldCatalog,new
   const day=santiagoDay(new Date(now))
   const rows:{product:FieldProduct;reason:string;stock:number;gross:number}[]=[]
   if(profile.date!==day||catalog.date!==day)return rows
-  const island=catalog.melinka.includes(profile.client.client_id)||fold(profile.client.city||"")==="melinka"
+  const island=isMelinka(catalog,profile.client.client_id,profile.client.city)
   const products=new Map(catalog.items.map(p=>[p.id,p]))
   const categories=new Set(profile.habitual.map(h=>fold(h.product_type||"")).filter(Boolean))
   const prior=new Set(profile.habitual.map(h=>h.variant_id))
@@ -71,9 +80,8 @@ export function suggestedMix(profile:SalesClientProfile,catalog:FieldCatalog,new
     const product=products.get(id)
     if(!product||rows.length>=4||rows.some(r=>r.product.id===id))return
     const stock=available(product,now)
-    const gross=price(product,island,false)
-    const age=now-Date.parse((island?product.island_at:product.route_at)||"")
-    if(stock!=null&&stock>0&&gross!=null&&age>=0&&age<86400000)rows.push({product,reason,stock,gross})
+    const gross=currentPrice(product,island,false,now)
+    if(stock!=null&&stock>0&&gross!=null)rows.push({product,reason,stock,gross})
   }
   const focus=new Map<number,string>()
   if(news?.seller===catalog.seller&&news.date===day&&news.focus.week_start===salesWeek(day)){
@@ -92,6 +100,10 @@ export function suggestedMix(profile:SalesClientProfile,catalog:FieldCatalog,new
   for(const h of regular){repeat(h);if(rows.length===2)break}
   for(const [id,reason] of focus)add(id,"Foco semanal · "+reason)
   regular.forEach(repeat)
+  // A new client has no category history. Label the source rather than claiming a repeat.
+  if(!rows.length&&news?.seller===catalog.seller&&news.date===day&&news.focus.week_start===salesWeek(day)){
+    for(const item of news.focus.items)add(item.id,"Foco semanal · "+item.reason)
+  }
   return rows
 }
 
@@ -137,4 +149,67 @@ export function routeProgress(day:SalesToday,waiting:Map<number,Visit>,row?:Orde
     }
   }
   return {attended,missed,pending,coverage,local,status,orders:null}
+}
+
+// The publication currently carries a format label, not a foreign key.
+// Fail closed for a different size, brand, pack, or ambiguous variant.
+const words=(v:string)=>fold(v).replace(/[^a-z0-9]+/g," ").trim()
+function ml(text:string){
+  const size=text.match(/\b(\d+(?:[.,]\d+)?)\s*(cc|ml|lt|l|litros?)\b/)
+  return size?Number(size[1].replace(",","."))*(size[2].startsWith("l")?1000:1):null
+}
+function format(label:string){
+  const text=fold(label)
+  const name=words(text.split(/\b\d/)[0])
+  const count=Number(text.match(/[x×]\s*(\d+)\s*$/)?.[1])
+  return {name,count,size:ml(text)}
+}
+
+export function bonusFormat(item:FieldProduct,policy:DiscountPolicy){
+  const bonus=format(policy.bonus_label)
+  const text=fold(item.name+" "+item.description)
+  return !!bonus.size&&bonus.count>0&&ml(text)===bonus.size&&bonus.count===item.units_per_box&&
+    words(text).includes(bonus.name.replace(/\s+lata$/,""))&&
+    !/\b(pack|maleta|remate|oferta|promo|sin descuento)\b/.test(text)
+}
+
+export function productLine(item:FieldProduct,p:DiscountPolicy):LineKind|null{
+  const category=words(item.category||"")
+  const text=fold([item.name,item.description].join(" "))
+  const name=words(item.name)
+  const title=words(text)
+  if(!name||/\b(ofertas?|remates?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|excluid[oa]s?|combo)\b/.test(category+" "+title))return null
+  const bonus=format(p.bonus_label)
+  if(bonus.name&&title.includes(bonus.name.replace(/\s+lata$/,"")))return null
+  const beer=/^cervezas?$/.test(category)
+  if(/\b(packs?|maletas?|displays?)\b/.test(title)){
+    return beer&&/\b(?:pack|maleta|x)\s*(?:x\s*)?(?:12|18|24)\b/.test(title)?"packs":null
+  }
+  const size=ml(text)
+  const v=format(p.volume_label)
+  if(p.volume_enabled&&v.name===name&&v.size&&v.size===size){
+    const packaging=text.match(/\bsec\s*(\d+)/)?.[1]
+    return v.count>0&&v.count===item.units_per_box&&(!packaging||Number(packaging)===v.count)&&
+      !/\b(?:x|×)\s*\d+|\+/.test(text)&&
+      words(item.description||"").replace(/\b(?:desechable|botella|cc|ml|sec|\d+)\b/g,"").trim()===""?"volume":null
+  }
+  if(/^harinas?$/.test(category))return "flour"
+  if(beer||/^(abarrotes|bebidas?|aguas?|jugos?|energeticas?|espumantes?|sidras?|granadinas?)$/.test(category)||
+    /\b(tetra|garrafas?|botellon|sidra|granadina)\b/.test(title))return "boxes"
+  if(size!=null&&size>=187&&size<=1500&&!/\b(ice|lata)\b/.test(title)&&
+    /^(vinos?|licores?|piscos?|whisk[ey]+|ron|vodka|gin|tequila)$/.test(category))return "bottles"
+  return null
+}
+
+export function suggestedQuantity(item:FieldProduct,kind:LineKind,stock:number|null,profile?:SalesClientProfile){
+  // Flour equivalents depend on the weight guide, not on the logistics box.
+  if(kind==="flour"||stock==null||stock<=0)return null
+  const size=kind==="bottles"?1:item.units_per_box
+  if(size==null||size<=0||!Number.isSafeInteger(size)||stock<size)return null
+  const row=profile?.habitual.find(r=>r.variant_id===item.id)??profile?.not_recent.find(r=>r.variant_id===item.id)
+  const mean=row&&row.purchases>=2?Number(row.units)/row.purchases/size:0
+  const repeat=Number.isFinite(mean)&&mean>0
+  const ideal=repeat?Math.max(1,Math.round(mean)):1
+  const count=Math.min(ideal,Math.floor(stock/size),99999)
+  return {count,repeat,limited:count<ideal}
 }

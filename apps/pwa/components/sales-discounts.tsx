@@ -1,12 +1,14 @@
 "use client"
-import {useEffect,useRef,useState} from "react"
-import {santiagoDay} from "@/lib/sales-field"
+import {useEffect,useMemo,useRef,useState} from "react"
+import {QuoteSearch,QuoteCard} from "./sales-quote"
+import {useSalesProfile} from "./use-sales-profile"
+import {santiagoDay,productLine,isMelinka,suggestedMix} from "@/lib/sales-field"
 import {useField} from "./sales-field-provider"
 import {SalesIcon} from "./sales-navigation"
 import {checkRecovery,type SalesClientProfile,type SalesStrategy} from "@/lib/api"
-import {emptyCounts,simulate,type Counts,type DiscountPolicy} from "@/lib/discounts"
+import {emptyCounts,simulate,groupFor,type Group,type LineKind,type Counts,type DiscountPolicy} from "@/lib/discounts"
 
-type Props={action:SalesStrategy;profile?:SalesClientProfile;day:string}
+type Props={action:SalesStrategy;profile?:SalesClientProfile;day:string;ordered?:boolean;productId?:number;clientId?:number;net?:boolean}
 const panel={display:"grid",gap:10,padding:12,borderRadius:14,background:"var(--surface-2)"}
 
 function Recovery({action,profile,day}:Props){
@@ -42,15 +44,39 @@ function Recovery({action,profile,day}:Props){
   </section>
 }
 
-type Group="boxes"|"flour"|"bottles"
 const groups=[["boxes","01","Cajas"],["flour","02","Harinas"],["bottles","03","Licores y vinos"]] as const
 const dateLabel=(date:string)=>date.split("-").reverse().join("/")
 
-function Calculator({p}:{p:DiscountPolicy}){
+type Simulation=Props&{p:DiscountPolicy;customer:number;city?:string|null;blocked:boolean}
+
+function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:initialNet}:Simulation){
+  const {pack,publications,refresh}=useField()
+  const [now,clock]=useState(Date.now)
+  const [net,basis]=useState(!!initialNet)
+  const [selection,pick]=useState(productId)
+  useEffect(()=>{
+    const update=()=>clock(Date.now())
+    const interval=setInterval(update,30000)
+    document.addEventListener("visibilitychange",update)
+    return ()=>{clearInterval(interval);document.removeEventListener("visibilitychange",update)}
+  },[])
+  const catalog=pack?.catalog.date===day&&pack.catalog.price_source==="raw-v2"&&!blocked?pack.catalog:null
+  const island=!!catalog&&(isMelinka(catalog,customer,city)||isMelinka(catalog,customer,profile?.client.city))
+  const mix=useMemo(()=>catalog&&profile?suggestedMix(profile,catalog,publications,now):[],
+    [catalog,profile,publications,now])
+  const product=catalog?.items.find(item=>item.id===selection)
+  const kind=product?productLine(product,p):null
+  // Pin the first recommendation once. A refresh must never replace the product being discussed.
+  useEffect(()=>{
+    if(selection===undefined&&mix.length)pick(mix[0].product.id)
+  },[selection,mix])
   const [group,select]=useState<Group>("boxes")
   const [c,set]=useState(emptyCounts)
   const [packs,showPacks]=useState(false)
   const [volume,showVolume]=useState(false)
+  useEffect(()=>{
+    if(kind)select(groupFor(kind))
+  },[kind,selection])
   const result=simulate(p,c)
   const amounts={boxes:result.total,bottles:c.bottles,flour:c.flour}
   const tier=result[group]
@@ -84,7 +110,31 @@ function Calculator({p}:{p:DiscountPolicy}){
       </div>
     </div>
   }
+  const inputs:Record<LineKind,React.ReactNode>={
+    boxes:quantity("boxes","Cajas generales",p.volume_enabled?"Todo el mix, sin maletas ni formato especial":"Todo el mix, sin maletas"),
+    packs:quantity("packs","Maletas de cerveza","×12, ×18 o ×24 · Tope "+p.pack_cap+"%"),
+    volume:quantity("volume",p.volume_label+" · cajas","Suma al grupo 01"),
+    bottles:quantity("bottles","Unidades","Mix de licores y vinos"),
+    flour:quantity("flour","Cajas equivalentes","Sin comodín")
+  }
+  const hasPacks=packs||kind==="packs"||c.packs>0
+  const hasVolume=volume||kind==="volume"||c.volume>0
   return <div className="quote">
+    {catalog?<>
+      <QuoteSearch catalog={catalog} suggestions={mix} island={island} now={now} net={net} selected={selection} pick={pick}/>
+      {product?<div className="quote-product">
+        <div className="sales-line">
+          <strong>{island?"Melinka":"Ruta Facturas"}</strong>
+          <div className="sales-actions">{[false,true].map(value=><button key={String(value)} aria-pressed={net===value} onClick={()=>basis(value)}>{value?"Neto":"Bruto"}</button>)}</div>
+        </div>
+        <QuoteCard key={product.id} suggestions={mix} item={product} kind={kind} p={p} catalog={catalog} net={net} island={island} now={now}
+          counts={c} setCounts={set} profile={profile} ordered={ordered} reason={mix.find(row=>row.product.id===selection)?.reason}>
+          {kind&&inputs[kind]}
+        </QuoteCard>
+        <button className="quote-remove" onClick={()=>pick(0)}>Quitar producto y mantener el mix</button>
+      </div>:!!selection&&<small className="sales-amber">Esta variante ya no está disponible. Busca otro producto.</small>}
+    </>:<div className="sales-line"><small>Actualiza el catálogo y la cartera de hoy para cotizar.</small>
+      <button onClick={refresh}>Actualizar</button></div>}
     <div className="quote-groups" role="group" aria-label="Grupo a simular">
       {groups.map(([key,id,label])=><button key={key} aria-pressed={key===group} onClick={()=>select(key)}>
         <small>{id}{amounts[key]>0?" · "+amounts[key]+(key==="bottles"?" un.":" cj."):""}</small>{label}
@@ -92,14 +142,14 @@ function Calculator({p}:{p:DiscountPolicy}){
     </div>
     <small className="muted">Cuenta cada producto una vez. Excluye ofertas, remates y productos sin descuento.</small>
     {group==="boxes"?<>
-      {quantity("boxes","Cajas generales",p.volume_enabled?"Sin maletas ni formato especial":"Sin maletas")}
-      {packs&&quantity("packs","Maletas de cerveza","×12, ×18 o ×24 · Tope "+p.pack_cap+"%")}
-      {p.volume_enabled&&volume&&quantity("volume",p.volume_label+" · cajas","Suma al grupo 01")}
-      {(!packs||p.volume_enabled&&!volume)&&<div className="quote-add">
-        {!packs&&<button onClick={()=>showPacks(true)}>+ Maletas</button>}
-        {p.volume_enabled&&!volume&&<button onClick={()=>showVolume(true)}>+ {p.volume_label}</button>}
+      {kind!=="boxes"&&inputs.boxes}
+      {hasPacks&&kind!=="packs"&&inputs.packs}
+      {p.volume_enabled&&hasVolume&&kind!=="volume"&&inputs.volume}
+      {(!hasPacks||p.volume_enabled&&!hasVolume)&&<div className="quote-add">
+        {!hasPacks&&<button onClick={()=>showPacks(true)}>+ Maletas</button>}
+        {p.volume_enabled&&!hasVolume&&<button onClick={()=>showVolume(true)}>+ {p.volume_label}</button>}
       </div>}
-    </>:group==="flour"?quantity("flour","Cajas equivalentes","Sin comodín"):quantity("bottles","Unidades","Licores y vinos")}
+    </>:kind!==group&&inputs[group]}
     <div className="quote-result" aria-live="polite">
       {result.lines.length>0&&<strong>Lo que puedes ofrecer</strong>}
       {result.lines.map((line,i)=><div key={i} className="quote-line">
@@ -109,7 +159,7 @@ function Calculator({p}:{p:DiscountPolicy}){
           line.preapproved?<small className="sales-ok">Volumen autorizado para el vendedor. Solo este formato, sin acumular.</small>:
           <small>{line.rate?"Vendedor · Boleta o factura":"Aún sin descuento"}</small>}
       </div>)}
-      {group==="boxes"&&p.volume_enabled&&volume&&!result.special&&<small className="sales-amber">{p.volume_label} · {missing(p.volume_min-c.volume)} para el {p.volume_rate}% solo en ese formato.</small>}
+      {group==="boxes"&&p.volume_enabled&&hasVolume&&!result.special&&<small className="sales-amber">{p.volume_label} · {missing(p.volume_min-c.volume)} para el {p.volume_rate}% solo en ese formato.</small>}
       {!onlySpecial&&<div className="quote-step">
         <b>{groups.find(([key])=>key===group)?.[2]} · {label(n)}</b>
         {tier.raised&&tier.base<cap?<small>Comodín aplicado · Del {tier.base}% al {rate}% en este grupo, sujeto a topes.</small>:
@@ -134,10 +184,24 @@ function Calculator({p}:{p:DiscountPolicy}){
 
 function Proposal(props:Props){
   const {action,day}=props
+  const {pack,buyers}=useField()
+  const [chosen,choose]=useState(props.clientId??0)
+  const clients=useMemo(()=>[...(pack?.portfolio.items??[])].sort((a,b)=>a.display_name.localeCompare(b.display_name,"es")),[pack])
+  const client=clients.find(r=>r.client_id===chosen)
+  const {profile:loaded,error}=useSalesProfile(!props.profile&&client?chosen:0)
+  const profile=props.profile??(loaded?.date===day?loaded:undefined)
+  const customer=props.profile?.client.client_id??chosen
   if(!action.policy||day<action.starts_on||day>action.ends_on)return null
   return <div className="proposal">
     <small className="muted">Simulación · Vigente hasta el {dateLabel(action.ends_on)} · Sin envío a Bsale</small>
-    <Calculator p={action.policy}/>
+    {!props.profile&&pack&&<select aria-label="Cliente para negociar" value={chosen} onChange={e=>choose(Number(e.target.value))}>
+      <option value={0}>Sin cliente · Ruta Facturas</option>
+      {chosen>0&&!client&&<option value={chosen}>Vuelve a elegir el cliente</option>}
+      {clients.map(c=><option key={c.client_id} value={c.client_id}>{c.display_name} · {c.city} · {c.client_id}</option>)}
+    </select>}
+    {chosen>0&&client&&!profile&&<small className="muted">{error?"Sin historial disponible. Busca un producto para cotizar.":"Buscando sugerencias…"}</small>}
+    <Calculator {...props} ordered={props.ordered??buyers?.has(customer)} key={customer} p={action.policy} profile={profile} customer={customer} city={client?.city}
+      blocked={!props.profile&&chosen>0&&!client}/>
     <Recovery {...props}/>
     <details className="sales-detail">
       <summary>Condiciones de la estrategia</summary>
@@ -146,6 +210,16 @@ function Proposal(props:Props){
       {action.flyer&&<img src={action.flyer} alt={"Flyer de "+action.title}/>}
     </details>
   </div>
+}
+
+export function ProductQuote({dismiss,...props}:Props&{dismiss:()=>void}){
+  const dialog=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{dialog.current?.showModal()},[])
+  return <dialog className="quote-dialog" aria-label="Cotizar" ref={dialog} onClose={e=>{if(e.target===e.currentTarget)dismiss()}}>
+    <div className="quote-heading"><strong>{props.profile?.client.display_name||"Cotizar"}</strong>
+      <button onClick={()=>dialog.current?.close()}>Cerrar</button></div>
+    <Proposal {...props}/>
+  </dialog>
 }
 
 export function DiscountTools(props:Props){
@@ -157,7 +231,7 @@ export function DiscountTools(props:Props){
     <button type="button" className="btn-primary negotiate-open" onClick={()=>{setOpened(true);dialog.current?.showModal()}}>
       <SalesIcon id="negotiate"/>{profile?"Negociar":"Simular descuentos"}
     </button>
-    <dialog className="quote-dialog" aria-label="Negociar" ref={dialog}>
+    <dialog className="quote-dialog" aria-label="Negociar" ref={dialog} onClose={e=>{if(e.target===e.currentTarget)setOpened(false)}}>
       <div className="quote-heading"><strong>{profile?.client.display_name||"Negociar"}</strong>
         <button onClick={()=>dialog.current?.close()}>Cerrar</button></div>
       {opened&&<Proposal {...props}/>}
