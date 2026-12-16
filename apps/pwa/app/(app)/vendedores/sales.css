@@ -60,3 +60,12 @@
 .compact article{display:grid;grid-template-columns:80px 1fr}
 .compact .shot{margin:12px 0 0 10px;height:84px;border-radius:12px}
 @media(min-width:600px){.products:not(.compact){grid-template-columns:repeat(3,minmax(0,1fr))}}
+.seller .draft-open{background:linear-gradient(115deg,#64213a,#391a2a);border-color:#9f3857;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.draft-open b{margin-left:auto}
+.sales-draft{background:#171920;color:#fafafa;width:min(94vw,480px);border:1px solid #454855;border-radius:22px;padding:16px;overflow:auto;max-height:84dvh;overscroll-behavior:contain;overflow-wrap:anywhere}
+.sales-draft::backdrop{background:#04050ac9}
+.sales-draft article{border-bottom:1px solid #393b46;padding:13px 0}
+.sales-draft form{display:grid;gap:10px;margin:14px 0}
+.sales-draft input{margin-top:6px}
+.sales-draft .sales-line{margin:10px 0}
+.sku button{margin:6px 0 0}

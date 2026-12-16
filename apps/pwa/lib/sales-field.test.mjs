@@ -35,3 +35,18 @@ test('Recuperación local respeta cobertura, tildes y días',()=>{
  assert.deepEqual(localPortfolio(data,'inactive','quellon',0,'oldest').items.map(c=>c.days_without_purchase),[90,31])
  assert.throws(()=>localPortfolio(data,'all','',0,'drop'))
 })
+
+import {draftSummary} from './sales-field.ts'
+test("Borrador por variante y lista, sin ocultar faltantes ni sumar un total incompleto",()=>{
+ const a={...p,id:1,available:12}, b={...p,id:2,available:10,route_price:200}
+ const now=Date.parse(p.api_fetched_at)
+ const lines=[{id:1,count:12},{id:2,count:11}]
+ const route=draftSummary(lines,[a,b],false,false,now)
+ assert.equal(route.total,10720)
+ assert.equal(route.rows[0].warning,"")
+ assert.match(route.rows[1].warning,/insuficiente/)
+ assert.equal(draftSummary(lines,[a,b],true,false,now).total,22310)
+ assert.equal(draftSummary(lines,[a,b],true,true,now).total,null)
+ assert.equal(draftSummary(lines,[a],false,false,now).total,null)
+ assert.match(draftSummary(lines,[a,b],false,false,now+7200001).rows[0].warning,/confirmar/)
+})
