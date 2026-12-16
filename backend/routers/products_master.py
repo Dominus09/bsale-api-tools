@@ -373,6 +373,8 @@ def list_products_master_management(
     try:
         inventory = photo_inventory.get_inventory(allow_stale=True)
     except HTTPException:
+        logger.warning("master_page photos_unavailable photos_ms=%.1f photo=%s",
+                       (perf_counter()-started)*1000, photo_status)
         if photo_status != "all":
             raise HTTPException(503, "No se pudo verificar el inventario de fotos. Reintenta o selecciona Todas.") from None
     photos_done = perf_counter()
@@ -385,6 +387,8 @@ def list_products_master_management(
         result = _list_master_page(supplier_id, without_supplier, product_type, search,
                                    logistics_incomplete, limit, offset, **kwargs)
     except (HTTPException, DatabaseError) as exc:
+        logger.warning("master_page list_error list_ms=%.1f stock=%s cause=%s",
+                       (perf_counter()-photos_done)*1000, stock_status, type(exc).__name__)
         if not wants_stock:
             raise
         if stock_status != "all":

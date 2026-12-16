@@ -180,3 +180,32 @@ def test_stale_display_and_publication_during_refresh(monkeypatch):
     finally:
         release.set()
         inventory.invalidate_inventory()
+
+
+def test_cold_fetch_bounded_and_old_snapshot_expires(monkeypatch):
+    import threading
+    release = threading.Event()
+    inventory.invalidate_inventory()
+    snapshot = inventory.parse_tree(payload())
+    monkeypatch.setattr(inventory, "COLD_WAIT_SECONDS", 0)
+
+    def slow():
+        release.wait(3)
+        return snapshot
+
+    monkeypatch.setattr(inventory, "_fetch", slow)
+    try:
+        with pytest.raises(HTTPException):
+            inventory.get_inventory(allow_stale=True)
+        pending = inventory._pending
+        assert pending is not None
+        release.set()
+        assert pending.wait(1)
+        assert inventory.get_inventory() is snapshot
+        inventory._valid_until = inventory.time.monotonic() - inventory.MAX_AGE_SECONDS
+        inventory._failed_until = inventory.time.monotonic() + 10
+        with pytest.raises(HTTPException):
+            inventory.get_inventory(allow_stale=True)
+    finally:
+        release.set()
+        inventory.invalidate_inventory()

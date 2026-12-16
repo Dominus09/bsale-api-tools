@@ -374,3 +374,30 @@ def test_feature_controls_do_not_fall_back_to_enabled_env_on_db_error(services, 
     with pytest.raises(HTTPException) as exc:
         controls.get_state()
     assert exc.value.status_code == 503
+
+
+def test_raw_partial_coverage_without_legacy_fallback(services, monkeypatch):
+    monkeypatch.setattr(pm, "get_connection", services)
+    with closing(services()) as conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO bsale.companies VALUES (5, true);
+            INSERT INTO bsale_raw.variants VALUES
+                (3, 701, '00123', 1, NULL), (3, 702, '00123', 0, NOW());
+            INSERT INTO bsale_raw.stocks(company_id, variant_id, office_id, quantity_available)
+            VALUES (3, 701, 1, 999), (3, 702, 1, 999);
+        """)
+        conn.commit()
+    try:
+        page = pm._list_master_page(None, False, "CERVEZAS", None, False, 50, 0,
+                                    include_stock=True, stock_status="with")
+        assert page["stock_inventory"]["companies_total"] == 4
+        assert page["stock_inventory"]["company_ids_with_data"] == [1, 2, 3]
+        assert page["items"][0]["stock_consolidated"] == 160
+    finally:
+        with closing(services()) as conn, conn.cursor() as cur:
+            cur.execute("""
+                DELETE FROM bsale_raw.stocks WHERE company_id=3 AND variant_id IN (701,702);
+                DELETE FROM bsale_raw.variants WHERE company_id=3 AND bsale_id IN (701,702);
+                DELETE FROM bsale.companies WHERE company_id=5;
+            """)
+            conn.commit()

@@ -1,9 +1,13 @@
-# Stock consolidado del maestro logístico
+# Stock V2 en el maestro logístico
 
-Fuente: bsale.stocks.quantity_available (sync_stock.py, snapshot por empresa). No mezclar RAW con legacy. Alcance: todas las empresas activas en bsale.companies y todas sus oficinas, incluso auxiliares. Suma algebraica de unidades disponibles (no restar reservas nuevamente). Unión exacta de variante por company_id+bsale_id, luego agrupar por barcode sin perder ceros iniciales. Cada fila de inventario de la clave empresa/variante/oficina se suma una vez; si varias variantes de la misma empresa comparten barcode se marca aviso, no se afirma identidad física. No modifica ni consulta Bsale en vivo.
+El listado gerencial usa exclusivamente `bsale_raw.stocks.quantity_available`. Cruza empresa y variante con `bsale_raw.variants` vigente (state = 0 y missing_since nulo). Agrupa por código de barras recortando espacios y preservando ceros iniciales. Suma todas las oficinas, incluidas las auxiliares, con saldos negativos y sin volver a descontar reservas. El total no representa disponibilidad para venta en Bodega Central.
 
-Filtros SQL antes de COUNT/LIMIT: Todos, Con stock (>0), Saldo cero o negativo (<=0), Sin datos (NULL). Combinables con fotos, tipo, proveedor, búsqueda e incompletitud. Cobertura de empresas y última actualización registrada (no garantía de actualización de todas las oficinas). Dato faltante no es cero. Si alguna empresa no tiene datos o hay filas nulas, advertencia de cobertura parcial. Foto y stock son lecturas independientes.
+Se mantienen los permisos de todas las empresas activas. La cobertura indica qué empresas tienen cantidades conocidas en RAW y muestra la fecha más reciente de consulta a Bsale (api_fetched_at). Esa fecha no garantiza la actualización de todas las oficinas. Si faltan empresas, se indica cobertura parcial. No se completan faltantes con el motor antiguo. Un producto sin saldo conocido queda en «Sin datos de stock», separado de cero o negativo.
 
-Solo endpoint gerencial y alcance completo de empresas según permisos existentes; si no hay acceso completo no expone stock ni cobertura del grupo. Endpoint legacy permanece sin JOIN ni cambios de contrato. No SQL nuevo, cambios de crons, escritura de stock ni deploy automático.
+Se filtra antes de paginar. El total sale de la misma consulta con COUNT(*) OVER (). Un offset fuera de rango vuelve a consultar el total para corregir la página. El listado básico se mantiene independiente.
 
-QA: PostgreSQL desechable con IDs de variante repetidos entre empresas, oficinas múltiples, negativos, nulos, empresa inactiva, reservas y variantes con barcode compartido; comprobar combinación foto/tipo y paginación. Build ERP y contratos HTTP en GitHub Actions. Comprobar muestra real del stock en ERP vs Bsale antes de darlo por validado.
+## Fotografías y diagnóstico
+
+Cada proceso conserva en memoria el último árbol completo de GitHub. Al vencer los cinco minutos inicia una renovación en segundo plano. Hasta una hora desde la verificación puede usar el inventario anterior, identificado como tal. El arranque sin caché espera hasta un segundo. Si falta el inventario, «Todas» permite trabajar y los filtros de foto devuelven 503 para evitar clasificaciones falsas. Publicar invalida la copia del proceso y descarta respuestas en vuelo anteriores a la publicación.
+
+En el registro master_page, photos_ms mide la espera del inventario y list_ms incluye conexión, consultas y preparación de filas. Para validar tras el despliegue, probar CERVEZAS, Sin foto, Con stock y búsqueda Cristal, repetir con caché caliente y comparar un código con las oficinas de RAW. Revisar las respuestas y duraciones del proxy junto a las de la API.
