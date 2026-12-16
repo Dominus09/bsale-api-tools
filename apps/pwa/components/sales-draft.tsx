@@ -1,7 +1,7 @@
 "use client"
 import {useEffect,useMemo,useRef,useState} from "react"
 import {getFieldCatalog,getSalesPublications,type FieldCatalog,type FieldProduct,type SalesPortfolioClient,type SellerOrders,type SalesPublications} from "@/lib/api"
-import {available,buyingRhythm,currentPrice,fold,isMelinka,opportunities,priceOrder,santiagoDay,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
+import {available,bonusOpportunity,buyingRhythm,currentPrice,fold,isMelinka,opportunities,orderCatalog,priceOrder,santiagoDay,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
 import {simulate} from "@/lib/discounts"
 import {listDrafts,localDraft,sameLogin,type Draft,type Login} from "@/lib/sales-storage"
 import {clp,ProductPhoto,whatsapp} from "./sales-dashboard"
@@ -26,7 +26,7 @@ function strategy(news:SalesPublications|null,catalog:FieldCatalog){
 function fingerprint(order:Order,catalog:FieldCatalog,island:boolean,news:SalesPublications|null){
   const rule=strategy(news,catalog)
   return JSON.stringify([catalog.date,island,rule?.id,rule?.revision,order.rows.map(r=>
-    [r.id,r.p?.name,r.p?.description,r.p?.bar_code,r.p?.units_per_box,r.count,r.gross,r.net,r.rate,r.final,r.eligible])])
+    [r.id,r.p?.name,r.p?.description,r.p?.bar_code,r.p?.units_per_box,catalog.items.find(p=>p.id===r.id)?.units_per_box,r.count,r.gross,r.net,r.rate,r.final,r.eligible])])
 }
 function quoteRate(r:Order["rows"][number]){
   if(r.gross==null)return "Precio por confirmar"
@@ -128,7 +128,7 @@ function Workbench(props:WorkProps){
 
 type EditorProps=WorkProps&{draft:Draft;saving:boolean;save:(d:Draft)=>Promise<boolean>}
 function Editor(props:EditorProps){
-  const {customer,catalog,login,online,details,draft:d,save,saving}=props
+  const {customer,catalog:source,login,online,details,draft:d,save,saving}=props
   const {publications,choose,refresh,product}=useField()
   const {profile,error}=useSalesProfile(customer.client_id)
   const [now,tick]=useState(Date.now)
@@ -151,11 +151,13 @@ function Editor(props:EditorProps){
   },[customer.client_id])
   const busy=saving||checking
   const day=santiagoDay(new Date(now))
-  const island=isMelinka(catalog,customer.client_id,customer.city)
-  const action=strategy(publications,catalog)
+  const action=strategy(publications,source)
   const policy=action?.policy??null
+  const catalog=useMemo(()=>orderCatalog(source,policy),[source,policy])
+  const island=isMelinka(catalog,customer.client_id,customer.city)
   const order=useMemo(()=>priceOrder(d.lines,catalog,island,now,policy,simulate),[d.lines,catalog,island,now,policy])
-  const stamp=fingerprint(order,catalog,island,publications)
+  const inferred=order.rows.filter(r=>r.kind==="bonus"&&source.items.find(p=>p.id===r.id)?.units_per_box==null)
+  const stamp=fingerprint(order,source,island,publications)
   const approved=reviewed===stamp
   const valid=order.valid&&(!d.delivery||d.delivery>=day)
   const changed=d.stage&&d.snapshot!==stamp
@@ -165,7 +167,9 @@ function Editor(props:EditorProps){
   const rows=order.rows
   const opportunitiesHere=useMemo(()=>opportunities(catalog,publications,profile,island,d.lines,d.skip??[],now),
     [catalog,publications,profile,island,d.lines,d.skip,now])
-  const tip=opportunitiesHere[0]
+  const bonus=useMemo(()=>bonusOpportunity(catalog,order,policy,simulate,island,d.skip??[],now),
+    [catalog,order,policy,island,d.skip,now])
+  const tip=bonus??opportunitiesHere[0]
   const picks=profile?suggestedMix(profile,catalog,null,now).filter(r=>!d.lines.some(l=>l.id===r.product.id)):[]
   const starter=picks.flatMap(({product:p,stock})=>{
     const h=profile?.habitual.find(r=>r.variant_id===p.id)
@@ -205,7 +209,8 @@ function Editor(props:EditorProps){
     try{
       const signal=AbortSignal.timeout(15000)
       const [latest,news]=await Promise.all([getFieldCatalog(signal),getSalesPublications(signal)])
-      const fresh=priceOrder(d.lines,latest,island,Date.now(),strategy(news,latest)?.policy??null,simulate)
+      const latestPolicy=strategy(news,latest)?.policy??null
+      const fresh=priceOrder(d.lines,orderCatalog(latest,latestPolicy),island,Date.now(),latestPolicy,simulate)
       if(!sameLogin(login)||latest.price_source!=="raw-v2"||latest.seller!==catalog.seller||
         news.seller!==catalog.seller||news.date!==day||!fresh.valid||latest.date!==santiagoDay()||
         latest.melinka.includes(customer.client_id)!==catalog.melinka.includes(customer.client_id)||
@@ -286,19 +291,19 @@ function Editor(props:EditorProps){
       <div className="order-main">
         {!locked&&tip&&<article className="order-tip">
           <div className="sales-line"><b>Para ofrecer ahora</b>
-            <button disabled={busy} onClick={()=>save({...d,skip:[...(d.skip??[]),tip.p.id]})}>{opportunitiesHere.length>1?"Otra opción":"Omitir"}</button></div>
+            <button disabled={busy} onClick={()=>save({...d,skip:[...(d.skip??[]),tip.p.id]})}>{opportunitiesHere.some(o=>o.p.id!==tip.p.id)?"Otra opción":"Omitir"}</button></div>
           <ProductPhoto url={tip.p.photo}/>
           <strong>{title(tip.p)}</strong>
           <small className="order-reason">{tip.reason}</small>
           {tip.note&&<p>{tip.note}</p>}
           <small className="muted">{units(tip.stock,tip.p.units_per_box)} en BC · {clp(tip.value)} por un.</small>
           {extra?.valid&&extra.gross!=null&&order.gross!=null&&
-            <p>“¿Probamos con {tip.count>1?"una caja":"una unidad"}? El pedido quedaría en <b>{clp(extra.gross)}</b>.”</p>}
+            <p>“¿Probamos con {tip.count>1?"una caja":"una unidad"} de {tip.p.name}? {extra.saving>order.saving&&<>Ahorras <b>{clp(extra.saving-order.saving)}</b> más y el </>}{extra.saving<=order.saving&&"El "}pedido quedaría en <b>{clp(extra.gross)}</b>.”</p>}
           <div className="sales-actions">
             <button className="btn-primary" disabled={busy} onClick={()=>add(tip.p,tip.count)}>+ {units(tip.count,tip.p.units_per_box)}</button>
             {extra?.valid&&extra.gross!=null&&order.gross!=null&&<>
               <span>{extra.gross>=order.gross?"+":""}{clp(extra.gross-order.gross)} al total</span>
-              {extra.saving>order.saving&&<b className="sales-ok">{clp(extra.saving-order.saving)} más de ahorro</b>}
+              {extra.saving>order.saving&&<b className="sales-ok">Ahorro total de {clp(extra.saving)}</b>}
             </>}
           </div>
         </article>}
@@ -325,6 +330,7 @@ function Editor(props:EditorProps){
                 {!!r.rate&&<span className="sales-ok"> · {r.rate}% en {r.eligible} un. · {cut(1)} c/u{hasCase&&" · "+cut(size)+" por caja"}</span>}
               </small>
               {r.eligible>0&&r.rate>0&&r.count>r.eligible&&<small>{r.count-r.eligible} un. sueltas a precio de lista</small>}
+              {inferred.includes(r)&&<small className="order-alert">Comodín · Caja según SEC y estrategia. Confirma el envase y las unidades.</small>}
               {r.manager&&<small className="order-alert">Se aplicó el tope del vendedor. Un descuento mayor requiere gerencia.</small>}
               {r.warning&&<small className="order-alert">{r.warning}</small>}
               {!locked&&<div className="sales-actions">
@@ -350,7 +356,7 @@ function Editor(props:EditorProps){
               {order.counts.bonus>0&&<p>Comodín · {order.counts.bonus} cajas</p>}
               {!order.result?.lines.length&&<small>Sin tramos aplicables.</small>}
             </details>}
-            {!!order.saving&&<label className="order-check"><input type="checkbox" checked={approved} onChange={e=>review(e.target.checked?stamp:"")}/>Revisé los descuentos y excluí las ofertas y remates.</label>}
+            {!!order.saving&&<label className="order-check"><input type="checkbox" checked={approved} onChange={e=>review(e.target.checked?stamp:"")}/>Revisé los descuentos y excluí las ofertas y remates.{inferred.length>0?" Confirmé el formato del comodín y sus unidades por caja.":""}</label>}
           </>}
           {order.overflow&&<small className="order-alert">Cantidad fuera del rango de la estrategia.</small>}
           {d.delivery&&d.delivery<day&&<p className="order-alert">Actualiza la fecha de entrega.</p>}

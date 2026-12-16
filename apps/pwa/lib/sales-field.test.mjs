@@ -272,3 +272,29 @@ test("Ritmo con tres días de compra distintos y sin contar notas de crédito",(
  assert.equal(buyingRhythm(profile),4)
  assert.equal(buyingRhythm({...profile,coverage:{recent_complete:false}}),null)
 })
+
+import {orderCatalog,bonusOpportunity} from './sales-field.ts'
+test("Una caja de la campaña concuerda con SEC y formato aunque la marca esté invertida",()=>{
+ const boost={...article,id:5,category:"Licor",name:"ZZ Producto",description:"Pomelo 8° 450 ML (SEC 6)",units_per_box:null}
+ const policy={...qaRules,bonus_label:"Producto ZZ lata 450 cc × 6"}
+ const source={...catalog,items:[article,boost]}
+ const projected=orderCatalog(source,policy)
+ assert.equal(projected.items[1].units_per_box,6)
+ assert.equal(source.items[1].units_per_box,null)
+ assert.equal(bonusFormat(projected.items[1],policy),true)
+ for(const description of ["450 ML (SEC 8)","450 ML","Botella 450 ML (SEC 6)","750 ML (SEC 6)","Pack 450 ml (SEC 6)","Combo 450 ML (SEC 6)"]){
+   const alt=orderCatalog({...catalog,items:[{...boost,description}]},policy).items[0]
+   assert.equal(alt.units_per_box,null)
+   assert.equal(bonusFormat(alt,policy),false)
+ }
+ const base=[{id:1,count:12}]
+ const basket=priceOrder(base,projected,false,at,policy,simulate)
+ assert.equal(basket.rows[0].rate,1)
+ const hint=skip=>bonusOpportunity(projected,basket,policy,simulate,false,skip,at)
+ assert.equal(hint([])?.count,6)
+ assert.equal(hint([5]),null)
+ const result=priceOrder([...base,{id:5,count:6}],projected,false,at,policy,simulate)
+ assert.equal(result.counts.bonus,1)
+ assert.equal(result.rows[0].rate,2)
+ assert.equal(result.rows[1].rate,0)
+})
