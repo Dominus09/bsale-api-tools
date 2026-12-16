@@ -107,6 +107,10 @@ def database():
                 INSERT INTO bsale.products VALUES(3,301,401,'Bebida ejemplo');
                 INSERT INTO bsale.product_types VALUES(3,401,'Bebidas');
             """)
+    with closing(connect()) as conn, conn, conn.cursor() as cur:
+        migration=(Path(__file__).resolve().parents[1]/"sql"/"074_sales_commercial_PROPOSED.sql").read_text()
+        cur.execute(migration)
+        cur.execute(migration)
     return connect
 
 
@@ -320,5 +324,78 @@ def test_quellon_cohorts_and_incomplete_month(service,monkeypatch):
     assert len(rows)==3 and rows[1]["retained"]==1
     assert rows[2]["buyers"]==1 and rows[2]["left"]==1 and rows[2]["added"]==1
     assert rows[2]["gross"]==20800 and rows[2]["net"]==17600
+    assert rows[2]["losses"][0]["id"]==101
+    assert sum(x["buyers"] for x in rows[2]["sectors"].values())==1
     monkeypatch.setattr(svc,"today",lambda:date(2027,1,1))
     assert "gross" not in routes.quellon({"id":1})["months"][-1]
+
+
+def test_daily_orders_isolation_and_totals(service):
+    from backend.services.sales_orders import report
+    seller = {"id": 2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller({"id":1}, "vendedor_1", 2, None)
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""
+          CREATE SCHEMA distribuidora;
+          CREATE TABLE distribuidora.documents(document_id int, number int, seller_id int, client_id int,
+              net_amount numeric, last_synced_at timestamptz, company_id int DEFAULT 3, office_id int DEFAULT 1,
+              document_type_id int DEFAULT 33, state int DEFAULT 0, emission_date timestamp DEFAULT '2026-12-01');
+          CREATE TABLE distribuidora.document_sellers(document_id int,seller_id int);
+          INSERT INTO distribuidora.documents(document_id,number,seller_id,client_id,net_amount)
+          SELECT n,n,85,101,100 FROM generate_series(1,11) n;
+          UPDATE distribuidora.documents SET state=1 WHERE document_id=3;
+          UPDATE distribuidora.documents SET office_id=2 WHERE document_id=4;
+          UPDATE distribuidora.documents SET company_id=1 WHERE document_id=5;
+          UPDATE distribuidora.documents SET document_type_id=6 WHERE document_id=6;
+          UPDATE distribuidora.documents SET emission_date='2026-12-02' WHERE document_id=7;
+          UPDATE distribuidora.documents SET seller_id=80,net_amount=NULL WHERE document_id=8;
+          UPDATE distribuidora.documents SET number=10 WHERE document_id=11;
+          INSERT INTO distribuidora.document_sellers SELECT document_id,seller_id FROM distribuidora.documents;
+          INSERT INTO distribuidora.document_sellers VALUES(9,59),(1,85);
+        """)
+    mine = report(seller)["items"]
+    assert len(mine)==1 and mine[0]["orders"]==2 and mine[0]["customers"]==1
+    assert mine[0]["net"]==200 and [r["number"] for r in mine[0]["details"]]==[2,1]
+    team = report({"id":1}, management=True)
+    assert team["excluded"]==3 and team["items"][1]["net"] is None
+    assert all("details" not in item for item in team["items"])
+
+
+def test_commercial_plan_and_notes(service,monkeypatch):
+    from backend.services import sales_commercial as crm, sales_attention as visit, sales_client_tools
+    seller={"id":2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller({"id":1},"vendedor_1",2,None)
+    jid=svc.start_today(seller,DAY)["journey"]["id"]
+    current=next(x for x in svc.get_today(seller)["items"] if x["client_bsale_id"]==101).get("attention") or {}
+    body=visit.AttentionInput(expected_date=DAY,status="done",expected_status=current.get("status"),reason="Tiene stock",note="Llamar")
+    visit.record(seller,jid,101,body)
+    assert any(x["note"]=="Llamar" for x in sales_client_tools.profile(seller,101)["history"])
+    plan=crm.Plan(day=DAY,revision=0,net_goal=1000,client_goal=7,focus="Sidra",offers="Oferta")
+    assert crm.manage({"id":1},"vendedor_1",plan)["revision"]==1
+    with pytest.raises(HTTPException) as exc:
+        crm.manage({"id":1},"vendedor_1",plan)
+    assert exc.value.status_code==409
+    result=crm.results(seller)
+    assert result["expected"]==0 and result["plan"]["focus"]=="Sidra"
+    monkeypatch.setattr(svc,"today",lambda:date(2026,12,10))
+    assert crm.results(seller)["plan"]["focus"]==""
+    assert crm.results(seller)["plan"]["net_goal"]==1000
+
+
+def test_closed_history_and_decline_order(service):
+    from backend.services import sales_client_tools as crm
+    seller={"id":2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller({"id":1},"vendedor_1",2,None)
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO bsale_raw.documents VALUES
+            (3,1,80,101,6,'2026-12-01',0,NULL,999999,'{"netAmount":900000}',80)""")
+    rows=crm.portfolio(seller,sort="value")["items"]
+    assert rows[0]["client_id"]==101 and rows[0]["net_history"]==179000
+    assert rows[0]["last_net"]==100000
+    assert crm.portfolio(seller,sort="drop")["items"][0]["decline"]==1000
+    assert crm.profile(seller,101)["stats"]["last_purchase"]==date(2026,10,1)
+    summary=crm.route_summary(seller)["items"]
+    assert summary[101]["net"]==100000 and 104 not in summary

@@ -22,10 +22,90 @@ async function request<T=State>(path:string,init?:RequestInit):Promise<T>{
 
 type Month = {
   month:string; closed:number; expected:number; buyers?:number; gross?:number; net?:number|null
+  sectors?:Record<string,{buyers:number;gross:number;net:number|null}>
+  losses?:{id:number;name:string;route:string|null;sector:string;stopped:boolean;gross:number;net:number|null}[]
   retained?:number; left?:number; added?:number
 }
 const pesos = new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0})
 const monthName = new Intl.DateTimeFormat("es-CL",{month:"long",year:"numeric",timeZone:"UTC"})
+
+type Plan={revision:number;day:string;net_goal:number|null;client_goal:number|null;offers:string;focus:string}
+function PlanEditor({sellers}:{sellers:SellerRow[]}){
+  const [code,select]=useState("")
+  const [plan,set]=useState<Plan|null>(null)
+  const [message,notify]=useState("")
+  const [busy,lock]=useState(false)
+  const [revision,reload]=useState(0)
+  const path="/plan/"+encodeURIComponent(code)
+  useEffect(()=>{
+    set(null);notify("")
+    if(!code)return
+    const ctrl=new AbortController()
+    void request<Plan|null>(path,{signal:ctrl.signal}).then(p=>{
+      if(ctrl.signal.aborted)return
+      set(p)
+      if(!p)notify("Pendiente de habilitar con la migración 074.")
+    }).catch(()=>{if(!ctrl.signal.aborted)notify("No se pudo cargar el plan.")})
+    return ()=>ctrl.abort()
+  },[code,path,revision])
+  async function save(f:FormData){
+    if(!plan||busy)return
+    lock(true);notify("")
+    const body={...plan,net_goal:Number(f.get("net"))||null,client_goal:Number(f.get("clients"))||null,focus:f.get("focus"),offers:f.get("offers")}
+    try{
+      set(await request<Plan>(path,{method:"PUT",body:JSON.stringify(body)}))
+      notify("Plan publicado.")
+    }catch(e){notify(e instanceof Error?e.message:"No se confirmó la publicación.")}
+    finally{lock(false)}
+  }
+  const field="block w-full rounded-md border p-2 bg-background"
+  return <Card><CardHeader><CardTitle>Metas y publicaciones comerciales</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
+    <select className={field} aria-label="Vendedor" disabled={busy} value={code} onChange={e=>{set(null);select(e.target.value)}}>
+      <option value="">Selecciona un vendedor</option>{sellers.map(s=><option key={s.code} value={s.code}>{s.name}</option>)}
+    </select>
+    {plan&&<form key={code+plan.revision} onSubmit={e=>{e.preventDefault();void save(new FormData(e.currentTarget))}} className="grid gap-3 md:grid-cols-2">
+      <label>Meta neta del mes · CLP<input type="number" name="net" min={1} max={1e12} className={field} defaultValue={plan.net_goal??""}/></label>
+      <label>Meta de clientes del mes<input type="number" name="clients" min={1} max={100000} className={field} defaultValue={plan.client_goal??""}/></label>
+      <label>Foco hasta el domingo<textarea name="focus" maxLength={1500} className={field} defaultValue={plan.focus}/></label>
+      <label>Ofertas hasta el domingo<textarea name="offers" maxLength={1500} className={field} defaultValue={plan.offers}/></label>
+      <Button disabled={busy} type="submit">Publicar para este vendedor</Button>
+    </form>}
+    {message&&<p role="status">{message}</p>}
+    {code&&<Button disabled={busy} variant="outline" onClick={()=>reload(n=>n+1)}>Recargar plan</Button>}
+  </CardContent></Card>
+}
+
+type DailyOrders={date:string;excluded:number;items:{code:string;orders:number;customers:number;net:number|null;synced:string|null}[]}
+function OrderPanel({sellers}:{sellers:SellerRow[]}){
+  const [data,set]=useState<DailyOrders|null>(null)
+  const [error,fail]=useState(false)
+  const [rev,reload]=useState(0)
+  useEffect(()=>{
+    let last:AbortController|undefined
+    function read(){
+      if(document.hidden)return
+      last?.abort()
+      const c=new AbortController()
+      last=c
+      void request<DailyOrders>("/orders",{signal:c.signal}).then(v=>{
+        if(!c.signal.aborted){set(v);fail(false)}
+      }).catch(()=>{if(!c.signal.aborted){set(null);fail(true)}})
+    }
+    read()
+    const timer=setInterval(read,60000)
+    document.addEventListener("visibilitychange",read)
+    return ()=>{last?.abort();clearInterval(timer);document.removeEventListener("visibilitychange",read)}
+  },[rev])
+  return <Card><CardHeader><CardTitle className="flex items-center justify-between">Pedidos de hoy · Bodega Central<Button variant="outline" onClick={()=>reload(n=>n+1)}>Actualizar OC</Button></CardTitle></CardHeader>
+  <CardContent className="space-y-3 text-sm">
+    {data?<><div className="overflow-x-auto"><table className="w-full text-right tabular-nums">
+    <thead><tr><th className="text-left">Vendedor</th><th>OC</th><th>Clientes únicos</th><th>Neto en pedidos</th><th>Última OC sincronizada</th></tr></thead>
+    <tbody>{data.items.map(r=><tr key={r.code} className="border-b"><td className="py-2 text-left">{sellers.find(s=>s.code===r.code)?.name??r.code}</td><td>{r.orders}</td><td>{r.customers}</td><td>{r.net==null?"Sin neto":pesos.format(r.net)}</td><td>{r.synced?new Date(r.synced).toLocaleTimeString("es-CL",{timeZone:"America/Santiago"}):"—"}</td></tr>)}</tbody>
+    <tfoot><tr className="font-bold"><td className="text-left">Equipo</td><td>{data.items.reduce((n,r)=>n+r.orders,0)}</td><td>—</td><td>{data.items.some(r=>r.net==null)?"Incompleto":pesos.format(data.items.reduce((n,r)=>n+(r.net??0),0))}</td><td/></tr></tfoot>
+    </table></div>
+    <p className="text-muted-foreground">{data.date} · OC 33 activas por emisión. Consulta cada minuto sobre datos sincronizados. Se excluyen {data.excluded} registros fuera del equipo o sin atribución única. No suma facturación.</p></>:<p>{error?"No se pudo consultar pedidos.":"Consultando pedidos…"}</p>}
+  </CardContent></Card>
+}
 
 function QuellonPanel({date}:{date:string}){
   const [months,setMonths]=useState<Month[]>([])
@@ -67,10 +147,17 @@ function QuellonPanel({date}:{date:string}){
           <div className="my-3 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true"><div className="h-full rounded-full bg-primary" style={{width:Math.max(0,(amount??0)/peak)*100+"%"}}/></div>
           <strong className="text-sm">{m.buyers} clientes con compra</strong>
           {m.retained!=null&&<p className="mt-1 text-xs leading-5 text-muted-foreground">{m.retained} repitieron · {m.left} dejaron de comprar este mes · {m.added} compraron sin compra el mes anterior</p>}
+          {Object.entries(m.sectors??{}).map(([label,row])=><p className="mt-2 text-xs" key={label}>{label} · {row.buyers} clientes · {row[metric]==null?"Sin monto":pesos.format(row[metric]!)}</p>)}
+          {m.losses&&<details className="mt-3 text-sm"><summary className="cursor-pointer">Caídas frente al mes anterior</summary>
+            {m.losses.filter(l=>(l[metric]??0)>0).sort((a,b)=>(b[metric]??0)-(a[metric]??0)).map(l=><div key={l.id} className="border-b py-2">
+              <strong>{l.name}</strong> · {pesos.format(-l[metric]!)}
+              <p className="text-xs">{l.sector} · {l.route||"Sin ruta"} · {l.stopped?"Sin compra":"Compró menos en monto"}</p>
+            </div>)}
+          </details>}
           </>}
         </article>
       })}</div>
-      <p className="text-xs leading-5 text-muted-foreground">Comuna actual del cliente en Bsale. Montos después de notas de crédito por fecha de emisión. Solo se comparan meses consecutivos conciliados. Los clientes se cuentan por boletas y facturas.</p>
+      <p className="text-xs leading-5 text-muted-foreground">Comuna actual en Bsale. Sector según el rutero activo o ciudad de Bsale. Las caídas se calculan sobre compradores del mes anterior. Montos después de notas de crédito por fecha de emisión. Solo se comparan meses consecutivos conciliados. Los clientes se cuentan por boletas y facturas.</p>
     </CardContent>
   </Card>
 }
@@ -136,6 +223,8 @@ export default function SalesManagement(){
     {state?<><div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>
+    {state.can_assign&&<PlanEditor sellers={state.items}/>}
+    {state.can_assign&&<OrderPanel sellers={state.items}/>}
     {state.can_assign&&!loading&&<QuellonPanel date={state.date}/>}
     {state.can_assign&&<div className="grid gap-4 lg:grid-cols-2">
       <Card><CardHeader><CardTitle>Erick · Achao y Curaco de Vélez</CardTitle></CardHeader>

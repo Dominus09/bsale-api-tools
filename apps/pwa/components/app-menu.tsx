@@ -6,7 +6,8 @@ import { useEffect, useState } from "react"
 import { createPortal } from "react-dom"
 import { usePathname } from "next/navigation"
 import { getSessionEmail, logoutAndRedirect } from "@/lib/auth"
-import { getActiveModuleId, moduleLabel, setActiveModuleId } from "@/lib/modules"
+import {fetchMe} from "@/lib/api"
+import { modulesForProfiles, getActiveModuleId, moduleLabel, setActiveModuleId } from "@/lib/modules"
 import { useLocalTools } from "@/components/local-tools-context"
 import { OfflineStatusIndicator } from "@/components/offline-status-indicator"
 
@@ -36,6 +37,14 @@ export function AppMenu() {
   const [moduleName, setModuleName] = useState("Operativa")
   const [mounted, setMounted] = useState(false)
   const { tools, requestAction } = useLocalTools()
+  const [multiple,setMultiple]=useState(false)
+  const inSales=pathname?.startsWith("/vendedores")
+  useEffect(()=>{
+    if(!inSales||!open)return
+    let live=true
+    void fetchMe().then(me=>{if(live)setMultiple(modulesForProfiles(me.profiles).length>1)}).catch(()=>{if(live)setMultiple(false)})
+    return ()=>{live=false}
+  },[inSales,open])
   const inChofer = pathname?.startsWith("/despachos")
 
   useEffect(() => {
@@ -116,7 +125,7 @@ export function AppMenu() {
                   <p className="drawer-profile">Módulo activo · {moduleName}</p>
                 </section>
 
-                <section className="drawer-section">
+                {(!inSales||multiple)&&<section className="drawer-section">
                   <h3>Navegación</h3>
                   <div className="drawer-actions">
                     <AppLink
@@ -148,7 +157,7 @@ export function AppMenu() {
                       </Link>
                     ) : null}
                   </div>
-                </section>
+                </section>}
 
                 {inChofer ? (
                   <section className="drawer-section">
@@ -229,7 +238,7 @@ export function AppMenu() {
 
   return (
     <div className="topbar-actions">
-      <OfflineStatusIndicator />
+      {inChofer && <OfflineStatusIndicator />}
       <button
         type="button"
         className="icon-btn"
