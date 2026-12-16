@@ -5,7 +5,7 @@ import {read,save,sameLogin,type Login} from "@/lib/sales-storage"
 import {santiagoDay} from "@/lib/sales-field"
 
 type Pack={catalog:FieldCatalog;portfolio:SalesPortfolio;at:number}
-const Field=createContext<{pack:Pack|null;login:Login|null;status:string;publications:SalesPublications|null;client:number;choose:(n:number)=>void;refresh:()=>void}>({
+const Field=createContext<{agenda?:SalesToday|null;pack:Pack|null;login:Login|null;status:string;publications:SalesPublications|null;client:number;choose:(n:number)=>void;refresh:()=>void}>({
   pack:null,login:null,status:"",publications:null,client:0,choose:()=>{},refresh:()=>{}
 })
 export const useField=()=>useContext(Field)
@@ -78,14 +78,14 @@ export function FieldProvider({login,day,online,children}:{login:Login|null;day:
     return ()=>{ctrl.abort();clearInterval(timer)}
   },[login,seller,date,online,rev,journey])
   useEffect(()=>{
-    setPublications(null)
-    if(!login||!seller||!date)return
+    if(!login||!seller||!date){setPublications(null);return}
     const ctrl=new AbortController()
     const valid=()=>!ctrl.signal.aborted&&sameLogin(login)
     const key="publications:"+seller
     async function load(){
       const copy=await read<SalesPublications>(login!,key).catch(()=>null)
-      if(valid()&&copy?.seller===seller)setPublications(copy)
+      if(valid()&&copy?.seller===seller)setPublications(current=>
+        current?.seller===seller&&current.date===date?current:copy)
       if(!online)return
       try{
         const data=await getSalesPublications(ctrl.signal)
@@ -103,7 +103,7 @@ export function FieldProvider({login,day,online,children}:{login:Login|null;day:
     return ()=>{ctrl.abort();clearInterval(timer)}
   },[login,seller,date,online,rev])
   const current=pack?.catalog.seller===seller&&pack?.catalog.date===date?pack:null
-  return <Field.Provider value={{login,pack:current,status,publications:publications?.seller===seller?publications:null,client,choose,refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
+  return <Field.Provider value={{login,agenda:day,pack:current,status,publications:publications?.seller===seller?publications:null,client,choose,refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
 }
 export function Preparation(){
   const {status,refresh,pack}=useField()
