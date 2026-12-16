@@ -38,9 +38,9 @@ try {
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
       if(path.endsWith("/clients"))return Response.json({date,coverage,items:[{client_id:42,display_name:client.display_name,city:client.city},{client_id:43,display_name:"QA Ruta",city:"Quellón"}],has_more:false})
       if(path.endsWith("/clients/42"))return Response.json({date})
-      if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,prices_at:new Date().toISOString(),melinka:[42],items:[
+      if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,price_source:"raw-v2",melinka:[42],items:[
         {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
-         api_fetched_at:new Date().toISOString(),route_price:710,island_price:970}]})
+         route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970}]})
       if(path.endsWith("/attention")){
         localStorage.setItem("writes",String(Number(localStorage.getItem("writes"))+1))
         localStorage.setItem("confirmed",JSON.stringify({status:JSON.parse(init.body).status,recorded_at:new Date().toISOString()}))
@@ -62,7 +62,7 @@ try {
   await page.locator('.sales-drawer a[href="#catalog"]').click()
   await page.locator(".products .shot").first().click()
   assert.equal(await page.evaluate(()=>window.copied),"0012345678901")
-  await page.getByText(/710/).first().waitFor()
+  await page.getByText(/735/).first().waitFor()
   await page.getByLabel("Cliente para cotizar").selectOption("42")
   await page.getByText(/970/).first().waitFor()
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
@@ -71,7 +71,7 @@ try {
   await open("/despachos")
   await page.getByText("Ruta QA",{exact:true}).waitFor()
   await page.locator(".sales-grid button").filter({hasText:"Catálogo"}).click()
-  await page.getByText(/710/).first().waitFor()
+  await page.getByText(/735/).first().waitFor()
   await page.getByLabel("Cliente para cotizar").selectOption("42")
   await page.getByRole("button",{name:"+ Agregar",exact:true}).click()
   const drawer=()=>page.getByRole("dialog",{name:"Borrador del pedido"})

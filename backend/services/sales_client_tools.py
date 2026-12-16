@@ -161,13 +161,17 @@ def profile(user,client_id):
         if products:
             cur.execute("SELECT to_regclass('bsale.catalog_view') IS NOT NULL AS ready")
             if cur.fetchone()["ready"]:
-                cur.execute("""SELECT v.bsale_id, v.units_per_box, vp.price_gross,
+                cur.execute("""SELECT v.bsale_id, v.units_per_box, vp.variant_value_with_taxes AS price_gross,
                     (SELECT min(cv.image_url) FROM bsale.catalog_view cv WHERE cv.variant_id=v.bsale_id
                      AND cv.image_url='https://cat.quillotana.cl/products/'||trim(v.bar_code)||'.webp') AS photo,
                     CASE WHEN s.api_fetched_at BETWEEN now()-interval '2 hours' AND now()
                          THEN s.quantity_available END AS available
-                    FROM bsale.variants v LEFT JOIN bsale.variant_prices vp
+                    FROM bsale.variants v LEFT JOIN bsale_raw.variant_prices vp
                         ON vp.company_id=3 AND vp.variant_id=v.bsale_id AND vp.price_list_id=%s
+                AND vp.missing_since IS NULL
+                AND vp.api_fetched_at BETWEEN now()-interval '24 hours' AND now()
+                AND EXISTS (SELECT 1 FROM bsale_raw.price_lists pl WHERE pl.company_id=3
+                    AND pl.bsale_id=vp.price_list_id AND pl.state=0 AND pl.missing_since IS NULL)
                     LEFT JOIN bsale_raw.stocks s ON s.company_id=3 AND s.variant_id=v.bsale_id AND s.office_id=1
                     WHERE v.company_id=3 AND v.bsale_id=ANY(%s)""",(16 if (item["city"] or "").strip().lower()=="melinka" else 13, [p["variant_id"] for p in products]))
                 extra={r["bsale_id"]:r for r in cur.fetchall()}

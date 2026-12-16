@@ -91,35 +91,28 @@ def results(user):
         return {**cur.fetchone(), "expected":day.day-1, "date":day, "plan":plan(cur,code,day)}
 
 
-def route_prices_at(cur):
-    cur.execute("""SELECT max(finished_at) AS refreshed FROM bsale.sync_runs
-        WHERE job='sync_bsale_route_prices' AND status='success'
-          AND to_jsonb(companies_processed) @> '[3]'::jsonb
-          AND finished_at BETWEEN now()-interval '24 hours' AND now()""")
-    return cur.fetchone()["refreshed"]
-
-
 def catalog(user, query):
     with client_scope(user) as (conn,_,day), conn.cursor(cursor_factory=RealDictCursor) as cur:
         term = "%"+query.strip()+"%"
         cur.execute("""SELECT v.bsale_id AS id,p.name,t.name AS category,v.description,v.code,
                 v.units_per_box, s.api_fetched_at,
                 (SELECT min(cv.image_url) FROM bsale.catalog_view cv WHERE cv.variant_id=v.bsale_id
-                 AND cv.image_url='https://cat.quillotana.cl/products/'||trim(v.bar_code)||'.webp') AS photo, route.price_gross AS route_price,
+                 AND cv.image_url='https://cat.quillotana.cl/products/'||trim(v.bar_code)||'.webp') AS photo, route.variant_value_with_taxes AS route_price,
                 CASE WHEN s.api_fetched_at BETWEEN now()-interval '2 hours' AND now()
                      THEN s.quantity_available END AS available
             FROM bsale.variants v JOIN bsale.products p ON p.company_id=3 AND p.bsale_id=v.product_id
             JOIN bsale_raw.variants rv ON rv.company_id=3 AND rv.bsale_id=v.bsale_id
             LEFT JOIN bsale.product_types t ON t.company_id=3 AND t.bsale_id=p.product_type_id
-            LEFT JOIN bsale.variant_prices route ON route.company_id=3 AND route.variant_id=v.bsale_id AND route.price_list_id=13
+            LEFT JOIN bsale_raw.variant_prices route ON route.company_id=3 AND route.variant_id=v.bsale_id AND route.price_list_id=13
+                AND route.missing_since IS NULL
+                AND route.api_fetched_at BETWEEN now()-interval '24 hours' AND now()
+                AND EXISTS (SELECT 1 FROM bsale_raw.price_lists pl WHERE pl.company_id=3
+                    AND pl.bsale_id=route.price_list_id AND pl.state=0 AND pl.missing_since IS NULL)
             LEFT JOIN bsale_raw.stocks s ON s.company_id=3 AND s.office_id=1 AND s.variant_id=v.bsale_id
             WHERE v.company_id=3 AND rv.state=0 AND rv.missing_since IS NULL
               AND concat_ws(' ',p.name,v.description,v.code,v.bar_code) ILIKE %s
             ORDER BY p.name,v.description,v.bsale_id LIMIT 51""",(term,))
         items = cur.fetchall()
-        if not route_prices_at(cur):
-            for row in items:
-                row["route_price"] = None
         return {"items": items[:50], "more":len(items)>50}
 
 
@@ -138,8 +131,9 @@ def field_catalog(user):
             )
             SELECT v.bsale_id AS id,p.name,t.name AS category,v.description,v.code,
                    v.bar_code,v.units_per_box,s.api_fetched_at,photos.image_url AS photo,
-                   route.price_gross AS route_price,route.price_net AS route_net,
-                   island.price_gross AS island_price,island.price_net AS island_net,
+                   route.api_fetched_at AS route_at,island.api_fetched_at AS island_at,
+                   route.variant_value_with_taxes AS route_price,route.variant_value AS route_net,
+                   island.variant_value_with_taxes AS island_price,island.variant_value AS island_net,
                    CASE WHEN s.api_fetched_at BETWEEN now()-interval '2 hours' AND now()
                         THEN s.quantity_available END AS available
             FROM bsale.variants v
@@ -148,17 +142,21 @@ def field_catalog(user):
             LEFT JOIN bsale.product_types t ON t.company_id=3 AND t.bsale_id=p.product_type_id
             LEFT JOIN photos ON photos.variant_id=v.bsale_id
                 AND photos.image_url='https://cat.quillotana.cl/products/'||trim(v.bar_code)||'.webp'
-            LEFT JOIN bsale.variant_prices route ON route.company_id=3
+            LEFT JOIN bsale_raw.variant_prices route ON route.company_id=3
                 AND route.variant_id=v.bsale_id AND route.price_list_id=13
-            LEFT JOIN bsale.variant_prices island ON %s AND island.company_id=3
+                AND route.missing_since IS NULL
+                AND route.api_fetched_at BETWEEN now()-interval '24 hours' AND now()
+                AND EXISTS (SELECT 1 FROM bsale_raw.price_lists pl WHERE pl.company_id=3
+                    AND pl.bsale_id=route.price_list_id AND pl.state=0 AND pl.missing_since IS NULL)
+            LEFT JOIN bsale_raw.variant_prices island ON %s AND island.company_id=3
                 AND island.variant_id=v.bsale_id AND island.price_list_id=16
+                AND island.missing_since IS NULL
+                AND island.api_fetched_at BETWEEN now()-interval '24 hours' AND now()
+                AND EXISTS (SELECT 1 FROM bsale_raw.price_lists pl WHERE pl.company_id=3
+                    AND pl.bsale_id=island.price_list_id AND pl.state=0 AND pl.missing_since IS NULL)
             LEFT JOIN bsale_raw.stocks s ON s.company_id=3 AND s.office_id=1 AND s.variant_id=v.bsale_id
             WHERE v.company_id=3 AND rv.state=0 AND rv.missing_since IS NULL
             ORDER BY p.name,v.description,v.bsale_id
         """, (bool(island),))
         items = cur.fetchall()
-        refreshed = route_prices_at(cur)
-        if not refreshed:
-            for row in items:
-                row.update(route_price=None, route_net=None, island_price=None, island_net=None)
-        return {"seller": code, "date": day, "melinka": island, "items": items, "prices_at": refreshed}
+        return {"seller": code, "date": day, "melinka": island, "items": items, "price_source": "raw-v2"}

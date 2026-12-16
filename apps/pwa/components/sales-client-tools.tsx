@@ -48,13 +48,14 @@ export function SalesProfile({id,onBack}:{id:number;onBack:()=>void}){
     return rows.length?rows.map(p=>{
       const entry=pack?.catalog.items.find(v=>v.id===p.variant_id)
       const island=profile?.client.city?.trim().toLowerCase()==="melinka"
-      const grossPrice=now-Date.parse(pack?.catalog.prices_at||"")<86400000?(island?entry?.island_price:entry?.route_price):null
+      const age=now-Date.parse((island?entry?.island_at:entry?.route_at)||"")
+      const grossPrice=age>=0&&age<86400000?(island?entry?.island_price:entry?.route_price):null
       return <article key={p.variant_id} style={{borderTop:"1px solid var(--border)",padding:"10px 0"}}>
       <CopyProduct code={entry?.bar_code}>
       <ProductPhoto url={p.photo}/><small className="muted">{p.product_type||"Tipo no disponible"}</small>
       <strong>{p.product_name||p.variant||"Producto sin nombre registrado"}</strong>{" "}{p.variant}
       <small title={p.sku||""} className="muted">{p.purchases} {p.purchases===1?"compra":"compras"} · {Number(p.units).toLocaleString("es-CL")} un. · {fmt(p.last_purchase)}</small>
-      <small>{p.units_per_box?p.units_per_box+" un./caja · ":""}{cached||p.available==null?"Stock por confirmar":units(p.available,p.units_per_box)+" BC"}{grossPrice!=null?(island?" · Melinka":" · Ruta/Web")+" bruto "+money(grossPrice):" · Precio por confirmar"}</small>
+      <small>{p.units_per_box?p.units_per_box+" un./caja · ":""}{cached||p.available==null?"Stock por confirmar":units(p.available,p.units_per_box)+" BC"}{grossPrice!=null?(island?" · Melinka":" · Ruta Facturas")+" bruto "+money(grossPrice):" · Precio por confirmar"}</small>
       </CopyProduct>
     </article>}):<p className="muted">No hay productos que cumplan este criterio en el historial consultado.</p>
   }
