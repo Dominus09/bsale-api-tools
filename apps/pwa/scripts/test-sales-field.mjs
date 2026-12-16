@@ -29,8 +29,14 @@ try {
     const today=()=>({date,seller,planned:1,attention_enabled:true,journey:{id:10,started_at:new Date().toISOString()},
       items:[{...client,attention:JSON.parse(localStorage.getItem("confirmed")||"null")}]})
     window.fetch=async (input,init)=>{
-      const path=new URL(input.url||input,location.href).pathname
+      const url=new URL(input.url||input,location.href)
+      const path=url.pathname
       if(path==="/product-photo"&&navigator.onLine){
+        const code=url.searchParams.get("code")
+        const key="photo-"+code
+        localStorage.setItem(key,String(Number(localStorage.getItem(key))+1))
+        if(code?.startsWith("fail"))return new Response(null,{status:502})
+        if(code==="missing")return new Response(null,{status:404})
         const canvas=document.createElement("canvas")
         canvas.width=canvas.height=4
         const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/webp"))
@@ -47,7 +53,11 @@ try {
       if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,price_source:"raw-v2",melinka:[42],items:[
         {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
          route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970},
-        {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:0}]})
+        ...Array.from({length:12},(_,i)=>({id:100+i,name:"Error QA "+i,photo:"https://cat.quillotana.cl/products/fail"+i+".webp",available:1})),
+        {id:90,name:"Sin foto QA",photo:"https://cat.quillotana.cl/products/missing.webp",available:1},
+        {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:1},
+        {id:3,name:"Agotado QA",photo:"https://cat.quillotana.cl/products/zero.webp",available:0},
+        {id:4,name:"Stock desconocido QA",photo:"https://cat.quillotana.cl/products/unknown.webp",available:null} ]})
       if(path.endsWith("/attention")){
         localStorage.setItem("writes",String(Number(localStorage.getItem("writes"))+1))
         localStorage.setItem("confirmed",JSON.stringify({status:JSON.parse(init.body).status,recorded_at:new Date().toISOString()}))
@@ -68,7 +78,17 @@ try {
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#catalog"]').click()
   await page.getByText("Descargar fotos sin conexión",{exact:true}).click()
-  await page.getByText(/Listas para usar sin señal/).waitFor()
+  await page.getByText(/1 de 14 fotos guardadas · 13 pendientes · 12 con error · 1 no disponibles · Reintenta/).waitFor()
+  assert.equal(await page.evaluate(()=>localStorage.getItem("photo-987654")),"1")
+  assert.equal(await page.evaluate(()=>localStorage.getItem("photo-zero")),null)
+  assert.equal(await page.evaluate(()=>localStorage.getItem("photo-unknown")),null)
+  await page.getByText("Descargar fotos sin conexión",{exact:true}).click()
+  await page.getByText(/1 de 14 fotos guardadas · 13 pendientes · 12 con error · 1 no disponibles · Reintenta/).waitFor()
+  assert.equal(await page.evaluate(()=>localStorage.getItem("photo-987654")),"1")
+  await page.waitForFunction(()=>localStorage.getItem("photo-fail11")==="2")
+  await page.getByText("Descargar fotos sin conexión",{exact:true}).waitFor()
+  assert.equal(await page.evaluate(()=>localStorage.getItem("photo-987654")),"1")
+  console.log("PASS stocked photo scope, 12 failures, missing photo, resume without duplicate download")
   await page.locator(".products .shot").first().click()
   assert.equal(await page.evaluate(()=>window.copied),"0012345678901")
   await page.getByText(/735/).first().waitFor()
@@ -83,7 +103,7 @@ try {
   await page.getByText(/735/).first().waitFor()
   await page.getByLabel("Cliente para cotizar").selectOption("42")
   await page.getByText("Con stock y precio",{exact:true}).click()
-  const photo=page.locator(".products img").first()
+  const photo=page.locator('.products img[src*="987654"]')
   await photo.scrollIntoViewIfNeeded()
   await photo.evaluate(img=>img.decode())
   assert.equal(await photo.evaluate(img=>img.naturalWidth),4)
