@@ -1,6 +1,6 @@
 """Read-only consolidated available stock for the barcode-based logistics master.
 
-Legacy bsale.stocks is synchronized for all active Bsale companies.
+Use RAW V2 exclusively, including auxiliary offices.
 Do not combine RAW + legacy, subtract reservations again or join by variant ID alone.
 """
 from __future__ import annotations
@@ -11,20 +11,20 @@ from fastapi import HTTPException
 # existing stock sync reconciles this composite key. Group BEFORE joining the
 # master to avoid fan-out from companies, branches, or product mappings.
 STOCK_CTE = """
-WITH company_barcode_stock AS (
+WITH company_barcode_stock AS MATERIALIZED (
     SELECT BTRIM(v.bar_code) AS stock_barcode,
            s.company_id,
            SUM(s.quantity_available) AS available_units,
            COUNT(*) AS stock_rows,
            COUNT(s.quantity_available) AS known_rows,
            COUNT(DISTINCT s.variant_id) AS variants_with_stock_rows,
-           MAX(s.updated_at) AS stock_updated_at
-    FROM bsale.stocks s
+           MAX(s.api_fetched_at) AS stock_updated_at
+    FROM bsale_raw.stocks s
     JOIN bsale.companies c ON c.company_id = s.company_id AND c.active = TRUE
-    JOIN bsale.variants v ON v.company_id = s.company_id AND v.bsale_id = s.variant_id
-    WHERE NULLIF(BTRIM(v.bar_code), '') IS NOT NULL
+    JOIN bsale_raw.variants v ON v.company_id = s.company_id AND v.bsale_id = s.variant_id
+    WHERE v.state = 0 AND v.missing_since IS NULL AND NULLIF(BTRIM(v.bar_code), '') IS NOT NULL
     GROUP BY BTRIM(v.bar_code), s.company_id
-), consolidated_stock AS (
+), consolidated_stock AS MATERIALIZED (
     SELECT stock_barcode,
            SUM(available_units) AS stock_consolidated,
            COUNT(*) FILTER (WHERE known_rows > 0) AS stock_companies,
@@ -64,9 +64,9 @@ def stock_coverage(cur, company_ids: list[int] | None) -> dict:
     cur.execute("""
         SELECT c.company_id,
                COUNT(s.quantity_available) AS known_stock_rows,
-               MAX(s.updated_at) AS last_stock_sync
+               MAX(s.api_fetched_at) AS last_stock_sync
         FROM bsale.companies c
-        LEFT JOIN bsale.stocks s ON s.company_id = c.company_id
+        LEFT JOIN bsale_raw.stocks s ON s.company_id = c.company_id
         WHERE c.active = TRUE
         GROUP BY c.company_id
         ORDER BY c.company_id
@@ -79,6 +79,7 @@ def stock_coverage(cur, company_ids: list[int] | None) -> dict:
         "companies_total": len(active_ids),
         "companies_with_data": len(known),
         "latest_sync_at": max(timestamps).isoformat() if timestamps else None,
-        "source": "bsale.stocks.quantity_available",
-        "scope": "all_active_companies_all_offices",
+        "source": "bsale_raw.stocks.quantity_available",
+        "company_ids_with_data": [int(r[0]) for r in known],
+        "scope": "raw_v2_all_offices",
     }

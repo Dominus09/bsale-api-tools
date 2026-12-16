@@ -152,18 +152,18 @@ export default function MaestroLogisticoPage() {
   const [filterType, setFilterType] = useState(FILTER_ALL_TYPES)
   const [filterPhoto, setFilterPhoto] = useState<ProductPhotoFilter>("all")
   const [filterStock, setFilterStock] = useState<ProductStockFilter>("all")
-  const [stockInventory, setStockInventory] = useState<ProductStockInventoryStatus | null>(null)
+  const [stockInventory, setStockInventory] = useState<(ProductStockInventoryStatus & { company_ids_with_data?: number[] }) | null>(null)
   const [productTypes, setProductTypes] = useState<string[]>([])
   const [typesLoading, setTypesLoading] = useState(true)
   const [typesError, setTypesError] = useState("")
-  const [inventory, setInventory] = useState<ProductPhotoInventoryStatus | null>(null)
+  const [inventory, setInventory] = useState<(ProductPhotoInventoryStatus & { stale?: boolean }) | null>(null)
   const [listRevision, setListRevision] = useState(0)
   const [searchInput, setSearchInput] = useState("")
   const [debouncedSearch, setDebouncedSearch] = useState("")
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState(50)
   const [photoProduct, setPhotoProduct] = useState<ProductMasterRow | null>(null)
-  const [photoAccess, setPhotoAccess] = useState(false)
+  const [photoAccess, setPhotoAccess] = useState<boolean | null>(null)
   const [palletRows, setPalletRows] = useState<Record<number, ProductPalletData>>({})
   const [palletReady, setPalletReady] = useState(false)
   const [palletWrites, setPalletWrites] = useState(false)
@@ -173,7 +173,7 @@ export default function MaestroLogisticoPage() {
   const [palletSaving, setPalletSaving] = useState<number | null>(null)
   useEffect(() => {
     let active = true
-    void getAuthMe().then(me => { if (active) setPhotoAccess(me.management_access === true && (!me.apps || me.apps.includes("erp"))) }).catch(() => undefined)
+    void getAuthMe().then(me => { if (active) setPhotoAccess(me.management_access === true && (!me.apps || me.apps.includes("erp"))) }).catch(() => { if (active) setPhotoAccess(false) })
     return () => { active = false }
   }, [])
   const [total, setTotal] = useState(0)
@@ -291,6 +291,7 @@ export default function MaestroLogisticoPage() {
   }, [debouncedSearch, filterLogisticsIncomplete, filterSupplierId, filterType, filterPhoto, filterStock, pageSize, photoAccess])
 
   useEffect(() => {
+    if (photoAccess === null) return
     let cancelled = false
     const controller = new AbortController()
     async function load() {
@@ -312,10 +313,7 @@ export default function MaestroLogisticoPage() {
       } catch (e) {
         if (!cancelled) {
           setError(e instanceof Error ? e.message : "No se pudieron cargar los productos")
-          setInventory(null)
-          setStockInventory(null)
-          setRows([])
-          setTotal(0)
+          // Preserve the last successful page read-only until a retry succeeds.
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -326,7 +324,7 @@ export default function MaestroLogisticoPage() {
       cancelled = true
       controller.abort()
     }
-  }, [filterQueryParams, page, pageSize, listRevision])
+  }, [filterQueryParams, page, pageSize, listRevision, photoAccess])
 
   useEffect(() => {
     let cancelled = false
@@ -473,8 +471,8 @@ export default function MaestroLogisticoPage() {
 
   const pageFrom = total === 0 ? 0 : page * pageSize + 1
   const pageTo = Math.min((page + 1) * pageSize, total)
-  const canPrev = page > 0 && !loading
-  const canNext = !loading && (page + 1) * pageSize < total
+  const canPrev = !error && page > 0 && !loading
+  const canNext = !error && !loading && (page + 1) * pageSize < total
   const selectDisabled = suppliersLoading || !!suppliersError || suppliers.length === 0
 
   return (
@@ -490,6 +488,8 @@ export default function MaestroLogisticoPage() {
       {error ? (
         <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {error}
+          {rows.length > 0 && <p>Resultados anteriores en modo de lectura. Los filtros actuales no se pudieron aplicar.</p>}
+          <Button type="button" variant="outline" size="sm" onClick={() => setListRevision(v => v + 1)}>Reintentar</Button>
         </div>
       ) : null}
 
@@ -620,11 +620,11 @@ export default function MaestroLogisticoPage() {
           </div>
 
           {photoAccess ? <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
-            <div><span className="font-medium">Fotos del catálogo · GitHub</span><p className="mt-0.5 text-muted-foreground">{loading ? "Consultando inventario…" : inventory?.available ? `${formatCount(inventory.file_count ?? 0)} archivos WebP · Verificado ${formatSyncAt(inventory.checked_at)}` : "Inventario no verificado. No se puede confirmar qué productos tienen foto."}</p><p className="text-muted-foreground">Coincidencia por código de barras. No confirma que la imagen esté visible en el sitio publicado.</p></div>
+            <div><span className="font-medium">Fotos del catálogo · GitHub</span><p className="mt-0.5 text-muted-foreground">{loading ? "Consultando inventario…" : inventory?.available ? `${formatCount(inventory.file_count ?? 0)} archivos WebP · ${inventory.stale ? "Inventario anterior, puede haber cambios desde" : "Verificado"} ${formatSyncAt(inventory.checked_at)}` : "Inventario no verificado. No se puede confirmar qué productos tienen foto."}</p><p className="text-muted-foreground">Coincidencia por código de barras. No confirma que la imagen esté visible en el sitio publicado.</p></div>
             <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => setListRevision(v => v + 1)}>Volver a consultar</Button>
           </div> : null}
           {photoAccess ? <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
-            <div><span className="font-medium">Stock consolidado · todas las empresas activas y sucursales</span><p className="mt-0.5 text-muted-foreground">{loading ? "Consultando existencias…" : stockInventory?.available ? `${stockInventory.companies_with_data} de ${stockInventory.companies_total} empresas con datos · Última actualización registrada: ${formatSyncAt(stockInventory.latest_sync_at)}` : stockInventory?.reason || "Stock no verificado."}</p><p className="text-muted-foreground">Suma de unidades disponibles de Bsale por código de barras, según la última sincronización; incluye saldos negativos y oficinas auxiliares.</p>{stockInventory?.available && stockInventory.companies_with_data !== stockInventory.companies_total ? <p className="mt-1 text-amber-600 dark:text-amber-300">Cobertura parcial: faltan datos de una o más empresas; el saldo puede estar incompleto.</p> : null}</div>
+            <div><span className="font-medium">Stock V2 · todas las oficinas, incluidas auxiliares</span><p className="mt-0.5 text-muted-foreground">{loading ? "Consultando existencias…" : stockInventory?.available ? `${stockInventory.companies_with_data} de ${stockInventory.companies_total} empresas con datos (ID ${stockInventory.company_ids_with_data?.join(", ") || "—"}) · Última consulta registrada: ${formatSyncAt(stockInventory.latest_sync_at)}` : stockInventory?.reason || "Stock no verificado."}</p><p className="text-muted-foreground">Suma de unidades disponibles de Bsale por código de barras, según la última sincronización; incluye saldos negativos y oficinas auxiliares.</p>{stockInventory?.available && stockInventory.companies_with_data !== stockInventory.companies_total ? <p className="mt-1 text-amber-600 dark:text-amber-300">Cobertura parcial: faltan datos de una o más empresas; el saldo puede estar incompleto.</p> : null}</div>
           </div> : null}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">Resultados paginados en servidor · filtros sobre todo el maestro</p>
@@ -633,12 +633,12 @@ export default function MaestroLogisticoPage() {
           {photoAccess ? <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/20 p-3 text-sm"><strong>Cobertura de pallet</strong><span className="text-muted-foreground">{palletCoverage?.with_boxes_per_pallet != null ? `${palletCoverage.with_boxes_per_pallet.toLocaleString("es-CL")} de ${palletCoverage.total?.toLocaleString("es-CL")} productos activos` : "Sin datos verificados / migración pendiente"}</span>{palletReady && !palletWrites ? <span className="text-xs text-muted-foreground">Edición deshabilitada</span> : null}</div> : null}
           {palletError ? <p role="alert" className="text-sm text-destructive">{palletError}</p> : null}
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px]">
+            <table inert={!!error} className="w-full min-w-[1100px]">
               <thead>
                 <tr className="border-b border-border text-left text-sm font-medium text-muted-foreground">
                   <th className="pb-3 pr-3">Producto</th>
                   <th className="pb-3 pr-3">Código barra</th>
-                  {photoAccess ? <th className="pb-3 pr-3">Stock total (un.)</th> : null}
+                  {photoAccess ? <th className="pb-3 pr-3">Stock V2 (un.)</th> : null}
                   <th className="pb-3 pr-3">CxC</th>
                   {photoAccess ? <th className="pb-3 pr-3">Cajas / pallet</th> : null}
                   <th className="pb-3 pr-3">Peso caja (kg)</th>
@@ -659,7 +659,7 @@ export default function MaestroLogisticoPage() {
                 ) : rows.length === 0 ? (
                   <tr>
                     <td colSpan={photoAccess ? 11 : 9} className="py-6 text-center text-sm text-muted-foreground">
-                      No hay productos para mostrar
+                      {error ? "No se pudo cargar el listado" : "No hay productos para mostrar"}
                     </td>
                   </tr>
                 ) : (
@@ -817,11 +817,11 @@ export default function MaestroLogisticoPage() {
 
           <div className="flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm text-muted-foreground">
-              Mostrando{" "}
+              {error ? "Página sin actualizar" : <>Mostrando{" "}
               <span className="font-medium tabular-nums text-foreground">
                 {pageFrom}–{pageTo}
               </span>{" "}
-              de <span className="font-medium tabular-nums text-foreground">{total}</span>
+              de <span className="font-medium tabular-nums text-foreground">{total}</span></>}
             </p>
             <div className="flex gap-2">
               <Button

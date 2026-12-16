@@ -148,3 +148,35 @@ def test_stock_unavailable_all_falls_back_but_with_fails(client):
     assert "include_stock" not in pm._list_master_page.call_args.kwargs
     pm._list_master_page.side_effect = HTTPException(403, "Acceso restringido")
     assert http.get("/products-master/management-page", params={"stock_status": "with"}).status_code == 403
+
+
+def test_stale_display_and_publication_during_refresh(monkeypatch):
+    import threading
+    old = inventory.parse_tree(payload())
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(3)
+        return old
+
+    inventory.invalidate_inventory()
+    try:
+        monkeypatch.setattr(inventory, "_fetch", lambda: old)
+        assert inventory.get_inventory() is old
+        monkeypatch.setattr(inventory, "_fetch", slow)
+        inventory._valid_until = inventory.time.monotonic() - 1
+        assert inventory.get_inventory(allow_stale=True).status()["stale"]
+        assert started.wait(1)
+        worker = inventory._pending
+        assert inventory.get_inventory(allow_stale=True).stale
+        assert inventory._pending is worker
+        inventory.invalidate_inventory()
+        assert inventory._cached is None
+        monkeypatch.setattr(inventory, "_fetch", lambda: inventory.parse_tree(payload() | {"sha": "b"*40}))
+        assert inventory.get_inventory().tree_sha == "b"*40
+        release.set()
+        assert inventory.get_inventory().tree_sha == "b"*40
+    finally:
+        release.set()
+        inventory.invalidate_inventory()

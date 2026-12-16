@@ -1,7 +1,7 @@
 """Read-only GitHub inventory: one complete tree, no request per product."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import re
 import threading
@@ -22,11 +22,12 @@ class PhotoInventory:
     barcodes: frozenset[str]
     tree_sha: str
     checked_at: str
+    stale: bool = False
 
     def status(self) -> dict:
         return {"available": True, "checked_at": self.checked_at,
                 "file_count": len(self.barcodes), "source": "github_webp",
-                "tree_sha": self.tree_sha}
+                "tree_sha": self.tree_sha, "stale": self.stale}
 
 
 _cached: PhotoInventory | None = None
@@ -71,28 +72,62 @@ def _fetch() -> PhotoInventory:
         raise HTTPException(503, "No se pudo conectar con GitHub para verificar las fotos.") from None
 
 
-def get_inventory() -> PhotoInventory:
-    global _cached, _valid_until, _failed_until
+_pending: threading.Event | None = None
+MAX_AGE_SECONDS = 3600
+COLD_WAIT_SECONDS = 1.0
+
+
+def _refresh(done: threading.Event) -> None:
+    global _cached, _valid_until, _failed_until, _pending
+    snapshot = None
+    try:
+        snapshot = _fetch()
+    except HTTPException:
+        pass
+    finally:
+        with _LOCK:
+            # A publication may have invalidated this fetch while it was in flight.
+            if _pending is done:
+                if snapshot is not None:
+                    _cached = snapshot
+                    _valid_until = time.monotonic() + CACHE_SECONDS
+                    _failed_until = 0
+                else:
+                    _failed_until = time.monotonic() + ERROR_BACKOFF_SECONDS
+                _pending = None
+            done.set()
+
+
+def get_inventory(*, allow_stale=False) -> PhotoInventory:
+    global _pending
     with _LOCK:
         now = time.monotonic()
         if _cached is not None and now < _valid_until:
             return _cached
-        if now < _failed_until:
-            raise HTTPException(503, "Inventario de fotos temporalmente no disponible.")
-        try:
-            inventory = _fetch()
-        except HTTPException:
-            _failed_until = time.monotonic() + ERROR_BACKOFF_SECONDS
-            raise
-        _cached = inventory
-        _valid_until = time.monotonic() + CACHE_SECONDS
-        _failed_until = 0
-        return inventory
+        if _pending is None and now >= _failed_until:
+            done = threading.Event()
+            _pending = done
+            try:
+                threading.Thread(target=_refresh, args=(done,), daemon=True).start()
+            except RuntimeError:
+                _pending = None
+        pending = _pending
+        if allow_stale and _cached is not None and now < _valid_until - CACHE_SECONDS + MAX_AGE_SECONDS:
+            return replace(_cached, stale=True)
+    if pending is not None:
+        pending.wait(COLD_WAIT_SECONDS)
+    with _LOCK:
+        if _cached is not None and time.monotonic() < _valid_until:
+            return _cached
+    raise HTTPException(503, "Inventario de fotos no disponible. Vuelve a consultar en unos segundos.")
 
 
 def invalidate_inventory() -> None:
-    global _cached, _valid_until, _failed_until
+    global _cached, _valid_until, _failed_until, _pending
     with _LOCK:
         _cached = None
         _valid_until = 0
         _failed_until = 0
+        if _pending is not None:
+            _pending.set()
+            _pending = None

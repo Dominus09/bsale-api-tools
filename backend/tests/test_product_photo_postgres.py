@@ -40,6 +40,12 @@ def database():
             assert cur.fetchone() == (None, None), "QA database must start empty"
             cur.execute("""
                 CREATE SCHEMA bsale;
+                CREATE SCHEMA bsale_raw;
+                CREATE TABLE bsale_raw.variants (
+                    company_id bigint, bsale_id bigint, bar_code text,
+                    state int DEFAULT 0, missing_since timestamptz,
+                    PRIMARY KEY (company_id, bsale_id)
+                );
                 CREATE TABLE bsale.products_master (
                     id integer PRIMARY KEY, barcode text NOT NULL UNIQUE,
                     variant_id bigint, product_name text, variant_name text, sku text,
@@ -58,10 +64,10 @@ def database():
                 UPDATE bsale.products_master SET product_type='BEBIDAS' WHERE id=9;
                 CREATE TABLE bsale.companies (company_id bigint PRIMARY KEY, active boolean NOT NULL);
                 INSERT INTO bsale.companies VALUES (1,true),(2,true),(3,true),(4,false);
-                CREATE TABLE bsale.stocks (
+                CREATE TABLE bsale_raw.stocks (
                     company_id bigint, variant_id bigint, office_id bigint,
                     quantity_available numeric, quantity_reserved numeric,
-                    updated_at timestamptz DEFAULT now(),
+                    api_fetched_at timestamptz DEFAULT now(),
                     PRIMARY KEY (company_id, variant_id, office_id)
                 );
                 CREATE TABLE bsale.variants (
@@ -71,7 +77,9 @@ def database():
                 INSERT INTO bsale.variants VALUES
                     (1,111,'00123'),(2,111,'00123'),(3,500,'00123'),
                     (3,501,'00456'),(3,502,'00456'),(4,111,'00123');
-                INSERT INTO bsale.stocks (company_id,variant_id,office_id,quantity_available,quantity_reserved) VALUES
+                INSERT INTO bsale_raw.variants(company_id,bsale_id,bar_code)
+                    SELECT company_id,bsale_id,bar_code FROM bsale.variants;
+                INSERT INTO bsale_raw.stocks (company_id,variant_id,office_id,quantity_available,quantity_reserved) VALUES
                     (1,111,1,100,20),(1,111,2,25,5),(2,111,1,40,10),(3,500,1,-5,0),
                     (3,501,1,0,0),(3,502,1,-2,0),(4,111,1,999,0),
                     (2,999,1,777,0);
@@ -202,7 +210,11 @@ def test_consolidated_stock_across_companies_offices_filters_before_pagination(s
     assert item["barcode"] == "00123"
     # Same variant ID in companies 1 & 2; multiple offices; negative included;
     # reserved not subtracted twice; inactive company 4 and orphan ignored.
+    assert positive["stock_inventory"]["source"] == "bsale_raw.stocks.quantity_available"
+    assert positive["stock_inventory"]["company_ids_with_data"] == [1,2,3]
     assert item["stock_consolidated"] == 160
+    beyond = pm._list_master_page(None, False, None, None, False, 50, 100, include_stock=True)
+    assert beyond["items"] == [] and beyond["total"] == 2
     assert item["stock_companies"] == 3
     assert item["stock_shared_barcode"] is False
     assert positive["stock_inventory"]["companies_total"] == 3
@@ -236,8 +248,8 @@ def test_missing_stock_distinguished_from_zero_and_negative(services, monkeypatc
         cur.execute("""
             INSERT INTO bsale.products_master(id, barcode, product_name)
             VALUES (10,'00999','QA sin stock sincronizado');
-            INSERT INTO bsale.variants VALUES (1,9999,'00999');
-            INSERT INTO bsale.stocks(company_id,variant_id,office_id,quantity_available) VALUES (1,9999,1,NULL);
+            INSERT INTO bsale_raw.variants(company_id,bsale_id,bar_code) VALUES (1,9999,'00999');
+            INSERT INTO bsale_raw.stocks(company_id,variant_id,office_id,quantity_available) VALUES (1,9999,1,NULL);
         """)
         conn.commit()
     try:
@@ -251,7 +263,7 @@ def test_missing_stock_distinguished_from_zero_and_negative(services, monkeypatc
         assert [r["barcode"] for r in without["items"]] == ["00456"]
     finally:
         with closing(services()) as conn, conn.cursor() as cur:
-            cur.execute("DELETE FROM bsale.stocks WHERE company_id=1 AND variant_id=9999; DELETE FROM bsale.variants WHERE company_id=1 AND bsale_id=9999; DELETE FROM bsale.products_master WHERE id=10")
+            cur.execute("DELETE FROM bsale_raw.stocks WHERE company_id=1 AND variant_id=9999; DELETE FROM bsale_raw.variants WHERE company_id=1 AND bsale_id=9999; DELETE FROM bsale.products_master WHERE id=10")
             conn.commit()
 
 
