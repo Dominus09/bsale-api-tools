@@ -19,12 +19,14 @@ export function Catalog(){
   useEffect(()=>{const id=setInterval(()=>clock(Date.now()),30000);return ()=>clearInterval(id)},[])
   useEffect(()=>show(24),[q,category,all,net,client])
   const clients=useMemo(()=>[...(pack?.portfolio.items??[])].sort((a,b)=>a.display_name.localeCompare(b.display_name,"es")),[pack])
-  const timestamp=Date.parse(pack?.catalog.prices_at||"")
-  const expired=!(now-timestamp<86400000)
-  const items=useMemo(()=>pack?.catalog.items.map(p=>expired?{...p,route_price:null,route_net:null,island_price:null,island_net:null}:p)??[],[pack,expired])
+  const island=!!pack?.catalog.melinka.includes(client)
+  const items=useMemo(()=>pack?.catalog.items.map(p=>{
+    const age=now-Date.parse((island?p.island_at:p.route_at)||"")
+    return age>=0&&age<86400000?p:{...p,route_price:null,route_net:null,island_price:null,island_net:null}
+  })??[],[pack,now,island])
+  const expired=!items.some(p=>price(p,island,net)!=null)
   const index=useMemo(()=>items.map(p=>({p,text:fold([p.name,p.description,p.category,p.code,p.bar_code].join(" "))})),[items])
   const categories=useMemo(()=>Array.from(new Set(index.map(({p})=>p.category||"Otros"))).sort(),[index])
-  const island=!!pack?.catalog.melinka.includes(client)
   const draft=useOrderDraft(login,pack?.catalog.seller??"",clients.find(c=>c.client_id===client),items,island,net,now)
   const stale=!!pack&&now-pack.at>=7200000
   const includeAll=all||stale||expired
@@ -38,10 +40,10 @@ export function Catalog(){
     <Preparation/>
     {pack&&<>
       <select aria-label="Cliente para cotizar" value={client} onChange={e=>choose(Number(e.target.value))}>
-        <option value={0}>Sin cliente · Ruta/Web</option>
+        <option value={0}>Sin cliente · Ruta Facturas</option>
         {clients.map(c=><option key={c.client_id} value={c.client_id}>{c.display_name} · {c.city} · {c.client_id}</option>)}
       </select>
-      <div className="sales-line"><strong>{island?"Melinka":"Ruta/Web"} · BC</strong>
+      <div className="sales-line"><strong>{island?"Melinka":"Ruta Facturas"} · BC</strong>
         <div className="sales-actions">{[false,true].map(b=><button key={String(b)} aria-pressed={net===b} onClick={()=>basis(b)}>{b?"Neto":"Bruto"}</button>)}</div>
       </div>
       <div className="shop-tools">
@@ -52,7 +54,7 @@ export function Catalog(){
         {draft.bar}
       </div>
       <p className="muted" role="status">{rows.length.toLocaleString("es-CL")} resultados · Stock de referencia</p>
-      {expired?<p className="field-notice">Precios por confirmar en Bsale. Puedes copiar los códigos.</p>:<small>Precios al {new Date(timestamp).toLocaleString("es-CL",{timeZone:"America/Santiago"})}</small>}
+      {expired?<p className="field-notice">Precios por confirmar en Bsale. Puedes copiar los códigos.</p>:null}
       {stale&&<p className="field-notice">Stock vencido. Mostramos todas las variantes. Actualiza al recuperar señal.</p>}
       {!rows.length&&<button onClick={()=>{toggle(true);filter("");search("")}}>Ver todo el catálogo</button>}
       <div className={"products"+(list?" compact":"")}>
@@ -72,6 +74,7 @@ export function Catalog(){
             {draft.action(p)}
             <details><summary>Detalle</summary><small>{p.bar_code||p.code} · ID {p.id}</small>
               {qty!=null&&<small>{qty.toLocaleString("es-CL")} un. en BC</small>}
+              {value!=null&&<small>Precio al {new Date((island?p.island_at:p.route_at)!).toLocaleString("es-CL",{timeZone:"America/Santiago"})}</small>}
               {p.api_fetched_at&&<small>Stock al {new Date(p.api_fetched_at).toLocaleString("es-CL",{timeZone:"America/Santiago"})}</small>}
             </details>
           </div>

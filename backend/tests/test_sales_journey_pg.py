@@ -409,20 +409,23 @@ def test_field_catalog_scope_and_freshness(service):
     with closing(service()) as conn, conn.cursor() as cur:
         cur.execute("""
             ALTER TABLE bsale.variants ADD COLUMN bar_code text, ADD COLUMN units_per_box int;
-            CREATE TABLE bsale.sync_runs(job text,status text,companies_processed int[],finished_at timestamptz);
-            INSERT INTO bsale.sync_runs VALUES('sync_bsale_route_prices','success',ARRAY[3],now());
+            CREATE TABLE bsale_raw.price_lists(company_id int,bsale_id int,state int,missing_since timestamptz);
+            INSERT INTO bsale_raw.price_lists VALUES(3,13,0,null),(3,16,0,null);
+            CREATE TABLE bsale_raw.variant_prices(company_id int,variant_id int,price_list_id int,
+                variant_value numeric,variant_value_with_taxes numeric,api_fetched_at timestamptz,missing_since timestamptz);
+            INSERT INTO bsale_raw.variant_prices VALUES(3,201,13,527,735,now(),null),(3,201,16,545,760,now(),null);
             CREATE TABLE bsale.catalog_view(variant_id bigint, image_url text);
             CREATE TABLE bsale.variant_prices(company_id int,variant_id int,price_list_id int,price_net numeric,price_gross numeric);
             CREATE TABLE bsale_raw.variants(company_id int,bsale_id int,state int,missing_since timestamptz);
             CREATE TABLE bsale_raw.stocks(company_id int,office_id int,variant_id int,quantity_available int,api_fetched_at timestamptz);
             INSERT INTO bsale_raw.variants VALUES(3,201,0,null);
-            INSERT INTO bsale.variant_prices VALUES(3,201,13,100,119),(3,201,16,200,238);
+            INSERT INTO bsale.variant_prices VALUES(3,201,13,509,710),(3,201,16,200,238);
             INSERT INTO bsale_raw.stocks VALUES(3,1,201,12,now()-interval '3 hours'),(3,4,201,90,now());
             UPDATE bsale.rutero SET city='Quellon' WHERE vendedor='vendedor_1';
         """)
         conn.commit()
         row, = field_catalog(user)["items"]
-        assert row["route_price"] == 119 and row["available"] is None
+        assert row["route_price"] == 735 and row["route_net"] == 527 and row["available"] is None
         assert row["island_price"] is None
         cur.execute("UPDATE bsale.rutero SET city=' Melinka ' WHERE bsale_id=101 AND company_id=3")
         cur.execute("UPDATE bsale_raw.stocks SET api_fetched_at=now()")
@@ -430,25 +433,9 @@ def test_field_catalog_scope_and_freshness(service):
         pack = field_catalog(user)
         assert 101 in pack["melinka"]
         row, = pack["items"]
-        assert row["island_net"] == 200 and row["available"] == 12
-        cur.execute("UPDATE bsale.sync_runs SET finished_at=now()-interval '25 hours'")
+        assert row["island_net"] == 545 and row["island_price"] == 760 and row["available"] == 12
+        cur.execute("UPDATE bsale_raw.variant_prices SET api_fetched_at=now()-interval '25 hours'")
         conn.commit()
         pack = field_catalog(user)
-        assert pack["prices_at"] is None
+        assert pack["price_source"] == "raw-v2"
         assert all(pack["items"][0][key] is None for key in ("route_price","route_net","island_price","island_net"))
-
-
-def test_route_prices_only_bc():
-    from types import SimpleNamespace
-    from unittest.mock import Mock, patch
-    from backend.jobs.sync_bsale_route_prices import refresh
-    client = Mock()
-    kwargs = dict(client_factory=client, connection_factory=Mock())
-    assert refresh(SimpleNamespace(company_id=1), **kwargs)["skipped"]
-    client.assert_not_called()
-    with patch("backend.jobs.sync_bsale_route_prices._run_prices") as run:
-        run.return_value = None, {"complete_lists":[13], "degraded_lists":[16]}
-        assert not refresh(SimpleNamespace(company_id=3), **kwargs)["ok"]
-        assert run.call_args.args[-1] == (13, 16)
-        run.return_value = None, {"complete_lists":[13,16], "degraded_lists":[]}
-        assert refresh(SimpleNamespace(company_id=3), **kwargs)["ok"]

@@ -26,7 +26,7 @@ export function FieldProvider({login,day,online,children}:{login:Login|null;day:
     async function prepare(login:Login,seller:string){
       const cached=await read<Pack>(login,"field").catch(()=>undefined)
       if(!valid())return
-      const usable=cached?.catalog.seller===seller&&cached.catalog.date===date?cached:null
+      const usable=cached?.catalog.seller===seller&&cached.catalog.date===date&&cached.catalog.price_source==="raw-v2"?cached:null
       set(usable)
       if(!online){message(usable?"Copia de hoy":"Sin descarga de catálogo y cartera");return}
       if("serviceWorker" in navigator)void navigator.serviceWorker.ready.then(r=>{if(valid())r.active?.postMessage({type:"PREPARE_SELLER_SHELL"})}).catch(()=>{})
