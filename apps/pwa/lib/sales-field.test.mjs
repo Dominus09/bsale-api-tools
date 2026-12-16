@@ -149,3 +149,78 @@ test("Puede haber OC aunque no coincidan con los atendidos",()=>{
  assert.equal(empty.orders.effectiveness,null)
  assert.equal(empty.coverage,null)
 })
+
+import {productLine,currentPrice,suggestedQuantity,isMelinka,bonusFormat} from './sales-field.ts'
+import {quoteAmounts,quoteTerms} from './discounts.ts'
+
+test("Cotiza cada presentación antes de redondear y solo toma precios vigentes de la lista elegida",()=>{
+ const snapshot={...p,route_at:p.api_fetched_at,island_at:p.api_fetched_at}
+ const now=Date.parse(p.api_fetched_at)
+ assert.equal(isMelinka({melinka:[2]},2,""),true)
+ assert.equal(isMelinka({melinka:[]},8," MELINKA "),true)
+ assert.equal(currentPrice(snapshot,false,true,now),596)
+ assert.equal(currentPrice(snapshot,true,true,now),null)
+ assert.equal(currentPrice(snapshot,true,false,now+86400000),null)
+ assert.equal(currentPrice(snapshot,false,false,now-1),null)
+ const amounts=quoteAmounts(970,12,2)
+ assert.deepEqual(amounts,{unit:{list:970,final:951,saving:19},box:{list:11640,final:11407,saving:233}})
+ assert.equal(quoteAmounts(10,1,0).box,null)
+ assert.equal(quoteAmounts(10,null,0).box,null)
+ for(const rate of [-1,100,NaN])assert.throws(()=>quoteAmounts(1,12,rate))
+})
+
+test("Precios por línea, excepción solo del formato y simulación del paso siguiente",()=>{
+ const counts={...emptyCounts,boxes:2}
+ const terms=quoteTerms(rules,counts,"boxes")
+ assert.equal(terms.rate,1)
+ assert.deepEqual([terms.bonus.add,terms.bonus.rate,terms.next.add,terms.next.rate],[1,2,2,2])
+ assert.equal(quoteTerms(rules,terms.bonus.counts,"boxes").withoutBonus,1)
+ assert.equal(quoteTerms(rules,counts,"packs").rate,0)
+ assert.equal(quoteTerms(rules,counts,"flour").bonus,null)
+ const mix={...counts,volume:5}
+ assert.equal(quoteTerms(rules,mix,"volume").rate,8)
+ assert.equal(quoteTerms(rules,mix,"boxes").line.manager,true)
+ assert.equal(quoteTerms(rules,mix,"boxes").rate,2)
+ assert.equal(quoteTerms(rules,mix,"boxes").next,null)
+ assert.equal(quoteTerms(rules,mix,"boxes").levels.some(row=>row.special),false)
+ assert.equal(quoteTerms(rules,mix,"volume").levels.filter(row=>row.special).length,1)
+ assert.equal(quoteTerms(rules,{...counts,volume:4},"volume").next.rate,8)
+ assert.equal(quoteTerms(rules,{...counts,packs:8},"packs").levels.length,3)
+})
+
+test("Reconoce el formato publicado sin extender la promoción a otros envases ni productos excluidos",()=>{
+ const policy={...rules,volume_label:"Marca QA 250 cc × 12",bonus_label:"Producto ZZ lata 450 cc × 6"}
+ const item={category:"Cervezas",name:"MARCA QA",description:"DESECHABLE 250 CC (SEC 12)",units_per_box:12}
+ const kind=updates=>productLine({...item,...updates},policy)
+ assert.equal(kind({}),"volume")
+ assert.equal(kind({units_per_box:10}),null)
+ assert.equal(kind({description:"250 cc (SEC 10)"}),null)
+ assert.equal(kind({description:"PACK X 12 LATA 250 CC (SEC 1)"}),"packs")
+ assert.equal(kind({description:"LATA 400 CC (SEC 12)"}),"boxes")
+ assert.equal(kind({description:"Remate 250 CC"}),null)
+ assert.equal(kind({category:"Otros",name:"QA 2"}),null)
+ assert.equal(kind({category:"Harinas",name:"QA 2"}),"flour")
+ assert.equal(kind({category:"Vinos",name:"QA 3",description:"750 ml"}),"bottles")
+ assert.equal(kind({category:"Vinos",name:"QA 3",description:"Tetra 1.5 L"}),"boxes")
+ const extra={category:"Licores",name:"Producto ZZ",description:"Lata 450 cc",units_per_box:6}
+ assert.equal(productLine(extra,policy),null)
+ assert.equal(bonusFormat(extra,policy),true)
+ assert.equal(bonusFormat({...extra,units_per_box:8},policy),false)
+})
+
+test("La reposición es un promedio limitado a existencias completas, con foco como alternativa sin historial",()=>{
+ const now=Date.parse(p.api_fetched_at),date=santiagoDay(new Date(now))
+ const item={...p,id:7,units_per_box:10,route_at:p.api_fetched_at,available:29}
+ const history={variant_id:7,units:90,purchases:3}
+ const profile={date,client:{client_id:5},habitual:[history],coverage:{recent_complete:true},not_recent:[]}
+ assert.deepEqual(suggestedQuantity(item,"boxes",29,profile),{repeat:true,count:2,limited:true})
+ assert.equal(suggestedQuantity(item,"boxes",9,profile),null)
+ assert.equal(suggestedQuantity(item,"bottles",50,profile).count,30)
+ assert.equal(suggestedQuantity(item,"flour",30,profile),null)
+ profile.habitual=[]
+ const catalog={date,seller:"a",melinka:[],items:[item]}
+ const news={date,seller:"a",focus:{week_start:salesWeek(date),items:[{id:7,reason:"QA"}]}}
+ assert.match(suggestedMix(profile,catalog,news,now)[0].reason,/Foco semanal/)
+ assert.deepEqual(suggestedMix(profile,catalog,{...news,seller:"b"},now),[])
+ assert.deepEqual(suggestedMix(profile,catalog,news,now+7200001),[])
+})

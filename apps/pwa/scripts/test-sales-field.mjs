@@ -58,7 +58,7 @@ try {
         habitual:[{variant_id:1,purchases:3,product_type:"Bebidas",units:6,last_purchase:date}]})
       if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,price_source:"raw-v2",melinka:[42],items:[
         {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
-         route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970},
+         route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970,route_net:500,island_net:807},
         ...Array.from({length:12},(_,i)=>({id:100+i,name:"Error QA "+i,photo:"https://cat.quillotana.cl/products/fail"+i+".webp",available:1})),
         {id:90,name:"Sin foto QA",photo:"https://cat.quillotana.cl/products/missing.webp",available:1},
         {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:1},
@@ -89,7 +89,7 @@ try {
     for(const width of widths){
       await page.setViewportSize({width,height:812})
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
-        [...document.querySelectorAll(".seller, .sales-profile, .quote-dialog[open], .quote-groups button, .profile-tabs button, .sales-grid button")]
+        [...document.querySelectorAll(".seller, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button")]
           .every(el=>!el.clientWidth||el.scrollWidth<=el.clientWidth+1)), "Overflow at "+width)
     }
   }
@@ -128,6 +128,23 @@ try {
   await quantity("Cajas equivalentes").fill("2")
   assert.equal(await page.locator(".quote-line strong").last().textContent(),"1%")
   await fit([320,768,375])
+  const finder=page.getByRole("searchbox",{name:"Buscar para cotizar"})
+  await finder.fill("0012345678901")
+  await finder.press("Enter")
+  const priceBoard=page.locator(".quote-card > .price-board")
+  await priceBoard.getByText("$720",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Neto",exact:true}).click()
+  await priceBoard.getByText("$490",{exact:true}).waitFor()
+  await page.getByLabel("Cliente para negociar").selectOption("42")
+  await priceBoard.getByText("$970",{exact:true}).waitFor()
+  assert.equal(await quantity("Cajas generales").inputValue(),"")
+  await page.getByRole("button",{name:/Probar su compra promedio/}).click()
+  assert.equal(await quantity("Cajas generales").inputValue(),"1")
+  await page.getByRole("button",{name:/Simular .* por unidad/}).click()
+  assert.equal(await quantity("Cajas generales").inputValue(),"2")
+  await page.locator(".quote-compare summary").click()
+  await fit([320,768,375])
+  console.log("PASS barcode, live pricing, list isolation, client history and next tier")
   console.log("PASS order detail, pending buyers, no automatic visits, mixed group preview")
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#catalog"]').click()
@@ -164,6 +181,9 @@ try {
   await photo.scrollIntoViewIfNeeded()
   await photo.evaluate(img=>img.decode())
   assert.equal(await photo.evaluate(img=>img.naturalWidth),4)
+  await page.locator(".products article").first().getByRole("button",{name:"Cotizar"}).click()
+  await priceBoard.getByText("$970",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Cerrar",exact:true}).click()
   await page.getByText("Todos",{exact:true}).first().click()
   assert.equal(await page.getByRole("button",{name:"+ Agregar",exact:true}).count(),0)
   await page.getByRole("button",{name:"Menú",exact:true}).click()
@@ -202,11 +222,25 @@ try {
   await page.getByText(/Requiere Gerencia y factura/).waitFor()
   await page.getByText(/Volumen autorizado para el vendedor/).waitFor()
   await page.getByText("8%",{exact:true}).waitFor()
+  await priceBoard.getByText("$951",{exact:true}).waitFor()
+  await priceBoard.getByRole("button",{name:"Mostrar al cliente"}).click()
+  await page.getByRole("button",{name:"Confirmar y mostrar"}).click()
+  const screen=page.getByRole("dialog",{name:"Precio para el cliente"})
+  await screen.getByText("$11.407",{exact:true}).waitFor()
+  assert.match(await screen.innerText(),/Ahorras .*233 por caja/)
+  assert.doesNotMatch(await screen.innerText(),/Gerencia|comodín|tramo|%|Estrategia|Cliente QA|QA Ruta|Melinka|Extra QA|Formato QA|BC/i)
+  await fit([320,375,768,1024,375])
+  await screen.getByRole("button",{name:"Volver",exact:true}).click()
+  assert.equal(await quantity("Formato QA · cajas").inputValue(),"5")
+  console.log("PASS offline customer view, case rounding, seller cap and no internal data")
   await fit([320,768,375])
   await page.getByRole("button",{name:"Limpiar cantidades"}).click()
   assert.equal(await quantity("Cajas generales").inputValue(),"")
   await page.getByRole("button",{name:"Cerrar",exact:true}).click()
   console.log("PASS offline simulation with independent approval per line")
+  await page.locator(".offer-grid").getByRole("button",{name:"Cotizar",exact:true}).click()
+  await priceBoard.getByText("$970",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Cerrar",exact:true}).click()
   const mix=page.getByRole("button").filter({hasText:"Reposición"})
   await mix.getByText(/970/).waitFor()
   await mix.click()

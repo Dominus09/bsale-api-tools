@@ -1,14 +1,14 @@
 "use client"
-import {DiscountTools} from "./sales-discounts"
+import {DiscountTools,ProductQuote} from "./sales-discounts"
 import {buildAddressSearchUrl,buildGoogleMapsNavigation} from "@/lib/navigation"
 import {SalesIcon} from "./sales-navigation"
 import {CopyProduct} from "./sales-barcode"
 import {whatsapp,ProductPhoto} from "./sales-dashboard"
 import {useEffect,useLayoutEffect,useRef,useState} from "react"
-import {useField,profileKey} from "./sales-field-provider"
+import {useField} from "./sales-field-provider"
 import {netTrend,localPortfolio,units,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
-import {read,save,sameLogin} from "@/lib/sales-storage"
-import {ApiError,getSalesPortfolio,getSalesClientProfile,type SalesPortfolio,type SalesClientProfile,type SalesProductHistory} from "@/lib/api"
+import {useSalesProfile} from "./use-sales-profile"
+import {getSalesPortfolio,type SalesPortfolio,type SalesProductHistory} from "@/lib/api"
 
 const money=(n:number|string|null)=>n==null?"Sin neto":new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0}).format(Number(n))
 const fmt=(d:string|null)=>d?d.split("-").reverse().join("/"):"Sin compra registrada"
@@ -35,38 +35,11 @@ export function useProfileNavigation(){
 }
 
 export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;ordered?:boolean}){
-  const {pack,login,choose,publications,agenda}=useField()
-  const [cached,offline]=useState(false)
+  const {pack,choose,publications,agenda}=useField()
+  const [selected,pick]=useState<number|null>(null)
   const [tab,change]=useState("Resumen")
   const [gross,setGross]=useState(false)
-  const [profile,setProfile]=useState<SalesClientProfile|null>(null)
-  const [error,setError]=useState("")
-  const [revision,setRevision]=useState(0)
-  useEffect(()=>{
-    const ctrl=new AbortController();setProfile(null);setError("")
-    const key=pack&&profileKey(pack.catalog.seller,id)
-    offline(false)
-    async function load(){
-      try{
-        if(!navigator.onLine)throw Error()
-        const result=await getSalesClientProfile(id,ctrl.signal)
-        if(ctrl.signal.aborted||!login||!sameLogin(login))return
-        if(result.client.client_id!==id||result.date!==santiagoDay())throw Error()
-        setProfile(result)
-        if(key)void save(login,key,result).catch(()=>{})
-      }catch(e){
-        if(ctrl.signal.aborted)return
-        if(e instanceof ApiError&&e.status<500){setError(e.message);return}
-        const copy=key&&login?await read<SalesClientProfile>(login,key).catch(()=>null):null
-        if(ctrl.signal.aborted)return
-        if(copy&&copy.client.client_id===id&&copy.date===pack?.catalog.date&&copy.date===santiagoDay()&&login&&sameLogin(login)){
-          offline(true);setProfile(copy)
-        }else setError("Ficha sin descargar. Reintenta con conexión.")
-      }
-    }
-    void load()
-    return ()=>ctrl.abort()
-  },[id,revision,login,pack?.catalog.seller,pack?.catalog.date])
+  const {profile,cached,error,retry}=useSalesProfile(id)
   const [now,tick]=useState(Date.now)
   useEffect(()=>{
     const sync=()=>tick(Date.now())
@@ -90,6 +63,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
       <small title={p.sku||""} className="muted">{p.purchases} {p.purchases===1?"compra":"compras"} · {Number(p.units).toLocaleString("es-CL")} un. · {fmt(p.last_purchase)}</small>
       <small>{p.units_per_box?p.units_per_box+" un./caja · ":""}{cached||p.available==null?"Stock por confirmar":units(p.available,p.units_per_box)+" BC"}{grossPrice!=null?(island?" · Melinka":" · Ruta Facturas")+" bruto "+money(grossPrice):" · Precio por confirmar"}</small>
       </CopyProduct>
+      {entry&&active&&<button onClick={()=>pick(entry.id)}>Cotizar</button>}
     </article>}):<p className="muted">No hay productos que cumplan este criterio en el historial consultado.</p>
   }
   const client=agenda?.items.find(c=>c.client_bsale_id===id)
@@ -103,7 +77,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
   if(!profile||profile.client.client_id!==id||profile.date!==day)return <div className="sales-profile">{back}
     {error||profile?.date&&profile.date!==day?<section className="card">
       <p role="alert">{error||"Cambió el día. Actualiza la ficha."}</p>
-      <button onClick={()=>setRevision(v=>v+1)}>Reintentar</button>
+      <button onClick={retry}>Reintentar</button>
     </section>:<section role="status" className="card">Consultando historial…</section>}
   </div>
   const {stats,coverage}=profile
@@ -123,6 +97,8 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
     offer?"Pregunta cuánto le queda de "+offer.product.name+" y revisen si necesita reponer.":"Revisa los productos habituales antes de cotizar."
   const total=gross?stats.gross_30d:stats.net_30d
   return <div className="sales-profile">
+    {selected!=null&&active&&<ProductQuote key={[id,active.id,active.revision,day].join(":")} profile={profile} ordered={ordered}
+      day={day} action={active} productId={selected} dismiss={()=>pick(null)}/>}
     <header className="profile-header">
       <div className="sales-line">{back}
         <small className="muted">{cached?"Ficha descargada":"Ficha comercial"} · {island?"Melinka":"Ruta Facturas"}</small>
@@ -153,7 +129,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
       {profile.client.observations&&<p className="field-notice">{profile.client.observations}</p>}
       <section className="card sales-offer">
         <div className="offer-heading"><h2>Qué ofrecer hoy</h2>
-          {active&&<DiscountTools key={[id,active.id,active.revision,day,stats.last_purchase].join(":")} action={active} day={day} profile={profile}/>}
+          {active&&<DiscountTools key={[id,active.id,active.revision,day,stats.last_purchase].join(":")} action={active} day={day} profile={profile} ordered={ordered}/>}
         </div>
         <p>{advice}</p>
         {mix.length?<small className="muted">{island?"Melinka":"Ruta Facturas"} · Bruto por unidad · Stock de referencia BC</small>:
@@ -169,6 +145,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
               {history&&<small className="muted">Última compra del formato · {fmt(history.last_purchase)}</small>}
               <small className="offer-price"><b>{money(gross)}</b> · {units(stock,p.units_per_box)} BC</small>
             </CopyProduct>
+            {active&&<button className="offer-quote" onClick={()=>pick(p.id)}>Cotizar</button>}
           </article>})}
         </div>
       </section>

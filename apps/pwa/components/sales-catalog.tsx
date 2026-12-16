@@ -1,14 +1,16 @@
 "use client"
+import {ProductQuote} from "./sales-discounts"
 import {PhotoDownload} from "./sales-photos"
 import {useState,useEffect,useMemo} from "react"
 import {CopyProduct} from "./sales-barcode"
 import {SalesIcon} from "./sales-navigation"
 import {useField,Preparation} from "./sales-field-provider"
-import {available,fold,price,units} from "@/lib/sales-field"
+import {available,fold,price,units,isMelinka,santiagoDay} from "@/lib/sales-field"
 import {clp,ProductPhoto} from "./sales-dashboard"
 
 export function Catalog(){
-  const {pack,client,choose}=useField()
+  const {pack,client,choose,publications}=useField()
+  const [selection,pick]=useState<number|null>(null)
   const [q,search]=useState("")
   const [category,filter]=useState("")
   const [all,toggle]=useState(false)
@@ -19,7 +21,9 @@ export function Catalog(){
   useEffect(()=>{const id=setInterval(()=>clock(Date.now()),30000);return ()=>clearInterval(id)},[])
   useEffect(()=>show(24),[q,category,all,net,client])
   const clients=useMemo(()=>[...(pack?.portfolio.items??[])].sort((a,b)=>a.display_name.localeCompare(b.display_name,"es")),[pack])
-  const island=!!pack?.catalog.melinka.includes(client)
+  const day=santiagoDay(new Date(now))
+  const strategy=publications?.date===day?publications.strategies.find(s=>s.policy&&s.starts_on<=day&&day<=s.ends_on):null
+  const island=!!pack&&isMelinka(pack.catalog,client,clients.find(c=>c.client_id===client)?.city)
   const items=useMemo(()=>pack?.catalog.items.map(p=>{
     const age=now-Date.parse((island?p.island_at:p.route_at)||"")
     return age>=0&&age<86400000?p:{...p,route_price:null,route_net:null,island_price:null,island_net:null}
@@ -37,6 +41,8 @@ export function Catalog(){
   return <section className="shop">
     <div className="sales-line"><h2>Catálogo</h2><button onClick={()=>layout(!list)}>{list?"Ver vitrina":"Ver lista"}</button></div>
     <Preparation/><PhotoDownload/>
+    {strategy&&selection!=null&&<ProductQuote key={[strategy.id,strategy.revision,day].join(":")} action={strategy} day={day}
+      productId={selection} net={net} clientId={client} dismiss={()=>pick(null)}/>}
     {pack&&<>
       <select aria-label="Cliente para cotizar" value={client} onChange={e=>choose(Number(e.target.value))}>
         <option value={0}>Sin cliente · Ruta Facturas</option>
@@ -69,6 +75,7 @@ export function Catalog(){
           </div>
           </CopyProduct>
           <div className="sku">
+            {strategy&&value!=null&&<button className="offer-quote" onClick={()=>pick(p.id)}>Cotizar</button>}
             <details><summary>Detalle</summary><small>{p.bar_code||p.code} · ID {p.id}</small>
               {qty!=null&&<small>{qty.toLocaleString("es-CL")} un. en BC</small>}
               {value!=null&&<small>Precio al {new Date((island?p.island_at:p.route_at)!).toLocaleString("es-CL",{timeZone:"America/Santiago"})}</small>}
