@@ -1,5 +1,6 @@
 "use client"
 
+import {usePathname} from "next/navigation"
 import { useEffect, useState } from "react"
 import { getSessionUserId } from "@/lib/auth"
 import { isOfflineUiReady, loadOfflineBuildInfo } from "@/lib/offline-build"
@@ -11,6 +12,9 @@ import {
 
 /** Único aviso compacto de conexión / sync. */
 export function OfflineSyncBanner() {
+  return usePathname()?.startsWith("/vendedores") ? null : <DriverBanner />
+}
+function DriverBanner() {
   const [online, setOnline] = useState(true)
   const [syncedAt, setSyncedAt] = useState<string | null>(null)
   const [readyCount, setReadyCount] = useState(0)

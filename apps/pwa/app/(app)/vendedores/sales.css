@@ -1,0 +1,27 @@
+.seller{display:grid;gap:12px;padding-bottom:calc(84px + env(safe-area-inset-bottom));max-width:760px;margin:auto;color-scheme:dark}
+.seller *{min-width:0;box-sizing:border-box}
+.seller :is(h2,p){margin:5px 0}
+.seller h2{font-size:1.22rem}
+.seller :is(p,article,.meta-row){font-size:.92rem;line-height:1.4;overflow-wrap:anywhere}
+.seller small{display:block;font-size:.81rem}
+.seller :is(button,.btn){appearance:none;-webkit-appearance:none;background:#242832;color:#f6f6fa;border:1px solid #393e48;border-radius:12px;min-height:44px;width:auto;padding:9px 12px;font:inherit;font-size:.89rem;font-weight:600;cursor:pointer}
+.seller :is(.btn-primary,button[aria-pressed=true]){background:#b42039;color:white;border-color:#c33149}
+.seller button:disabled{opacity:.55;cursor:default}
+.seller .sales-ok{color:#68e8b1}
+.seller progress{accent-color:#da4057;width:100%;height:10px}
+.seller .card{padding:14px}
+.sales-line,.sales-actions,.sales-kpis{display:flex;align-items:center;gap:7px;margin:6px 0;justify-content:space-between}
+.sales-line b{white-space:nowrap}
+.sales-actions{flex-wrap:wrap;justify-content:flex-start}
+.seller .sales-actions :is(button,.btn){font-size:.82rem;padding:7px 9px}
+.sales-kpis{font-size:.8rem;color:#ffdae1;margin:12px 0}
+.sales-kpis b{display:block;color:white;font-size:clamp(1rem,4.7vw,1.45rem);font-variant-numeric:tabular-nums}
+.sales-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.seller .sales-grid button{padding:20px 8px;text-align:left;background:linear-gradient(115deg,#252832,#191a21);font-size:1rem}
+.seller .sales-grid button:after{content:"›";float:right;color:#fb8295}
+.oc-card{background:linear-gradient(130deg,#62182f,#291420);border-radius:18px;padding:8px 16px 15px}
+.oc-card small{color:#ebc9d3}
+.oc-card summary{padding:12px 0 4px;cursor:pointer}
+.seller nav{position:fixed;bottom:0;left:0;right:0;background:#14161dfc;display:flex;padding:8px 4px calc(8px + env(safe-area-inset-bottom));border-top:1px solid #343743;z-index:20;justify-content:center}
+.seller nav button{flex:1;max-width:180px;border:none;background:none;padding:6px 2px;font-size:.83rem;color:#bdbfca}
+.seller nav button[aria-current=page]{background:#44182a;color:#ffa0b1}

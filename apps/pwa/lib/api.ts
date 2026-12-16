@@ -1031,3 +1031,12 @@ export function recordSalesCall(client_id:number,expected_date:string,status:Sal
     method:"POST",cache:"no-store",body:JSON.stringify({client_id,expected_date,status,request_id})
   })
 }
+
+export type SellerOrders = {
+  date:string
+  items:{code:string;orders:number;customers:number;net:number|null;synced:string|null
+    details:{number:number;client:number|null;net:number|null}[]}[]
+}
+export function getSellerOrders(signal:AbortSignal){
+  return apiFetch<SellerOrders>("/distribuidora/pwa/sales/orders",{cache:"no-store",signal})
+}

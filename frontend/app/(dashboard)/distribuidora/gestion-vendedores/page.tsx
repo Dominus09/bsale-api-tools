@@ -27,6 +27,38 @@ type Month = {
 const pesos = new Intl.NumberFormat("es-CL",{style:"currency",currency:"CLP",maximumFractionDigits:0})
 const monthName = new Intl.DateTimeFormat("es-CL",{month:"long",year:"numeric",timeZone:"UTC"})
 
+type DailyOrders={date:string;excluded:number;items:{code:string;orders:number;customers:number;net:number|null;synced:string|null}[]}
+function OrderPanel({sellers}:{sellers:SellerRow[]}){
+  const [data,set]=useState<DailyOrders|null>(null)
+  const [error,fail]=useState(false)
+  const [rev,reload]=useState(0)
+  useEffect(()=>{
+    let last:AbortController|undefined
+    function read(){
+      if(document.hidden)return
+      last?.abort()
+      const c=new AbortController()
+      last=c
+      void request<DailyOrders>("/orders",{signal:c.signal}).then(v=>{
+        if(!c.signal.aborted){set(v);fail(false)}
+      }).catch(()=>{if(!c.signal.aborted){set(null);fail(true)}})
+    }
+    read()
+    const timer=setInterval(read,60000)
+    document.addEventListener("visibilitychange",read)
+    return ()=>{last?.abort();clearInterval(timer);document.removeEventListener("visibilitychange",read)}
+  },[rev])
+  return <Card><CardHeader><CardTitle className="flex items-center justify-between">Pedidos de hoy · Bodega Central<Button variant="outline" onClick={()=>reload(n=>n+1)}>Actualizar OC</Button></CardTitle></CardHeader>
+  <CardContent className="space-y-3 text-sm">
+    {data?<><div className="overflow-x-auto"><table className="w-full text-right tabular-nums">
+    <thead><tr><th className="text-left">Vendedor</th><th>OC</th><th>Clientes únicos</th><th>Neto en pedidos</th><th>Última OC sincronizada</th></tr></thead>
+    <tbody>{data.items.map(r=><tr key={r.code} className="border-b"><td className="py-2 text-left">{sellers.find(s=>s.code===r.code)?.name??r.code}</td><td>{r.orders}</td><td>{r.customers}</td><td>{r.net==null?"Sin neto":pesos.format(r.net)}</td><td>{r.synced?new Date(r.synced).toLocaleTimeString("es-CL",{timeZone:"America/Santiago"}):"—"}</td></tr>)}</tbody>
+    <tfoot><tr className="font-bold"><td className="text-left">Equipo</td><td>{data.items.reduce((n,r)=>n+r.orders,0)}</td><td>—</td><td>{data.items.some(r=>r.net==null)?"Incompleto":pesos.format(data.items.reduce((n,r)=>n+(r.net??0),0))}</td><td/></tr></tfoot>
+    </table></div>
+    <p className="text-muted-foreground">{data.date} · OC 33 activas por emisión. Consulta cada minuto sobre datos sincronizados. Se excluyen {data.excluded} registros fuera del equipo o sin atribución única. No suma facturación.</p></>:<p>{error?"No se pudo consultar pedidos.":"Consultando pedidos…"}</p>}
+  </CardContent></Card>
+}
+
 function QuellonPanel({date}:{date:string}){
   const [months,setMonths]=useState<Month[]>([])
   const [failed,setFailed]=useState(false)
@@ -136,6 +168,7 @@ export default function SalesManagement(){
     {state?<><div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>
+    {state.can_assign&&<OrderPanel sellers={state.items}/>}
     {state.can_assign&&!loading&&<QuellonPanel date={state.date}/>}
     {state.can_assign&&<div className="grid gap-4 lg:grid-cols-2">
       <Card><CardHeader><CardTitle>Erick · Achao y Curaco de Vélez</CardTitle></CardHeader>

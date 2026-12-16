@@ -99,3 +99,19 @@ def route_candidates(response: Response, user: dict=Depends(require_management_a
 def route_quellon(response: Response, user: dict=Depends(require_management_access)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_rutero.quellon(user)
+
+
+@router.get("/distribuidora/pwa/sales/orders")
+def my_orders(response: Response, user: dict = Depends(require_seller)):
+    from backend.services import sales_orders
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_orders.report(user)
+
+
+@router.get("/distribuidora/sales-management/orders")
+def team_orders(response: Response, user: dict = Depends(require_management_access)):
+    from backend.services import sales_orders
+    if not is_owner(user):
+        raise HTTPException(403, "Solo gerencia.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_orders.report(user, management=True)

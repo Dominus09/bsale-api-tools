@@ -322,3 +322,35 @@ def test_quellon_cohorts_and_incomplete_month(service,monkeypatch):
     assert rows[2]["gross"]==20800 and rows[2]["net"]==17600
     monkeypatch.setattr(svc,"today",lambda:date(2027,1,1))
     assert "gross" not in routes.quellon({"id":1})["months"][-1]
+
+
+def test_daily_orders_isolation_and_totals(service):
+    from backend.services.sales_orders import report
+    seller = {"id": 2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller({"id":1}, "vendedor_1", 2, None)
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""
+          CREATE SCHEMA distribuidora;
+          CREATE TABLE distribuidora.documents(document_id int, number int, seller_id int, client_id int,
+              net_amount numeric, last_synced_at timestamptz, company_id int DEFAULT 3, office_id int DEFAULT 1,
+              document_type_id int DEFAULT 33, state int DEFAULT 0, emission_date timestamp DEFAULT '2026-12-01');
+          CREATE TABLE distribuidora.document_sellers(document_id int,seller_id int);
+          INSERT INTO distribuidora.documents(document_id,number,seller_id,client_id,net_amount)
+          SELECT n,n,85,101,100 FROM generate_series(1,11) n;
+          UPDATE distribuidora.documents SET state=1 WHERE document_id=3;
+          UPDATE distribuidora.documents SET office_id=2 WHERE document_id=4;
+          UPDATE distribuidora.documents SET company_id=1 WHERE document_id=5;
+          UPDATE distribuidora.documents SET document_type_id=6 WHERE document_id=6;
+          UPDATE distribuidora.documents SET emission_date='2026-12-02' WHERE document_id=7;
+          UPDATE distribuidora.documents SET seller_id=80,net_amount=NULL WHERE document_id=8;
+          UPDATE distribuidora.documents SET number=10 WHERE document_id=11;
+          INSERT INTO distribuidora.document_sellers SELECT document_id,seller_id FROM distribuidora.documents;
+          INSERT INTO distribuidora.document_sellers VALUES(9,59),(1,85);
+        """)
+    mine = report(seller)["items"]
+    assert len(mine)==1 and mine[0]["orders"]==2 and mine[0]["customers"]==1
+    assert mine[0]["net"]==200 and [r["number"] for r in mine[0]["details"]]==[2,1]
+    team = report({"id":1}, management=True)
+    assert team["excluded"]==3 and team["items"][1]["net"] is None
+    assert all("details" not in item for item in team["items"])

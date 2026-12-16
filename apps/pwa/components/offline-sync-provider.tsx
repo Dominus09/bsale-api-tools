@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react"
+import {usePathname} from "next/navigation"
 import { getSessionUserId } from "@/lib/auth"
 import {
   offlineSyncRuntime,
@@ -46,6 +47,7 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<OfflineSyncRuntimeState>(() =>
     offlineSyncRuntime.getState(),
   )
+  const sales=usePathname()?.startsWith("/vendedores")
   const [panelOpen, setPanelOpen] = useState(false)
 
   useEffect(() => {
@@ -93,8 +95,8 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
   return (
     <OfflineSyncCtx.Provider value={value}>
       {children}
-      <OfflinePrepModal />
-      {panelOpen ? <OfflineStatusPanel onClose={() => setPanelOpen(false)} /> : null}
+      {!sales && <OfflinePrepModal />}
+      {!sales && panelOpen ? <OfflineStatusPanel onClose={() => setPanelOpen(false)} /> : null}
     </OfflineSyncCtx.Provider>
   )
 }
