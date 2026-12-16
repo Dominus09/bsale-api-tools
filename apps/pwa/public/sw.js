@@ -257,7 +257,7 @@ self.addEventListener("activate", (event) => {
       const keys = await caches.keys();
       await Promise.all(
         keys
-          .filter((key) => !key.startsWith(VERSION))
+          .filter((key) => !key.startsWith(VERSION) && key !== "lq-product-photos-v1")
           .map((key) => caches.delete(key)),
       );
       await self.clients.claim();
@@ -276,6 +276,25 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === "/product-photo" && request.destination === "image" &&
+      !request.headers.has("Authorization") && /^\?code=[a-zA-Z0-9_-]{1,80}$/.test(url.search)) {
+    event.respondWith((async () => {
+      const cache = await caches.open("lq-product-photos-v1").catch(() => null);
+      const hit = await cache?.match(url.href).catch(() => null);
+      if (hit && Date.now() - Date.parse(hit.headers.get("date") || "") < 604800000) return hit;
+      try {
+        const fresh = await fetch(url.href, {credentials:"omit", redirect:"error"});
+        if (fresh.ok && fresh.headers.get("content-type") === "image/webp") {
+          if (cache) await cache.put(url.href, fresh.clone()).catch(() => {});
+          return fresh;
+        }
+        return hit || fresh;
+      } catch {
+        return hit || Response.error();
+      }
+    })());
+    return;
+  }
   if (isApiPath(url.pathname)) return;
 
   const isRsc =

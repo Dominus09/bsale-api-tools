@@ -30,6 +30,12 @@ try {
       items:[{...client,attention:JSON.parse(localStorage.getItem("confirmed")||"null")}]})
     window.fetch=async (input,init)=>{
       const path=new URL(input.url||input,location.href).pathname
+      if(path==="/product-photo"&&navigator.onLine){
+        const canvas=document.createElement("canvas")
+        canvas.width=canvas.height=4
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/webp"))
+        return new Response(blob,{headers:{"Content-Type":"image/webp","Date":new Date().toUTCString()}})
+      }
       if(!path.startsWith("/api-upstream/"))return real(input,init)
       if(!navigator.onLine)throw TypeError("Disconnected")
       if(path.endsWith("/auth/me"))return Response.json({id:123,email:"qa@example.invalid",has_pwa_access:true,profiles:["vendedor"]})
@@ -40,7 +46,8 @@ try {
       if(path.endsWith("/clients/42"))return Response.json({date})
       if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,price_source:"raw-v2",melinka:[42],items:[
         {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
-         route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970}]})
+         route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970},
+        {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:0}]})
       if(path.endsWith("/attention")){
         localStorage.setItem("writes",String(Number(localStorage.getItem("writes"))+1))
         localStorage.setItem("confirmed",JSON.stringify({status:JSON.parse(init.body).status,recorded_at:new Date().toISOString()}))
@@ -60,6 +67,8 @@ try {
   await page.waitForFunction(async()=>!!await caches.match("/vendedores")&&!!await caches.match("/despachos"))
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#catalog"]').click()
+  await page.getByText("Descargar fotos sin conexión",{exact:true}).click()
+  await page.getByText(/Listas para usar sin señal/).waitFor()
   await page.locator(".products .shot").first().click()
   assert.equal(await page.evaluate(()=>window.copied),"0012345678901")
   await page.getByText(/735/).first().waitFor()
@@ -73,6 +82,12 @@ try {
   await page.locator(".sales-grid button").filter({hasText:"Catálogo"}).click()
   await page.getByText(/735/).first().waitFor()
   await page.getByLabel("Cliente para cotizar").selectOption("42")
+  await page.getByText("Con stock y precio",{exact:true}).click()
+  const photo=page.locator(".products img").first()
+  await photo.scrollIntoViewIfNeeded()
+  await photo.evaluate(img=>img.decode())
+  assert.equal(await photo.evaluate(img=>img.naturalWidth),4)
+  await page.getByText("Todos",{exact:true}).first().click()
   await page.getByRole("button",{name:"+ Agregar",exact:true}).click()
   const drawer=()=>page.getByRole("dialog",{name:"Borrador del pedido"})
   await drawer().getByText("+ Caja × 12").click()
