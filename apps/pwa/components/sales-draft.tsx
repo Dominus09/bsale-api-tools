@@ -321,7 +321,7 @@ function Editor(props:EditorProps){
       const [latest,news]=await Promise.all([getFieldCatalog(signal),getSalesPublications(signal)])
       const latestPolicy=strategy(news,latest)?.policy??null
       const fresh=priceOrder(d.lines,orderCatalog(latest,latestPolicy),island,Date.now(),latestPolicy,simulate,exception.granted)
-      if(!sameLogin(login)||latest.price_source!=="raw-v2"||latest.seller!==catalog.seller||
+      if(!sameLogin(login)||latest.price_source!=="raw-v2"||latest.items.some(p=>!p.mode)||latest.seller!==catalog.seller||
         news.seller!==catalog.seller||news.date!==day||!fresh.valid||latest.date!==santiagoDay()||
         latest.melinka.includes(customer.client_id)!==catalog.melinka.includes(customer.client_id)||
         fingerprint(fresh,latest,island,news)!==stamp||!await exception.verify()||!sameLogin(login)){
@@ -467,7 +467,10 @@ function Editor(props:EditorProps){
               </div>}
             </article>
           })}
-          <InvoiceApproval approval={exception} lines={capped.map(r=>({label:r.p?title(r.p):String(r.id),rate:r.requested,authorized:r.rate}))} ticket={d.discountTicket} locked={locked} busy={busy}
+          <InvoiceApproval approval={exception} lines={[
+            ...(base.result?.lines.filter(l=>capped.some(r=>!r.deal&&r.kind===l.kind))??[]),
+            ...capped.filter(r=>r.deal).map(r=>({label:r.p?title(r.p):String(r.id),rate:r.requested,authorized:r.rate}))
+          ]} ticket={d.discountTicket} locked={locked} busy={busy}
             online={online} enabled={eligible} saving={requested.saving-base.saving}
             ask={()=>void exception.request(id=>{review("");show("");return save({...d,discountTicket:id})})}
             discard={()=>void changeProposal(d)}/>

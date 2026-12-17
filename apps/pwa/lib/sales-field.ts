@@ -224,7 +224,7 @@ function matchesBonus(item:FieldProduct,bonus:ReturnType<typeof format>){
 export function bonusFormat(item:FieldProduct,policy:DiscountPolicy){
   if(item.mode){
     if(item.mode!=="boxes"||item.conflict||item.restriction||!item.units_per_box)return false
-    return !!item.joker
+    return !!item.joker&&!!item.name&&!/\b(ofertas?|remates?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|excluid[oa]s?|combo)\b/.test(words([item.name,item.description,item.category].join(" ")))
   }
   const bonus=format(policy.bonus_label)
   return bonus.count===item.units_per_box&&matchesBonus(item,bonus)
@@ -259,7 +259,7 @@ export function productLine(item:FieldProduct,p:DiscountPolicy):LineKind|null{
     if(item.mode!=="boxes")return item.mode
     if(!item.units_per_box)return null
     if(routeDeal(item,p))return "volume"
-    if(p.actions||!p.volume_enabled||item.restriction)return "boxes"
+    return "boxes"
   }
   const bonus=format(p.bonus_label)
   if(!item.mode&&bonus.name&&(title.includes(bonus.name.replace(/\s+lata$/,""))||matchesBonus(item,bonus)))return null
@@ -276,7 +276,6 @@ export function productLine(item:FieldProduct,p:DiscountPolicy):LineKind|null{
       !/\b(?:x|×)\s*\d+|\+/.test(text)&&
       words(item.description||"").replace(/\b(?:desechable|botella|cc|ml|sec|\d+)\b/g,"").trim()===""?"volume":null
   }
-  if(item.mode)return "boxes"
   if(/^harinas?$/.test(category))return "flour"
   if(beer||/^(abarrotes|bebidas?|aguas?|jugos?|energeticas?|espumantes?|sidras?|granadinas?)$/.test(category)||
     /\b(tetra|garrafas?|botellon|sidra|granadina)\b/.test(title))return "boxes"
@@ -348,8 +347,6 @@ export function bonusOpportunity(catalog:FieldCatalog,order:ReturnType<typeof pr
   }).find(o=>o.gains.length)
   if(!offer)return null
   const ignored=new Set([...skip,...order.rows.map(r=>r.id)])
-  const bonus=format(policy.bonus_label)
-
   const candidates=catalog.items.flatMap(p=>{
     if(ignored.has(p.id)||!bonusFormat(p,policy))return []
     const count=(p.units_per_box??0)*offer.add

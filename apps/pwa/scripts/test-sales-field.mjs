@@ -87,7 +87,7 @@ try {
         {id:90,name:"Sin foto QA",photo:"https://cat.quillotana.cl/products/missing.webp",available:1},
         {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:1},
         {id:3,name:"Agotado QA",photo:"https://cat.quillotana.cl/products/zero.webp",available:0},
-        {id:4,name:"Stock desconocido QA",photo:"https://cat.quillotana.cl/products/unknown.webp",available:null} ]})
+        {id:4,name:"Stock desconocido QA",photo:"https://cat.quillotana.cl/products/unknown.webp",available:null} ].map(p=>({...p,mode:p.units_per_box?"boxes":"pending"}))})
       if(path.includes("/discount-requests/")){
         const ticket=path.split("/discount-requests/")[1].split("/")[0]
         if(path.endsWith("/cancel")){localStorage.setItem("cancelled",ticket);return Response.json({cancelled:true})}

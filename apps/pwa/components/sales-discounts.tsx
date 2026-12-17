@@ -80,6 +80,7 @@ function Calculator({p:basePolicy,profile,day,productId,customer,city,blocked,or
   const [volume,showVolume]=useState(false)
   useEffect(()=>{
     if(kind)select(groupFor(kind))
+    set(prev=>prev.volume?{...prev,volume:0}:prev)
   },[kind,selection])
   const result=simulate(p,c)
   const amounts={boxes:result.total,bottles:c.bottles,flour:c.flour}

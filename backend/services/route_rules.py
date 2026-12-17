@@ -49,8 +49,8 @@ def ready(cur):
 def attach(cur, items, day):
     if not items or not ready(cur):
         return
-    cur.execute("""SELECT v.id,coalesce(r.confirmed_sec,v.sec) AS sec,
-                   v.conflict AND r.confirmed_sec IS NULL AS conflict,r.special_min,r.special_rate,r.special_box,coalesce(r.mode,'pending') AS mode,
+    cur.execute("""SELECT v.id,CASE WHEN v.master_sec IS NOT DISTINCT FROM r.confirmed_sec OR v.master_id IS NULL THEN coalesce(r.confirmed_sec,v.sec) ELSE v.sec END AS sec,
+                   v.conflict AND (r.confirmed_sec IS NULL OR (v.master_id IS NOT NULL AND v.master_sec IS DISTINCT FROM r.confirmed_sec)) AS conflict,r.special_min,r.special_rate,r.special_box,coalesce(r.mode,'pending') AS mode,
                    CASE WHEN r.until_day IS NULL OR r.until_day >= %s THEN r.restriction END AS restriction,
                    CASE WHEN r.joker_from IS NOT NULL THEN %s BETWEEN r.joker_from AND r.joker_to END AS joker
                    FROM sales.route_variants v LEFT JOIN sales.route_rules r ON r.variant_id=v.id
@@ -118,8 +118,8 @@ def manage(user, change=None, sync=False):
                 cur.execute("""INSERT INTO sales.route_rule_audit(variant_id,actor_id,before_data,after_data)
                                VALUES (%s,%s,%s,%s)""",(t.id,actor,Json(old),Json(cur.fetchone()["saved"])))
         cur.execute("""SELECT v.id,v.name,v.description,v.code,v.category,v.barcode,v.master_id,v.master_sec,
-            v.source_sec,v.text_sec,coalesce(r.confirmed_sec,v.sec) AS sec,
-            v.conflict AND r.confirmed_sec IS NULL AS conflict,r.special_min,r.special_rate,r.special_box,coalesce(r.mode,'pending') AS mode,
+            v.source_sec,v.text_sec,CASE WHEN v.master_sec IS NOT DISTINCT FROM r.confirmed_sec OR v.master_id IS NULL THEN coalesce(r.confirmed_sec,v.sec) ELSE v.sec END AS sec,
+            v.conflict AND (r.confirmed_sec IS NULL OR (v.master_id IS NOT NULL AND v.master_sec IS DISTINCT FROM r.confirmed_sec)) AS conflict,r.special_min,r.special_rate,r.special_box,coalesce(r.mode,'pending') AS mode,
             r.restriction,r.reason,r.until_day,r.joker_from,r.joker_to,coalesce(r.revision,0) AS revision
             FROM sales.route_variants v LEFT JOIN sales.route_rules r ON r.variant_id=v.id
             ORDER BY v.name,v.description,v.id""")

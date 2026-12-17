@@ -90,8 +90,7 @@ def _group(row, p):
             return None,0
         if mode=="boxes" and row.get("joker") and not row.get("restriction"):
             return "bonus",box
-        if mode!="boxes" or getattr(p,"actions",None) or row.get("special") or row.get("restriction") or not p.volume_enabled:
-            return {"packs":("packs",1),"bottles":("bottles",1),"flour":("flour",1),
+        return {"packs":("packs",1),"bottles":("bottles",1),"flour":("flour",1),
                     "sacks":("boxes",1),"boxes":("boxes",box)}.get(mode,(None,0))
     key, size, n = _format(p.bonus_label)
     sec = re.search(r"\bsec\s*(\d+)", text)
@@ -119,8 +118,6 @@ def _group(row, p):
                 and not re.sub(r"\b(?:desechable|botella|cc|ml|sec|\d+)\b", "", _words(desc)).strip()):
             return "volume", n
         return None, 0
-    if mode=="boxes":
-        return "boxes",box
     if cat in ("harina", "harinas"):
         return None, 0
     if (beer or re.fullmatch(r"abarrotes|bebidas?|aguas?|jugos?|energeticas?|espumantes?|sidras?|granadinas?", cat)
