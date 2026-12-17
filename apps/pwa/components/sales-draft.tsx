@@ -1,7 +1,9 @@
 "use client"
 import {useEffect,useMemo,useRef,useState} from "react"
 import {getFieldCatalog,getSalesPublications,type FieldCatalog,type FieldProduct,type SalesPortfolioClient,type SellerOrders,type SalesPublications} from "@/lib/api"
-import {available,bonusOpportunity,buyingRhythm,caseOffers,currentPrice,fold,isMelinka,opportunities,orderCatalog,priceOrder,santiagoDay,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
+import {available,bonusOpportunity,buyingRhythm,caseOffers,clientSearch,currentPrice,fold,isMelinka,opportunities,orderCatalog,priceOrder,santiagoDay,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
+import {formatRutDisplay} from "@/lib/format-rut"
+import {SalesIcon} from "./sales-navigation"
 import {simulate} from "@/lib/discounts"
 import {listDrafts,localDraft,sameLogin,type Draft,type Login} from "@/lib/sales-storage"
 import {clp,ProductPhoto,whatsapp} from "./sales-dashboard"
@@ -16,6 +18,7 @@ type Order=ReturnType<typeof priceOrder>
 const dateLabel=(date:string)=>date.split("-").reverse().join("/")
 const title=(p:FieldProduct)=>[p.name,p.description].filter(Boolean).join(" · ")
 const money=(n:number|null)=>n==null?"Por confirmar":clp(n)
+const productCount=(n:number)=>n+(n===1?" producto":" productos")
 const stages={draft:"Borrador",sent:"Enviado",accepted:"Aprobado · pasar a Bsale",registered:"OC vinculada",rejected:"Rechazado"}
 const stageOf=(d:Draft)=>stages[d.stage??"draft"]
 
@@ -89,7 +92,7 @@ function EditLine({row,lines,catalog,island,now,policy,busy,replace,close}:{
 
 function summary(order:Order,c:SalesPortfolioClient,d:Draft,date:string){
   return ["La Quillotana · Propuesta para "+c.display_name,
-    d.store&&"Local · "+d.store,d.payment&&"Pago · "+d.payment,d.delivery&&"Entrega solicitada · "+dateLabel(d.delivery),
+    d.store&&d.store!==c.display_name&&"Local · "+d.store,d.payment&&"Pago · "+d.payment,d.delivery&&"Entrega solicitada · "+dateLabel(d.delivery),
     ...order.rows.map(r=>[r.p&&title(r.p),units(r.count,r.p?.units_per_box),quoteRate(r),money(r.final)].join(" — ")),
     order.saving>0&&"Ahorro · "+clp(order.saving),"Total con impuestos · "+money(order.gross),
     "Precios unitarios redondeados. El total se calcula por línea.",
@@ -114,23 +117,30 @@ export function Orders(props:Props){
   const customers=pack?.portfolio.items??[]
   const customer=customers.find(c=>c.client_id===client)
   const savedById=new Map(saved.map(d=>[d.client,d]))
-  const matches=customers.filter(c=>fold([c.display_name,c.city,c.client_id].join(" ")).includes(fold(q)))
-    .sort((a,b)=>Number(savedById.has(b.client_id))-Number(savedById.has(a.client_id))||a.display_name.localeCompare(b.display_name,"es"))
+  const match=clientSearch(q)
+  const matches=customer?[]:customers.map(c=>({c,score:match(c)})).filter(m=>m.score)
+    .sort((a,b)=>b.score-a.score||Number(savedById.has(b.c.client_id))-Number(savedById.has(a.c.client_id))||a.c.display_name.localeCompare(b.c.display_name,"es"))
+  const oldCopy=customers.some(c=>c.rut===undefined)
   return <div className="order-workspace">
-    <Preparation/>
+    <Preparation offline={!props.online}/>
     {login&&pack&&(customer?
       <Workbench {...props} key={JSON.stringify([login.key,seller,client])} customer={customer} catalog={pack.catalog} login={login}/>:
       <section className="card order-start">
         <h2>¿A quién vas a vender?</h2>
-        <p className="muted">Retoma una propuesta o elige un cliente. Los borradores quedan en esta tablet.</p>
-        <input type="search" aria-label="Buscar cliente para pedido" placeholder="Nombre, comuna o código" value={q} onChange={e=>search(e.target.value)}/>
+        <input type="search" aria-label="Buscar cliente para pedido" placeholder="RUT, nombre, comuna o código" autoComplete="off" spellCheck={false} value={q} onChange={e=>search(e.target.value)}/>
+        <div className="sales-line">
+          <small className="muted" role="status">{matches.length} {matches.length===1?"cliente":"clientes"}</small>
+          <small className="muted">Borradores en este equipo</small>
+        </div>
+        {oldCopy&&<small className="order-alert">Para buscar por RUT, actualiza tu cartera con conexión.</small>}
         {failed&&<p role="alert">No pudimos listar los borradores guardados.</p>}
         {client!==0&&<button onClick={()=>choose(0)}>Actualizar selección</button>}
-        <div className="order-clients">{matches.map(c=>{
+        <div className="order-clients">{matches.map(({c})=>{
           const d=savedById.get(c.client_id)
           return <button key={c.client_id} onClick={()=>{search("");choose(c.client_id)}}>
-            <strong>{c.display_name}</strong><small className="muted">{c.city} · {c.client_id}</small>
-            {d&&<small className="sales-ok">{stageOf(d)} · {d.lines.length} productos</small>}
+            <span className="order-client-name"><strong>{c.display_name}</strong><small>#{c.client_id}</small></span>
+            <small className="muted">{[c.rut&&"RUT "+formatRutDisplay(c.rut),c.city].filter(Boolean).join(" · ")}</small>
+            {d&&<small className="sales-ok">{stageOf(d)} · {productCount(d.lines.length)}</small>}
           </button>
         })}</div>
         {!matches.length&&<p>Sin coincidencias en tu cartera.</p>}
@@ -186,6 +196,8 @@ function Editor(props:EditorProps){
   const [q,search]=useState("")
   const [selected,select]=useState(product)
   const [browsing,browse]=useState(false)
+  const [guidance,setGuidance]=useState(false)
+  const approval=useRef<HTMLInputElement>(null)
   const [undo,setUndo]=useState<{rev:number;lines:DraftLine[]}>()
   const [notice,notify]=useState("")
   const [checking,check]=useState(false)
@@ -215,6 +227,7 @@ function Editor(props:EditorProps){
   const valid=order.valid&&(!d.delivery||d.delivery>=day)
   const changed=d.stage&&d.snapshot!==stamp
   const locked=!!d.stage
+  const needsReview=!locked&&!!order.saving&&!approved
   const oc=day===catalog.date?details?.filter(r=>r.client===customer.client_id)??[]:[]
   const ready=valid&&!changed
   const rows=order.rows
@@ -239,6 +252,8 @@ function Editor(props:EditorProps){
     priceOrder(starter,catalog,island,now,policy,simulate):null
   const rhythm=profile&&buyingRhythm(profile)
   const days=profile?.stats.days_without_purchase
+  const deliveryTerms=!d.payment&&!d.delivery?"Pago y fecha por acordar":
+    [d.payment||"Pago por acordar",d.delivery?dateLabel(d.delivery):"Fecha por acordar"].join(" · ")
   const memo=summary(order,customer,d,catalog.date)
   const url=whatsapp(customer.phone)
   const index=useMemo(()=>catalog.items.map(p=>({p,key:fold([p.name,p.description,p.bar_code,p.code,p.category].join(" "))})),[catalog.items])
@@ -326,29 +341,44 @@ function Editor(props:EditorProps){
       {addControls(p)}
     </article>
   }
+  function goToReview(){
+    setGuidance(false)
+    requestAnimationFrame(()=>{
+      approval.current?.focus({preventScroll:true})
+      approval.current?.scrollIntoView({block:"center"})
+    })
+  }
   return <>
     <section className="card order-head">
       <div className="sales-line">
         <div><small className="order-reason">{stageOf(d)} · {island?"Melinka":"Ruta Facturas"} · BC</small>
           <h2>{customer.display_name}</h2>
-          <small className="muted">{customer.city} {days!=null&&" · Última compra hace "+days+" días"}{rhythm?" · Cada "+rhythm+" días en promedio (últimos 30 días)":""}</small>
+          <small className="muted">{[customer.rut&&"RUT "+formatRutDisplay(customer.rut),customer.city].filter(Boolean).join(" · ")}</small>
+          {days!=null&&<small className="muted">Última compra hace {days} días{rhythm?" · Cada "+rhythm+" días en promedio":""}</small>}
         </div>
-        <button disabled={busy} onClick={()=>choose(0)}>Cambiar cliente</button>
+        <button aria-label="Cambiar cliente" disabled={busy} onClick={()=>choose(0)}>Cambiar</button>
       </div>
-      {!details&&<small className="muted">OC del día por confirmar. Antes de registrar, revisa si ya hay un pedido.</small>}
+      {!details&&<small className="muted">Revisa si ya hay una OC hoy antes de registrar.</small>}
       {oc.length>0&&<p className="order-alert">Ya tiene {oc.length} OC hoy. Revisa antes de repetir productos.</p>}
       <div className="sales-actions">
-        {!locked&&<button disabled={busy} onClick={()=>info.current?.showModal()}>Datos de entrega</button>}
-        <small className="muted">{[d.store||customer.display_name,d.payment||"Pago por acordar",d.delivery?dateLabel(d.delivery):"Entrega por acordar"].join(" · ")}</small>
+        {!locked&&<button aria-label="Datos de entrega" disabled={busy} onClick={()=>info.current?.showModal()}>Entrega</button>}
+        <small className="muted">{d.store&&d.store!==customer.display_name&&d.store+" · "}{deliveryTerms}</small>
       </div>
     </section>
-    <div className={"order-layout"+(locked?" is-locked":"")}>
+    <div className="order-session">
+      {!locked&&<div className="order-switch" role="group" aria-label="Vista del pedido">
+        <button aria-pressed={!guidance} onClick={()=>setGuidance(false)}><SalesIcon id="orders"/>Pedido ({rows.length})</button>
+        <button aria-pressed={guidance} onClick={()=>setGuidance(true)}><SalesIcon id="focus"/>Para ofrecer</button>
+      </div>}
+    <div className={"order-layout"+(locked?" is-locked":guidance?" show-guidance":"")}>
       <div className="order-main">
         {!locked&&<aside className="card order-find">
           <div className="sales-line"><h2>Productos</h2>
-            <button aria-expanded={showProducts} onClick={()=>{select(undefined);search("");browse(!showProducts)}}>{showProducts?"Ocultar productos":"Ver catálogo"}</button>
+            <button aria-label={showProducts?"Ocultar productos":"Ver catálogo"} aria-expanded={showProducts} onClick={()=>{select(undefined);search("");browse(!showProducts)}}>
+              {showProducts?"Cerrar":"Catálogo"}
+            </button>
           </div>
-          <input type="search" placeholder="Producto, formato o código" aria-label="Buscar producto para pedido"
+          <input type="search" placeholder="Producto o código" aria-label="Buscar producto para pedido"
             value={q} onChange={e=>{select(undefined);search(e.target.value);browse(false)}}/>
           {selected!=null&&<button onClick={()=>{select(undefined);browse(true)}}>Ver todos</button>}
           {showProducts&&<div className="order-results">
@@ -363,8 +393,12 @@ function Editor(props:EditorProps){
             {results.length>32&&<small className="muted">Acota la búsqueda para ver más formatos.</small>}
           </div>}
         </aside>}
+        {offers&&<button className="order-next" onClick={()=>setGuidance(true)}>
+          <span>{offers.gap} {offers.gap===1?"caja":"cajas"} más {offers.options[0].add.length===1?"de cerveza":"para subir"}</span>
+          <b>{offers.rate}% → {offers.options[0].rate}% <span aria-hidden="true">›</span></b>
+        </button>}
         <section className="card order-review">
-          <div className="sales-line"><h2>{changed?"Valores actuales":"Tu propuesta"}</h2><small className="muted">{saving?"Guardando…":rows.length+" productos · "+rows.reduce((s,r)=>s+r.count,0)+" un."}</small></div>
+          <div className="sales-line"><h2>{changed?"Valores actuales":"Tu propuesta"}</h2><small className="muted">{saving?"Guardando…":productCount(rows.length)+" · "+rows.reduce((s,r)=>s+r.count,0)+" un."}</small></div>
           {proposed?.valid?<div className="order-starter">
             <strong>Pedido sugerido · {money(proposed.gross)}</strong>
             <small className="muted">Promedio por compra, limitado al stock de BC. Verifica con el cliente qué necesita reponer.</small>
@@ -416,11 +450,10 @@ function Editor(props:EditorProps){
               {order.counts.bonus>0&&<p>Comodín · {order.counts.bonus} cajas</p>}
               {!order.result?.lines.length&&<small>Sin tramos aplicables.</small>}
             </details>}
-            {!!order.saving&&<label className="order-check"><input type="checkbox" checked={approved} onChange={e=>review(e.target.checked?stamp:"")}/>Revisé los descuentos y excluí las ofertas y remates.{inferred.length>0?" Confirmé el formato del comodín y sus unidades por caja.":""}</label>}
+            {!!order.saving&&<label className="order-check"><input type="checkbox" ref={approval} checked={approved} onChange={e=>review(e.target.checked?stamp:"")}/>Revisé los descuentos y excluí las ofertas y remates.{inferred.length>0?" Confirmé el formato del comodín y sus unidades por caja.":""}</label>}
           </>}
           {order.overflow&&<small className="order-alert">Cantidad fuera del rango de la estrategia.</small>}
           {d.delivery&&d.delivery<day&&<p className="order-alert">Actualiza la fecha de entrega.</p>}
-          {notice&&<p role="status" className="order-alert">{notice}</p>}
           {d.stage==="rejected"&&<p>Motivo · {d.reason}</p>}
           {d.stage==="registered"&&<p>OC {d.folio} · {d.date&&dateLabel(d.date)}</p>}
           {d.stage==="accepted"&&ready&&<>
@@ -480,6 +513,8 @@ function Editor(props:EditorProps){
           <p className="muted">{!valid&&rows.length?"Revisa el pedido para ver sugerencias.":"Sin sugerencias disponibles para este pedido."}</p>
         </div>}
       </aside>}
+    </div>
+      {notice&&<p role="status" className="order-alert">{notice}</p>}
       {!!rows.length&&<div className="order-bottom">
         {canUndo&&<div className="sales-line order-undo"><span role="status">Propuesta actualizada</span>
           <button disabled={busy} onClick={()=>replace(undo.lines)}>Deshacer</button></div>}
@@ -490,8 +525,9 @@ function Editor(props:EditorProps){
         </div>
         <small>{online?"Stock de referencia · Sin reserva ni envío a Bsale":"Copia sin conexión · Confirma al recuperar señal"}</small>
         {(!d.stage||d.stage==="sent")&&<div className="sales-actions">
-          <button disabled={busy||!ready||(!locked&&!!order.saving&&!approved)} onClick={present} className="btn-primary">{checking?"Verificando…":"Vista cliente"}</button>
-          {!locked&&<button disabled={busy||!ready||!online||shown!==stamp||!!order.saving&&!approved} onClick={()=>{
+          {needsReview?<button disabled={busy} onClick={goToReview} className="btn-primary">Revisar descuentos</button>:
+            <button disabled={busy||!ready} onClick={present} className="btn-primary">{checking?"Verificando…":"Vista cliente"}</button>}
+          {!locked&&<button className="order-sent" disabled={busy||!ready||!online||shown!==stamp||needsReview} onClick={()=>{
             if(confirm("¿Ya compartiste esta propuesta con el cliente?"))void advance("sent")
           }}>Marcar enviada</button>}
         </div>}
@@ -525,7 +561,7 @@ function Editor(props:EditorProps){
         <div className="sales-line"><b>LA QUILLOTANA</b><button onClick={()=>preview.current?.close()}>Cerrar</button></div>
         <h2>{customer.display_name}</h2>
         {shown!==stamp||!ready?<p>Propuesta por actualizar</p>:<>
-          <p>{[d.store,d.payment,d.delivery&&"Entrega solicitada el "+dateLabel(d.delivery)].filter(Boolean).join(" · ")}</p>
+          <p>{[d.store!==customer.display_name&&d.store,d.payment,d.delivery&&"Entrega solicitada el "+dateLabel(d.delivery)].filter(Boolean).join(" · ")}</p>
           {rows.map(r=><article className="order-item" key={r.id}>
             <ProductPhoto url={r.p?.photo}/><strong>{r.p&&title(r.p)}</strong>
             <small>{units(r.count,r.p?.units_per_box)}{r.p?.units_per_box&&r.p.units_per_box>1&&r.count>=r.p.units_per_box?" · "+r.count+" un.":""}</small>

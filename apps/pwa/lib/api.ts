@@ -1007,7 +1007,7 @@ export function markSalesAttention(journeyId:number,clientId:number,date:string,
   return apiFetch<SalesToday>(`/distribuidora/pwa/sales/journeys/${journeyId}/clients/${clientId}/attention`,{method:"PUT",cache:"no-store",body:JSON.stringify({expected_date:date,status,expected_status:expected,...details})})
 }
 export type SalesClientStats={decline:number|null;last_net:number|null;net_history:number|null;last_purchase:string|null;days_without_purchase:number|null;purchases_180d:number;purchases_30d:number;credits_30d:number;credit_net_30d:number|string|null;credit_gross_30d:number|string;net_30d:number|string|null;gross_30d:number|string}
-export type SalesPortfolioClient=SalesClientStats&{client_id:number;display_name:string;city:string|null;phone:string|null;no_geo?:boolean;no_phone?:boolean}
+export type SalesPortfolioClient=SalesClientStats&{client_id:number;display_name:string;rut?:string|null;city:string|null;phone:string|null;no_geo?:boolean;no_phone?:boolean}
 export type SalesCoverage={comparison_complete:boolean;closed:number;expected:number;recent_complete:boolean}
 export type SalesPortfolio={coverage:SalesCoverage;items:SalesPortfolioClient[];has_more:boolean;offset:number;date:string;history_from:string;source:string;recovery_days:number}
 export type SalesProductHistory={photo?:string|null;units_per_box?:number|null;available?:number|null;price_gross?:number|null;variant_id:number;product_name:string|null;product_type:string|null;variant:string|null;sku:string|null;purchases:number;units:number|string;last_purchase:string}
