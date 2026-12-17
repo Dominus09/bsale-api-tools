@@ -73,14 +73,14 @@ SET units_per_box = src.units_per_box,
     updated_at = NOW()
 FROM ({_PM_UNITS_SOURCE_SQL}) src
 WHERE pm.barcode = src.barcode
-  AND pm.units_per_box IS DISTINCT FROM src.units_per_box
+  AND COALESCE(pm.units_per_box, 0) = 0
 """
 
 _PM_UNITS_SYNCABLE_COUNT_SQL = f"""
 SELECT COUNT(*)::bigint
 FROM bsale.products_master pm
 JOIN ({_PM_UNITS_SOURCE_SQL}) src ON src.barcode = pm.barcode
-WHERE pm.units_per_box IS DISTINCT FROM src.units_per_box
+WHERE COALESCE(pm.units_per_box, 0) = 0
 """
 
 # products_master = producto canónico/logístico (por barcode), no la identidad Bsale.
@@ -180,7 +180,7 @@ upserted AS (
         variant_name = EXCLUDED.variant_name,
         product_type = EXCLUDED.product_type,
         companies = EXCLUDED.companies,
-        units_per_box = COALESCE(EXCLUDED.units_per_box, bsale.products_master.units_per_box),
+        units_per_box = COALESCE(NULLIF(bsale.products_master.units_per_box, 0), EXCLUDED.units_per_box),
         updated_at = NOW(),
         last_bsale_sync_at = NOW()
     RETURNING (xmax = 0) AS inserted

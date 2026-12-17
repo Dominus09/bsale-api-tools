@@ -3,6 +3,10 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'backend/services/bsale/catalog*.py'
+      - 'backend/services/bsale/daily_master.py'
+      - 'backend/services/bsale/product_master_mapping.py'
+      - 'backend/tests/test_daily_master.py'
       - 'backend/routers/products_master.py'
       - 'backend/services/catalog_photo_inventory.py'
       - 'backend/services/product_master_stock.py'
@@ -97,3 +101,4 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest httpx
       - run: python -m pytest -q backend/tests/test_product_photo_postgres.py
+      - run: python -m pytest -q backend/tests/test_bsale_sync_hardening.py backend/tests/test_product_master_variants_mapping.py backend/tests/test_daily_master.py
