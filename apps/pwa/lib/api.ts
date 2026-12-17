@@ -1076,3 +1076,13 @@ export function checkRecovery(client:number,action:SalesStrategy,last:string,day
       expected_date:day,last_purchase:last,confirm})
   })
 }
+
+export type DiscountTicket={ticket:string;status:"pending"|"approved"|"rejected";gross:number}
+export function discountTicket(ticket:string,body:string,create=false){
+  return apiFetch<DiscountTicket>("/distribuidora/pwa/sales/discount-requests/"+encodeURIComponent(ticket)+(create?"":"/check"),
+    {method:create?"PUT":"POST",body,cache:"no-store"})
+}
+export function cancelDiscount(ticket:string){
+  return apiFetch<{cancelled:boolean}>("/distribuidora/pwa/sales/discount-requests/"+encodeURIComponent(ticket)+"/cancel",
+    {method:"POST",cache:"no-store"})
+}

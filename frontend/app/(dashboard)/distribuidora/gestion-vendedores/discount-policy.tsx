@@ -20,7 +20,7 @@ export async function loadPolicy(file:File){
 const field="w-full min-w-0 rounded-md border bg-background p-2"
 export function PolicyEditor({policy:p,change}:{policy:Policy;change:(value:Policy)=>void}){
   function numberField(key:keyof typeof numbers){
-    return <label>{numbers[key]}<input className={field} required type="number" min={1} max={key==="recovery_days"?180:key==="volume_min"?100000:99}
+    return <label>{numbers[key]}<input className={field} required type="number" min={1} max={key==="seller_cap"||key==="pack_cap"?8:key==="recovery_days"?180:key==="volume_min"?100000:99}
       value={p[key]||""} onChange={e=>change({...p,[key]:Number(e.target.value)})}/></label>
   }
   return <fieldset className="space-y-4 rounded-xl border p-4 md:col-span-2">
@@ -37,6 +37,7 @@ export function PolicyEditor({policy:p,change}:{policy:Policy;change:(value:Poli
     </div>)}
     <label className="block">Comodín · producto y formato<input className={field} maxLength={100} required value={p.bonus_label} onChange={e=>change({...p,bonus_label:e.target.value})}/></label>
     <div className="grid gap-2 md:grid-cols-3">{numberField("seller_cap")}{numberField("pack_cap")}{numberField("bonus_cap")}</div>
+    <p className="text-muted-foreground">El máximo automático es 8%. Con ese tope, los tramos del 9% y 10% requieren factura y aprobación de gerencia por pedido. Las maletas tienen un máximo de 8%.</p>
     <label className="flex gap-2 font-semibold"><input type="checkbox" checked={p.volume_enabled} onChange={e=>change({...p,volume_enabled:e.target.checked})}/>Acción por volumen autorizada por Gerencia</label>
     {p.volume_enabled&&<div className="grid gap-2 md:grid-cols-3"><label>Producto y formato<input className={field} maxLength={100} required value={p.volume_label} onChange={e=>change({...p,volume_label:e.target.value})}/></label>
       {numberField("volume_min")}{numberField("volume_rate")}</div>}

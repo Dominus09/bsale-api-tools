@@ -437,3 +437,21 @@ test("Respeta sueltas y promociones por formato sin extender el porcentaje a tod
  assert.deepEqual(offer.options[0].add.map(a=>a.p.id),[11])
  assert.equal(quoteCases([{id:13,count:11*12}],{items:[lager,premium]}),null)
 })
+
+test("La excepción de factura solo eleva líneas elegibles del 9% y 10% en este pedido",()=>{
+ const ladder=Array.from({length:10},(_,i)=>i+1)
+ const policy={...qaRules,boxes:ladder,bottles:ladder,bonus:Array(9).fill(1),seller_cap:8,pack_cap:8}
+ for(const n of [8,9,10]){
+   const lines=[{id:1,count:n*6+1}]
+   const price=(approved,rules=policy)=>priceOrder(lines,catalog,false,at,rules,simulate,approved)
+   assert.equal(price(false).gross,92*n*6+100)
+   assert.equal(price(true).gross,(100-n)*n*6+100)
+   assert.equal(price(false).rows[0].rate,8)
+   assert.equal(price(true,{...policy,seller_cap:6}).rows[0].rate,6)
+   assert.equal(price(false,{...policy,seller_cap:10}).rows[0].rate,8)
+   lines[0].excluded=true
+   assert.equal(price(true).saving,0)
+ }
+ assert.equal(quote({volume:5},{...policy,volume_rate:10}).lines[0].authorized,8)
+ assert.equal(quote({volume:5},{...policy,volume_rate:12}).lines[0].authorized,12)
+})

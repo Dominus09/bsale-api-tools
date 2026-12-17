@@ -24,12 +24,13 @@ export function simulate(p:DiscountPolicy,c:Counts){
   const flour=tier(c.flour,p.flour,false)
   const special=p.volume_enabled&&c.volume>=p.volume_min
   function line(kind:LineKind,label:string,count:number,rate:number,preapproved=false){
-    const manager=!preapproved&&rate>p.seller_cap
-    return {kind,label,count,rate,manager,preapproved,authorized:manager?p.seller_cap:rate}
+    preapproved=preapproved&&rate!==9&&rate!==10
+    const manager=!preapproved&&rate>Math.min(p.seller_cap,8)
+    return {kind,label,count,rate,manager,preapproved,authorized:manager?Math.min(p.seller_cap,8):rate}
   }
   const lines=[
     line("boxes","Cajas generales",c.boxes,boxes.rate),
-    line("packs","Maletas",c.packs,Math.min(p.pack_cap,boxes.rate)),
+    line("packs","Maletas",c.packs,Math.min(8,p.pack_cap,boxes.rate)),
     line("volume",p.volume_label,c.volume,special?p.volume_rate:boxes.rate,special),
     line("bottles","Licores y vinos",c.bottles,bottles.rate),
     line("flour","Harinas",c.flour,flour.rate)
@@ -60,13 +61,13 @@ export function quoteTerms(p:DiscountPolicy,c:Counts,kind:LineKind){
   const group=groupFor(kind)
   const tier=result[group]
   const thresholds=p[group]
-  const cap=kind==="packs"?p.pack_cap:thresholds.length
+  const cap=kind==="packs"?Math.min(8,p.pack_cap):thresholds.length
   const current=group==="boxes"?result.total:c[group]
   const levels=thresholds.slice(0,cap).map((min,i)=>({
-    min,rate:i+1,manager:i+1>p.seller_cap,special:false
+    min,rate:i+1,manager:i+1>Math.min(8,p.seller_cap),special:false
   }))
   const special=kind==="volume"&&p.volume_enabled
-  if(special)levels.push({min:p.volume_min,rate:p.volume_rate,manager:false,special:true})
+  if(special)levels.push({min:p.volume_min,rate:p.volume_rate,manager:p.volume_rate===9||p.volume_rate===10,special:true})
   // Re-run the real policy for each suggestion. A boost can disappear at a new tier.
   function option(key:keyof Counts,add:number){
     if(!line||add<=0||c[key]+add>99999)return null

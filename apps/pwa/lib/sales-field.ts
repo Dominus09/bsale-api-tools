@@ -359,7 +359,7 @@ function lineAmount(price:number,count:number,rate:number,eligible:number){
 // Keep the group engine authoritative. Count complete cases, individual multipacks
 // and eligible bottles separately. Loose units and uncertain formats stay at list.
 export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean,now:number,
-  policy:DiscountPolicy|null,simulate:typeof import("./discounts").simulate){
+  policy:DiscountPolicy|null,simulate:typeof import("./discounts").simulate,invoiceApproval=false){
   const lookup=new Map(catalog.items.map(p=>[p.id,p]))
   const counts={boxes:0,volume:0,packs:0,bonus:0,bottles:0,flour:0}
   const sameDay=catalog.date===santiagoDay(new Date(now))
@@ -379,6 +379,15 @@ export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean
   })
   const overflow=Object.values(counts).some(n=>n>99999)
   const result=policy&&!overflow?simulate(policy,counts):null
+  // Only the proposed invoice can use an exception. All other previews start at the published seller cap.
+  if(result&&invoiceApproval&&policy?.seller_cap===8){
+    for(const line of result.lines){
+      if(line.manager&&(line.rate===9||line.rate===10)){
+        line.authorized=line.rate
+        line.manager=false
+      }
+    }
+  }
   const rows=inputs.map(r=>{
     const tier=result?.lines.find(t=>t.kind===r.kind)
     const rate=r.eligible?tier?.authorized??0:0

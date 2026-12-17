@@ -1,7 +1,8 @@
 "use client"
 import {useEffect,useMemo,useRef,useState} from "react"
-import {getFieldCatalog,getSalesPublications,type FieldCatalog,type FieldProduct,type SalesPortfolioClient,type SellerOrders,type SalesPublications} from "@/lib/api"
+import {cancelDiscount,getFieldCatalog,getSalesPublications,type FieldCatalog,type FieldProduct,type SalesPortfolioClient,type SellerOrders,type SalesPublications} from "@/lib/api"
 import {available,bonusOpportunity,buyingRhythm,caseOffers,clientSearch,currentPrice,isMelinka,opportunities,orderCatalog,priceOrder,productIndex,productMatches,santiagoDay,stockStatus,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
+import {InvoiceApproval,useInvoiceApproval} from "./sales-approval"
 import {StockBadge} from "./sales-stock"
 import {formatRutDisplay} from "@/lib/format-rut"
 import {SalesIcon} from "./sales-navigation"
@@ -215,14 +216,26 @@ function Editor(props:EditorProps){
     document.addEventListener("visibilitychange",update)
     return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",update)}
   },[customer.client_id])
-  const busy=saving||checking
   const day=santiagoDay(new Date(now))
   const action=strategy(publications,source)
   const policy=action?.policy??null
   const catalog=useMemo(()=>orderCatalog(source,policy),[source,policy])
   const island=isMelinka(catalog,customer.client_id,customer.city)
-  const order=useMemo(()=>priceOrder(d.lines,catalog,island,now,policy,simulate),[d.lines,catalog,island,now,policy])
-  const capped=order.result?.lines.filter(line=>line.manager)??[]
+  const base=useMemo(()=>priceOrder(d.lines,catalog,island,now,policy,simulate),[d.lines,catalog,island,now,policy])
+  const capped=base.result?.lines.filter(line=>line.manager)??[]
+  const eligible=base.valid&&(!d.delivery||d.delivery>=day)&&policy?.seller_cap===8&&capped.length>0&&
+    capped.every(line=>line.rate===9||line.rate===10)
+  const requested=useMemo(()=>eligible?priceOrder(d.lines,catalog,island,now,policy,simulate,true):base,
+    [eligible,base,d.lines,catalog,island,now,policy])
+  const payload=eligible?JSON.stringify({
+    client_id:customer.client_id,strategy_id:action?.id,revision:action?.revision,day,island,invoice:true,
+    store:d.store??customer.display_name,payment:d.payment??"",delivery:d.delivery||null,
+    lines:base.rows.map((r,i)=>({id:r.id,count:r.count,excluded:!!r.excluded,eligible:r.eligible,
+      price:r.gross,net:r.net,rate:r.rate,requested:requested.rows[i].rate}))
+  }):""
+  const exception=useInvoiceApproval({ticket:d.discountTicket,payload,online,login,base:base.gross,requested:requested.gross})
+  const busy=saving||checking||exception.sending
+  const order=exception.granted?requested:base
   const inferred=order.rows.filter(r=>r.kind==="bonus"&&source.items.find(p=>p.id===r.id)?.units_per_box==null)
   const stamp=fingerprint(order,source,island,publications)
   const approved=reviewed===stamp
@@ -231,16 +244,16 @@ function Editor(props:EditorProps){
   const locked=!!d.stage
   const needsReview=!locked&&!!order.saving&&!approved
   const oc=day===catalog.date?details?.filter(r=>r.client===customer.client_id)??[]:[]
-  const ready=valid&&!changed
+  const ready=valid&&!changed&&(!d.discountTicket||exception.granted||exception.current?.status==="rejected")
   const rows=order.rows
   const opportunitiesHere=useMemo(()=>opportunities(catalog,publications,profile,island,d.lines,d.skip??[],now),
     [catalog,publications,profile,island,d.lines,d.skip,now])
   const bonus=useMemo(()=>bonusOpportunity(catalog,order,policy,simulate,island,d.skip??[],now),
     [catalog,order,policy,island,d.skip,now])
-  const tip=bonus??opportunitiesHere[0]
-  const offers=useMemo(()=>valid&&!locked?
+  const tip=exception.granted?null:bonus??opportunitiesHere[0]
+  const offers=useMemo(()=>valid&&!locked&&!exception.granted?
     caseOffers(catalog,order,policy,simulate,island,d.skip??[],now,opportunitiesHere,profile):null,
-    [valid,locked,catalog,order,policy,island,d.skip,now,opportunitiesHere,profile])
+    [valid,locked,exception.granted,catalog,order,policy,island,d.skip,now,opportunitiesHere,profile])
   const canUndo=!locked&&undo?.rev===d.rev
   const showProducts=!!selected||!!q.trim()||browsing
   const picks=profile?suggestedMix(profile,catalog,null,now).filter(r=>!d.lines.some(l=>l.id===r.product.id)):[]
@@ -256,7 +269,7 @@ function Editor(props:EditorProps){
   const days=profile?.stats.days_without_purchase
   const deliveryTerms=!d.payment&&!d.delivery?"Pago y fecha por acordar":
     [d.payment||"Pago por acordar",d.delivery?dateLabel(d.delivery):"Fecha por acordar"].join(" · ")
-  const memo=summary(order,customer,d,catalog.date)
+  const memo=summary(order,customer,d,catalog.date)+(exception.granted?"\nDescuento válido solo con factura.":"")
   const url=whatsapp(customer.phone)
   const index=useMemo(()=>productIndex(catalog.items),[catalog.items])
   const results=useMemo(()=>!showProducts?[]:selected?catalog.items.filter(p=>p.id===selected):q.trim()?
@@ -266,10 +279,18 @@ function Editor(props:EditorProps){
   const current=rows.find(r=>r.id===editing)
   const pitchAmount=tip&&tip.count>1?(tip.count===tip.p.units_per_box?"una caja":units(tip.count,tip.p.units_per_box)):"una unidad"
   const extra=tip&&!locked?priceOrder([...d.lines,{id:tip.p.id,count:tip.count}],catalog,island,now,policy,simulate):null
+  async function changeProposal(next:Draft){
+    if(d.discountTicket&&exception.current?.status!=="rejected"&&!confirm("Este cambio dejará sin efecto la solicitud y su autorización. ¿Continuar?"))return false
+    if(!await save({...next,discountTicket:undefined}))return false
+    if(d.discountTicket&&exception.current?.status!=="rejected"&&sameLogin(login)){
+      void cancelDiscount(d.discountTicket).catch(()=>notify("Se desvinculó la solicitud. No se pudo avisar a gerencia. La autorización anterior no sirve para este cambio."))
+    }
+    return true
+  }
   async function replace(lines:DraftLine[],reversible=false){
     if(busy||locked)return false
     notify("");review("");show("")
-    if(!await save({...d,lines}))return false
+    if(!await changeProposal({...d,lines}))return false
     setUndo(reversible?{rev:d.rev+1,lines:d.lines}:undefined)
     quantity.current?.close()
     return true
@@ -299,11 +320,11 @@ function Editor(props:EditorProps){
       const signal=AbortSignal.timeout(15000)
       const [latest,news]=await Promise.all([getFieldCatalog(signal),getSalesPublications(signal)])
       const latestPolicy=strategy(news,latest)?.policy??null
-      const fresh=priceOrder(d.lines,orderCatalog(latest,latestPolicy),island,Date.now(),latestPolicy,simulate)
+      const fresh=priceOrder(d.lines,orderCatalog(latest,latestPolicy),island,Date.now(),latestPolicy,simulate,exception.granted)
       if(!sameLogin(login)||latest.price_source!=="raw-v2"||latest.seller!==catalog.seller||
         news.seller!==catalog.seller||news.date!==day||!fresh.valid||latest.date!==santiagoDay()||
         latest.melinka.includes(customer.client_id)!==catalog.melinka.includes(customer.client_id)||
-        fingerprint(fresh,latest,island,news)!==stamp){
+        fingerprint(fresh,latest,island,news)!==stamp||!await exception.verify()||!sameLogin(login)){
         notify("Cambió la propuesta o el stock. Actualiza y vuelve a revisar antes de seguir.")
         refresh();return false
       }
@@ -314,7 +335,7 @@ function Editor(props:EditorProps){
     }finally{check(false)}
   }
   async function present(){
-    if(online&&!await verify())return
+    if((online||d.discountTicket)&&!await verify())return
     show(stamp);notify("")
     preview.current?.showModal()
   }
@@ -445,11 +466,10 @@ function Editor(props:EditorProps){
               </div>}
             </article>
           })}
-          {capped.length>0&&<aside className="order-cap" aria-label="Tope del vendedor">
-            <strong>Tope del vendedor · {capped[0].authorized}% aplicado</strong>
-            {capped.map(line=><small key={line.kind}>{line.label} · Tramo del {line.rate}%</small>)}
-            <small>Para aplicar el tramo superior se requiere factura y autorización de gerencia.</small>
-          </aside>}
+          <InvoiceApproval approval={exception} lines={capped} ticket={d.discountTicket} locked={locked} busy={busy}
+            online={online} enabled={eligible} saving={requested.saving-base.saving}
+            ask={()=>void exception.request(id=>{review("");show("");return save({...d,discountTicket:id})})}
+            discard={()=>void changeProposal(d)}/>
           {!locked&&!!rows.length&&<>
             {!policy&&<small className="muted">Precios de lista. Sin estrategia calculable vigente.</small>}
             {policy&&<details><summary>Ver cálculo de descuentos</summary>
@@ -485,7 +505,7 @@ function Editor(props:EditorProps){
               if(why?.trim())void save({...d,stage:"rejected",reason:why.trim().slice(0,250)})
             }}>Registrar rechazo</button>}
             {d.stage!=="registered"&&<button disabled={busy} onClick={()=>{if(confirm("¿Volver a borrador? Tendrás que confirmar la propuesta nuevamente.")){
-              show("");review("");void save({...d,stage:undefined,reason:undefined,snapshot:undefined,proposal:undefined,checked:[]})
+              show("");review("");void changeProposal({...d,stage:undefined,reason:undefined,snapshot:undefined,proposal:undefined,checked:[]})
             }}}>Reabrir borrador</button>}
             {(d.stage==="registered"||d.stage==="rejected")&&<button disabled={busy} onClick={()=>{if(confirm("¿Reemplazar esta propuesta local por una nueva?")){show("");review("");void save({rev:d.rev,lines:[]})}}}>Nueva propuesta</button>}
           </div>}
@@ -518,7 +538,7 @@ function Editor(props:EditorProps){
         {!tip&&!!d.skip?.length&&<button onClick={()=>save({...d,skip:[]})}>Volver a ver sugerencias</button>}
         {!offers&&!tip&&!d.skip?.length&&<div className="card order-idle">
           <b>Para ofrecer ahora</b>
-          <p className="muted">{!valid&&rows.length?"Revisa el pedido para ver sugerencias.":"Sin sugerencias disponibles para este pedido."}</p>
+          <p className="muted">{exception.granted?"La autorización es válida para los productos y cantidades de este pedido.":!valid&&rows.length?"Revisa el pedido para ver sugerencias.":"Sin sugerencias disponibles para este pedido."}</p>
         </div>}
       </aside>}
     </div>
@@ -550,7 +570,7 @@ function Editor(props:EditorProps){
         e.preventDefault()
         const data=new FormData(e.currentTarget)
         const value=(key:string)=>String(data.get(key)||"").trim()
-        if(await save({...d,store:value("store"),delivery:value("delivery"),payment:value("payment")})){
+        if(await changeProposal({...d,store:value("store"),delivery:value("delivery"),payment:value("payment")})){
           show("");info.current?.close()
         }
       }}>
@@ -577,6 +597,7 @@ function Editor(props:EditorProps){
           </article>)}
           {!!order.saving&&<p className="sales-ok">Ahorras {clp(order.saving)}</p>}
           <h2>Total con impuestos · {money(order.gross)}</h2>
+          {exception.granted&&<p>Descuento válido solo con factura.</p>}
           <p>Válida el {dateLabel(catalog.date)}. Sujeta a confirmación de precio y disponibilidad. Sin reserva de stock.</p>
           <small>Valores unitarios redondeados. El total se calcula por línea.</small>
           <div className="sales-actions">

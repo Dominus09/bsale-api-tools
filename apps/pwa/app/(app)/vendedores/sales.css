@@ -426,3 +426,6 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .order-quick img{display:block;float:none!important;margin:14px auto!important;width:100%;height:min(25dvh,200px);padding:10px}
 .order-quick>strong{font-size:2.1rem}
 .order-quick>small{color:#c7cfdb}
+.order-cap.granted{border-color:#56d5a4;background:#12352e;color:#9bf3d1}
+.order-cap.granted small:last-child{color:#cfede3}
+.seller .order-cap button{margin-top:4px;font-size:.84rem}
