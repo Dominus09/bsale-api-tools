@@ -1,13 +1,14 @@
 "use client"
 import {useEffect,useMemo,useRef,useState} from "react"
 import {getFieldCatalog,getSalesPublications,type FieldCatalog,type FieldProduct,type SalesPortfolioClient,type SellerOrders,type SalesPublications} from "@/lib/api"
-import {available,bonusOpportunity,buyingRhythm,currentPrice,fold,isMelinka,opportunities,orderCatalog,priceOrder,santiagoDay,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
+import {available,bonusOpportunity,buyingRhythm,caseOffers,currentPrice,fold,isMelinka,opportunities,orderCatalog,priceOrder,santiagoDay,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
 import {simulate} from "@/lib/discounts"
 import {listDrafts,localDraft,sameLogin,type Draft,type Login} from "@/lib/sales-storage"
 import {clp,ProductPhoto,whatsapp} from "./sales-dashboard"
 import {useField,Preparation} from "./sales-field-provider"
 import {useSalesProfile} from "./use-sales-profile"
 import {Negotiation} from "./sales-discounts"
+import {CaseOffer} from "./sales-case-offer"
 import {CopyProduct} from "./sales-barcode"
 
 type Props={online:boolean;details?:SellerOrders["items"][number]["details"]}
@@ -36,6 +37,56 @@ function quoteRate(r:Order["rows"][number]){
     r.rate>0&&r.rate+"% en "+r.eligible+" un.",
     r.rate>0&&r.eligible<r.count&&(r.count-r.eligible)+" un. sueltas a "+clp(r.gross)].filter(Boolean).join(" · ")
 }
+function EditLine({row,lines,catalog,island,now,policy,busy,replace,close}:{
+  row:Order["rows"][number];lines:DraftLine[];catalog:FieldCatalog;island:boolean;now:number
+  policy:Parameters<typeof priceOrder>[4];busy:boolean;replace:(lines:DraftLine[])=>Promise<boolean>;close:()=>void
+}){
+  const size=row.p?.units_per_box??0
+  const box=Number.isSafeInteger(size)&&size>1?size:0
+  const [cases,setCases]=useState(String(box?Math.floor(row.count/box):0))
+  const [loose,setLoose]=useState(String(box?row.count%box:row.count))
+  const [excluded,exclude]=useState(!!row.excluded)
+  const [quick,showPrice]=useState(false)
+  const count=Number(cases)*box+Number(loose)
+  const valid=[cases,loose].every(n=>/^\d{0,6}$/.test(n))&&count>=1&&count<=999999
+  const changed=lines.map(l=>l.id===row.id?{...l,count,excluded}:l)
+  const projected=valid?priceOrder(changed,catalog,island,now,policy,simulate):null
+  const line=projected?.rows.find(r=>r.id===row.id)
+  const ready=!!(projected?.valid&&line?.gross)
+  if(quick)return <section className="order-quick">
+    <div className="sales-line"><b>LA QUILLOTANA</b><button onClick={()=>showPrice(false)}>Volver</button></div>
+    <ProductPhoto url={row.p?.photo}/>
+    <h2>{row.p&&title(row.p)}</h2>
+    {ready&&line?.gross?<><small>{units(line.count,box)} en esta propuesta</small>
+      <strong>{clp(Math.round(line.gross*(100-line.rate)/100))}</strong> por unidad{line.rate>0&&line.eligible<count?" con descuento":""}
+      {box>0&&count>=box&&<p>{clp(Math.round(line.gross*box*(100-line.rate)/100))} por caja de {box}</p>}
+      {!!line.rate&&<p className="sales-ok">{line.rate}% en {line.eligible} un. · Ahorras {clp(line.saving)}</p>}
+      {line.rate>0&&count>line.eligible&&<small>{count-line.eligible} un. sueltas a {clp(line.gross)}</small>}
+      <h2>Subtotal · {money(line.final)}</h2>
+      <small>Simulación con impuestos. Sujeta a confirmación de precio y disponibilidad.</small>
+    </>:<p>Actualiza la propuesta para revisar el precio.</p>}
+  </section>
+  return <form onSubmit={e=>{e.preventDefault();if(valid&&(row.stock==null||count<=row.stock))void replace(changed)}}>
+    <h2>{row.p&&title(row.p)}</h2>
+    <div className="order-quantities">
+      {box>0&&<label>Cajas de {box}<input type="number" name="boxes" min="0" max="999999" step="1" inputMode="numeric" value={cases} onChange={e=>setCases(e.target.value)}/></label>}
+      <label>Unidades sueltas<input type="number" name="units" min="0" max="999999" step="1" inputMode="numeric" value={loose} onChange={e=>setLoose(e.target.value)}/></label>
+    </div>
+    <small>{row.stock==null?"Stock por confirmar":units(row.stock,box)+" disponibles en BC"}</small>
+    <label className="order-check"><input type="checkbox" name="exclude" checked={excluded} onChange={e=>exclude(e.target.checked)}/>Excluir de los tramos y descuentos</label>
+    <div className="order-estimate" aria-live="polite">
+      {!valid?<small className="order-alert">Ingresa una cantidad entera de 1 a 999.999 unidades.</small>:
+        ready&&line&&projected?<><b>{quoteRate(line)}</b>
+          <div className="sales-line"><span>Subtotal · {count} un.</span><b>{money(line.final)}</b></div>
+          <div className="sales-line"><span>Pedido con este cambio</span><b>{money(projected.gross)}</b></div>
+        </>:<small className="order-alert">{line?.warning||"Revisa las otras líneas del pedido antes de cotizar."}</small>}
+    </div>
+    <button type="button" disabled={!ready||busy} onClick={()=>showPrice(true)}>Mostrar precio al cliente</button>
+    <button type="submit" className="btn-primary" disabled={!valid||busy||row.stock!=null&&count>row.stock}>Actualizar cantidad</button>
+    <button type="button" onClick={close}>Cancelar</button>
+  </form>
+}
+
 function summary(order:Order,c:SalesPortfolioClient,d:Draft,date:string){
   return ["La Quillotana · Propuesta para "+c.display_name,
     d.store&&"Local · "+d.store,d.payment&&"Pago · "+d.payment,d.delivery&&"Entrega solicitada · "+dateLabel(d.delivery),
@@ -134,6 +185,8 @@ function Editor(props:EditorProps){
   const [now,tick]=useState(Date.now)
   const [q,search]=useState("")
   const [selected,select]=useState(product)
+  const [browsing,browse]=useState(false)
+  const [undo,setUndo]=useState<{rev:number;lines:DraftLine[]}>()
   const [notice,notify]=useState("")
   const [checking,check]=useState(false)
   const [editing,edit]=useState<number>()
@@ -170,6 +223,11 @@ function Editor(props:EditorProps){
   const bonus=useMemo(()=>bonusOpportunity(catalog,order,policy,simulate,island,d.skip??[],now),
     [catalog,order,policy,island,d.skip,now])
   const tip=bonus??opportunitiesHere[0]
+  const offers=useMemo(()=>valid&&!locked?
+    caseOffers(catalog,order,policy,simulate,island,d.skip??[],now,opportunitiesHere,profile):null,
+    [valid,locked,catalog,order,policy,island,d.skip,now,opportunitiesHere,profile])
+  const canUndo=!locked&&undo?.rev===d.rev
+  const showProducts=!!selected||!!q.trim()||browsing
   const picks=profile?suggestedMix(profile,catalog,null,now).filter(r=>!d.lines.some(l=>l.id===r.product.id)):[]
   const starter=picks.flatMap(({product:p,stock})=>{
     const h=profile?.habitual.find(r=>r.variant_id===p.id)
@@ -185,24 +243,37 @@ function Editor(props:EditorProps){
   const url=whatsapp(customer.phone)
   const index=useMemo(()=>catalog.items.map(p=>({p,key:fold([p.name,p.description,p.bar_code,p.code,p.category].join(" "))})),[catalog.items])
   const terms=fold(q).split(/\s+/)
-  const results=selected?catalog.items.filter(p=>p.id===selected):q.trim()?
+  const results=!showProducts?[]:selected?catalog.items.filter(p=>p.id===selected):q.trim()?
     index.filter(({key})=>terms.every(t=>key.includes(t))).map(x=>x.p):
     catalog.items.filter(p=>(available(p,now)??0)>0&&currentPrice(p,island,false,now))
   const current=rows.find(r=>r.id===editing)
-  const n=current?.p?.units_per_box??0
-  const box=Number.isSafeInteger(n)&&n>1?n:0
   const pitchAmount=tip&&tip.count>1?(tip.count===tip.p.units_per_box?"una caja":units(tip.count,tip.p.units_per_box)):"una unidad"
   const extra=tip&&!locked?priceOrder([...d.lines,{id:tip.p.id,count:tip.count}],catalog,island,now,policy,simulate):null
-  async function replace(lines:DraftLine[]){
-    if(busy||locked)return
+  async function replace(lines:DraftLine[],reversible=false){
+    if(busy||locked)return false
     notify("");review("");show("")
-    if(await save({...d,lines}))quantity.current?.close()
+    if(!await save({...d,lines}))return false
+    setUndo(reversible?{rev:d.rev+1,lines:d.lines}:undefined)
+    quantity.current?.close()
+    return true
   }
-  function add(p:FieldProduct,count:number){
+  async function addOffer(option:NonNullable<typeof offers>["options"][number]){
+    if(busy||locked)return false
+    // A tablet may have slept while the comparison was open.
+    const time=Date.now()
+    const fresh=priceOrder(option.lines,catalog,island,time,policy,simulate)
+    if(!fresh.valid||fresh.gross!==option.gross||fresh.saving!==option.saving||
+      strategy(publications,source)!==action||!sameLogin(login)){
+      tick(time);notify("Revisa los precios, la estrategia y el stock antes de agregar estas cajas.")
+      return false
+    }
+    return replace(option.lines,true)
+  }
+  function add(p:FieldProduct,count:number,reversible=false){
     const old=d.lines.find(l=>l.id===p.id)
     const next=(old?.count??0)+count
     if(next>999999||next>(available(p,Date.now())??0)){notify("Revisa el stock antes de agregar más unidades.");return}
-    void replace(old?d.lines.map(l=>l.id===p.id?{...l,count:next}:l):[...d.lines,{id:p.id,count}])
+    void replace(old?d.lines.map(l=>l.id===p.id?{...l,count:next}:l):[...d.lines,{id:p.id,count}],reversible)
   }
   async function verify(){
     if(!online||!navigator.onLine||!ready||busy)return false
@@ -272,50 +343,33 @@ function Editor(props:EditorProps){
       </div>
     </section>
     <div className={"order-layout"+(locked?" is-locked":"")}>
-      {!locked&&<aside className="card order-find">
-        <div className="sales-line"><h2>Productos</h2><small className="muted">Precios brutos</small></div>
-        <input type="search" placeholder="Producto, formato o código" aria-label="Buscar producto para pedido"
-          value={q} onChange={e=>{select(undefined);search(e.target.value)}}/>
-        {selected!=null&&<button onClick={()=>select(undefined)}>Ver todos</button>}
-        <div className="order-results">
-          {!selected&&!q&&!!picks.length&&<>
-            <h3>{days!=null&&days>=30&&profile?.coverage.recent_complete?"Para recuperar al cliente":"Reposición sugerida"}</h3>
-            {picks.map(r=>displayProduct(r.product,r.reason))}
-          </>}
-          {error&&!q&&<small className="muted">{error}</small>}
-          {!selected&&!q&&<h3>Catálogo</h3>}
-          {!results.length&&<p>Sin coincidencias. Prueba con otra descripción.</p>}
-          {results.filter(p=>!!selected||!!q||!picks.some(r=>r.product.id===p.id)).slice(0,32).map(p=>displayProduct(p))}
-          {results.length>32&&<small className="muted">Acota la búsqueda para ver más formatos.</small>}
-        </div>
-      </aside>}
       <div className="order-main">
-        {!locked&&tip&&<article className="order-tip">
-          <div className="sales-line"><b>Para ofrecer ahora</b>
-            <button disabled={busy} onClick={()=>save({...d,skip:[...(d.skip??[]),tip.p.id]})}>{opportunitiesHere.some(o=>o.p.id!==tip.p.id)?"Otra opción":"Omitir"}</button></div>
-          <ProductPhoto url={tip.p.photo}/>
-          <strong>{title(tip.p)}</strong>
-          <small className="order-reason">{tip.reason}</small>
-          {tip.note&&<p>{tip.note}</p>}
-          <small className="muted">{units(tip.stock,tip.p.units_per_box)} en BC · {clp(tip.value)} por un.</small>
-          {extra?.valid&&extra.gross!=null&&order.gross!=null&&
-            <p>“¿Probamos con {pitchAmount} de {tip.p.name}? {extra.saving>order.saving&&<>Ahorras <b>{clp(extra.saving-order.saving)}</b> más y el </>}{extra.saving<=order.saving&&"El "}pedido quedaría en <b>{clp(extra.gross)}</b>.”</p>}
-          <div className="sales-actions">
-            <button className="btn-primary" disabled={busy} onClick={()=>add(tip.p,tip.count)}>+ {units(tip.count,tip.p.units_per_box)}</button>
-            {extra?.valid&&extra.gross!=null&&order.gross!=null&&<>
-              <span>{extra.gross>=order.gross?"+":""}{clp(extra.gross-order.gross)} al total</span>
-              {extra.saving>order.saving&&<b className="sales-ok">Ahorro total de {clp(extra.saving)}</b>}
-            </>}
+        {!locked&&<aside className="card order-find">
+          <div className="sales-line"><h2>Productos</h2>
+            <button aria-expanded={showProducts} onClick={()=>{select(undefined);search("");browse(!showProducts)}}>{showProducts?"Ocultar productos":"Ver catálogo"}</button>
           </div>
-        </article>}
-        {!locked&&!tip&&!!d.skip?.length&&<button onClick={()=>save({...d,skip:[]})}>Volver a ver sugerencias</button>}
+          <input type="search" placeholder="Producto, formato o código" aria-label="Buscar producto para pedido"
+            value={q} onChange={e=>{select(undefined);search(e.target.value);browse(false)}}/>
+          {selected!=null&&<button onClick={()=>{select(undefined);browse(true)}}>Ver todos</button>}
+          {showProducts&&<div className="order-results">
+            {!selected&&!q&&!!picks.length&&<>
+              <h3>{days!=null&&days>=30&&profile?.coverage.recent_complete?"Para recuperar al cliente":"Reposición sugerida"}</h3>
+              {picks.map(r=>displayProduct(r.product,r.reason))}
+            </>}
+            {error&&!q&&<small className="muted">{error}</small>}
+            {!selected&&!q&&<h3>Catálogo</h3>}
+            {!results.length&&<p>Sin coincidencias. Prueba con otra descripción.</p>}
+            {results.filter(p=>!!selected||!!q||!picks.some(r=>r.product.id===p.id)).slice(0,32).map(p=>displayProduct(p))}
+            {results.length>32&&<small className="muted">Acota la búsqueda para ver más formatos.</small>}
+          </div>}
+        </aside>}
         <section className="card order-review">
           <div className="sales-line"><h2>{changed?"Valores actuales":"Tu propuesta"}</h2><small className="muted">{saving?"Guardando…":rows.length+" productos · "+rows.reduce((s,r)=>s+r.count,0)+" un."}</small></div>
           {proposed?.valid?<div className="order-starter">
             <strong>Pedido sugerido · {money(proposed.gross)}</strong>
             <small className="muted">Promedio por compra, limitado al stock de BC. Verifica con el cliente qué necesita reponer.</small>
             {proposed.rows.map(r=><div key={r.id} className="sales-line"><span>{title(r.p!)}</span><b>{units(r.count,r.p?.units_per_box)}</b></div>)}
-            <button className="btn-primary" disabled={busy} onClick={()=>replace(starter)}>Usar esta reposición</button>
+            <button className="btn-primary" disabled={busy} onClick={()=>replace(starter,true)}>Usar esta reposición</button>
           </div>:!rows.length&&<p className="muted">Busca un producto o agrega una reposición. Las sugerencias se suman solo cuando tú las eliges.</p>}
           {locked&&d.proposal&&<details open={!!changed}>
             <summary>Propuesta enviada</summary><p style={{whiteSpace:"pre-line"}}>{d.proposal}</p>
@@ -326,10 +380,14 @@ function Editor(props:EditorProps){
             const hasCase=Number.isSafeInteger(size)&&size>1
             const cut=(mult:number)=>r.gross?clp(Math.round(r.gross*mult*(100-r.rate)/100)):"—"
             return <article key={r.id} className="order-row">
-              <div className="sales-line"><strong>{r.p?title(r.p):"Variante "+r.id}</strong><b>{money(r.final)}</b></div>
-              <small className="muted">{units(r.count,size)} · {money(r.gross)} lista/un.
-                {!!r.rate&&<span className="sales-ok"> · {r.rate}% en {r.eligible} un. · {cut(1)} c/u{hasCase&&" · "+cut(size)+" por caja"}</span>}
-              </small>
+              <div className="order-product">
+                <ProductPhoto url={r.p?.photo}/>
+                <div><strong>{r.p?title(r.p):"Variante "+r.id}</strong>
+                  <small className="muted">{units(r.count,size)} · {cut(1)} c/u{hasCase&&r.count>=size&&" · "+cut(size)+" por caja"}</small>
+                  {!!r.rate&&<small className="sales-ok">{r.rate}% en {r.eligible} un. · Lista {money(r.gross)} c/u</small>}
+                </div>
+                <div><b>{money(r.final)}</b>{!!r.saving&&<small className="sales-ok">−{clp(r.saving)}</small>}</div>
+              </div>
               {r.eligible>0&&r.rate>0&&r.count>r.eligible&&<small>{r.count-r.eligible} un. sueltas a precio de lista</small>}
               {inferred.includes(r)&&<small className="order-alert">Comodín · Caja según SEC y estrategia. Confirma el envase y las unidades.</small>}
               {r.manager&&<small className="order-alert">Se aplicó el tope del vendedor. Un descuento mayor requiere gerencia.</small>}
@@ -351,8 +409,9 @@ function Editor(props:EditorProps){
             </article>
           })}
           {!locked&&!!rows.length&&<>
-            <small className="muted">{policy?"Se calculan tramos por formato. Revisa ofertas, remates y excepciones al editar cada línea. Harinas y comodín quedan a precio de lista.":"Precios de lista. Sin estrategia calculable vigente."}</small>
+            {!policy&&<small className="muted">Precios de lista. Sin estrategia calculable vigente.</small>}
             {policy&&<details><summary>Ver cálculo de descuentos</summary>
+              <small className="muted">Revisa ofertas, remates y excepciones al editar cada línea. Harinas y comodín quedan a precio de lista.</small>
               {order.result?.lines.map(l=><div className="sales-line" key={l.kind}><span>{l.label} · {l.count}</span><b>{l.authorized}%</b></div>)}
               {order.counts.bonus>0&&<p>Comodín · {order.counts.bonus} cajas</p>}
               {!order.result?.lines.length&&<small>Sin tramos aplicables.</small>}
@@ -390,37 +449,57 @@ function Editor(props:EditorProps){
             {(d.stage==="registered"||d.stage==="rejected")&&<button disabled={busy} onClick={()=>{if(confirm("¿Reemplazar esta propuesta local por una nueva?")){show("");review("");void save({rev:d.rev,lines:[]})}}}>Nueva propuesta</button>}
           </div>}
         </section>
-        {!!rows.length&&<div className="order-bottom">
-          <div className="sales-line"><span>Neto estimado</span><b>{money(order.net)}</b></div>
-          {!!order.saving&&<div className="sales-line sales-ok"><span>Ahorro</span><b>{clp(order.saving)}</b></div>}
-          <div className="sales-line"><strong>Total bruto</strong><strong>{money(order.gross)}</strong></div>
-          <small>{online?"Stock de referencia · Sin reserva ni envío a Bsale":"Copia sin conexión · Confirma al recuperar señal"}</small>
-          {(!d.stage||d.stage==="sent")&&<div className="sales-actions">
-            <button disabled={busy||!ready||(!locked&&!!order.saving&&!approved)} onClick={present} className="btn-primary">{checking?"Verificando…":"Vista cliente"}</button>
-            {!locked&&<button disabled={busy||!ready||!online||shown!==stamp||!!order.saving&&!approved} onClick={()=>{
-              if(confirm("¿Ya compartiste esta propuesta con el cliente?"))void advance("sent")
-            }}>Marcar enviada</button>}
-          </div>}
-        </div>}
       </div>
+      {!locked&&<aside className="order-guidance" aria-label="Sugerencias para negociar">
+        {offers&&<CaseOffer offer={offers} busy={busy} online={online} apply={addOffer}/>}
+        {tip&&<article className="order-tip">
+          <div className="sales-line"><b>Para ofrecer ahora</b>
+            <button disabled={busy} onClick={()=>save({...d,skip:[...(d.skip??[]),tip.p.id]})}>{opportunitiesHere.some(o=>o.p.id!==tip.p.id)?"Otra opción":"Omitir"}</button></div>
+          <div className="order-feature">
+            <ProductPhoto url={tip.p.photo}/>
+            <div><strong>{title(tip.p)}</strong>
+              {extra?.valid&&<b>{money(extra.rows[extra.rows.length-1].final)} por {units(tip.count,tip.p.units_per_box)}</b>}
+            </div>
+          </div>
+          <small className="order-reason">{tip.reason}</small>
+          {tip.note&&<p>{tip.note}</p>}
+          <small className="muted">{units(tip.stock,tip.p.units_per_box)} en BC · Lista {clp(tip.value)} c/u</small>
+          {extra?.valid&&extra.gross!=null&&order.gross!=null&&
+            <p>“¿Probamos con {pitchAmount} de {tip.p.name}? {extra.saving>order.saving&&<>Ahorras <b>{clp(extra.saving-order.saving)}</b> más y el </>}{extra.saving<=order.saving&&"El "}pedido quedaría en <b>{clp(extra.gross)}</b>.”</p>}
+          <div className="sales-actions">
+            <button className="btn-primary" disabled={busy} onClick={()=>add(tip.p,tip.count,true)}>+ {units(tip.count,tip.p.units_per_box)}</button>
+            {extra?.valid&&extra.gross!=null&&order.gross!=null&&<>
+              <span>{extra.gross>=order.gross?"+":""}{clp(extra.gross-order.gross)} al total</span>
+              {extra.saving>order.saving&&<b className="sales-ok">Ahorro total de {clp(extra.saving)}</b>}
+            </>}
+          </div>
+        </article>}
+        {!tip&&!!d.skip?.length&&<button onClick={()=>save({...d,skip:[]})}>Volver a ver sugerencias</button>}
+        {!offers&&!tip&&!d.skip?.length&&<div className="card order-idle">
+          <b>Para ofrecer ahora</b>
+          <p className="muted">{!valid&&rows.length?"Revisa el pedido para ver sugerencias.":"Sin sugerencias disponibles para este pedido."}</p>
+        </div>}
+      </aside>}
+      {!!rows.length&&<div className="order-bottom">
+        {canUndo&&<div className="sales-line order-undo"><span role="status">Propuesta actualizada</span>
+          <button disabled={busy} onClick={()=>replace(undo.lines)}>Deshacer</button></div>}
+        <div className="order-totals" aria-live="polite">
+          <div><small>Neto estimado</small><b>{money(order.net)}</b></div>
+          {!!order.saving&&<div className="sales-ok"><small>Ahorro</small><b>{clp(order.saving)}</b></div>}
+          <div><small>Total con impuestos</small><strong>{money(order.gross)}</strong></div>
+        </div>
+        <small>{online?"Stock de referencia · Sin reserva ni envío a Bsale":"Copia sin conexión · Confirma al recuperar señal"}</small>
+        {(!d.stage||d.stage==="sent")&&<div className="sales-actions">
+          <button disabled={busy||!ready||(!locked&&!!order.saving&&!approved)} onClick={present} className="btn-primary">{checking?"Verificando…":"Vista cliente"}</button>
+          {!locked&&<button disabled={busy||!ready||!online||shown!==stamp||!!order.saving&&!approved} onClick={()=>{
+            if(confirm("¿Ya compartiste esta propuesta con el cliente?"))void advance("sent")
+          }}>Marcar enviada</button>}
+        </div>}
+      </div>}
     </div>
     <dialog className="sales-draft" ref={quantity} aria-label="Cantidad y descuento" onClose={()=>edit(undefined)}>
-      {current&&<form key={current.id} onSubmit={e=>{
-        e.preventDefault()
-        const data=new FormData(e.currentTarget)
-        const count=Number(data.get("units"))+box*Number(data.get("boxes"))
-        if(!Number.isSafeInteger(count)||count<1||count>999999){notify("Cantidad inválida.");return}
-        void replace(d.lines.map(l=>l.id===current.id?{...l,count,excluded:data.has("exclude")}:l))
-      }}>
-        <h2>{current.p&&title(current.p)}</h2>
-        {box>0&&<label>Cajas de {box}<input type="number" name="boxes" min="0" max="999999" step="1" inputMode="numeric" defaultValue={Math.floor(current.count/box)}/></label>}
-        <label>Unidades sueltas<input type="number" name="units" min="0" max="999999" step="1" inputMode="numeric" defaultValue={box?current.count%box:current.count}/></label>
-        <small>{current.stock==null?"Stock por confirmar":units(current.stock,box)+" disponibles en BC"}</small>
-        <label className="order-check"><input type="checkbox" name="exclude" defaultChecked={current.excluded}/>Excluir de los tramos y descuentos</label>
-        <button type="submit" className="btn-primary" disabled={busy}>Actualizar cantidad</button>
-        <button type="button" onClick={()=>quantity.current?.close()}>Cancelar</button>
-        <small role="status">{notice}</small>
-      </form>}
+      {current&&<EditLine key={current.id+":"+current.p?.units_per_box} row={current} lines={d.lines} catalog={catalog}
+        island={island} now={now} policy={policy} busy={busy} replace={replace} close={()=>quantity.current?.close()}/>}
     </dialog>
     <dialog className="sales-draft" ref={info} aria-label="Datos de entrega">
       <form key={d.rev} onSubmit={async e=>{

@@ -303,3 +303,72 @@ test("Una caja de la campaña concuerda con SEC y formato aunque la marca esté 
  assert.equal(result.rows[0].rate,2)
  assert.equal(result.rows[1].rate,0)
 })
+
+import {caseOffers} from './sales-field.ts'
+const lager={...article,id:11,name:"Lager QA",category:"Cervezas",description:"Lata 470 cc (SEC 24)",units_per_box:24,available:500}
+const cider={...article,id:12,name:"Sidra QA",category:"Espumantes",route_price:250}
+const campaign={...qaRules,boxes:[5,10,15,20],bonus:[2,2,3],seller_cap:3}
+function quoteCases(lines,{items=[lager,cider],rules=campaign,skip=[],island=false,now=at,date=today,profile=null}={}){
+ const source={...catalog,items,date}
+ const news={date,seller:source.seller,focus:{week_start:salesWeek(date),items:[{id:cider.id,reason:"Prioridad"}]}}
+ const order=priceOrder(lines,source,island,now,rules,simulate)
+ const ideas=opportunities(source,news,profile,island,lines,skip,now)
+ return caseOffers(source,order,rules,simulate,island,skip,now,ideas,profile)
+}
+test("Once cajas, cuatro más al 3% y alternativa con foco sin tocar el borrador",()=>{
+ const lines=[{id:11,count:11*24}]
+ const offer=quoteCases(lines)
+ assert.deepEqual([offer.total,offer.target,offer.gap,offer.rate],[11,15,4,2])
+ assert.deepEqual(lines,[{id:11,count:264}])
+ const [single,mix]=offer.options
+ assert.deepEqual(single.add.map(a=>[a.p.id,a.cases,a.unit,a.box]),[[11,4,97,2328]])
+ assert.deepEqual([single.rate,single.savedOnBasket,single.saving,single.gross,single.delta],[3,264,1080,34920,9048])
+ assert.deepEqual(mix.add.map(a=>[a.p.id,a.cases]),[[11,3],[12,1]])
+ assert.deepEqual(mix.lines.map(l=>[l.id,l.count]),[[11,336],[12,6]])
+ assert.deepEqual([mix.savedOnBasket,mix.gross,mix.delta],[264,34047,8175])
+ for(const choice of offer.options){
+   const projected=priceOrder(choice.lines,{...catalog,items:[lager,cider]},false,at,campaign,simulate)
+   assert.equal(choice.gross,projected.gross)
+   assert.equal(choice.saving,projected.saving)
+ }
+})
+test("Hasta cinco cajas y solo si mejora el precio autorizado del pedido existente",()=>{
+ for(let gap=1;gap<=5;gap++){
+   const result=quoteCases([{id:11,count:(15-gap)*24}])
+   assert.equal(result.gap,gap)
+   assert.equal(result.options[0].add[0].cases,gap)
+ }
+ const lines=[{id:11,count:264}]
+ for(const rules of [null,{...campaign,boxes:[5,10,17]},{...campaign,seller_cap:2}]){
+   assert.equal(quoteCases(lines,{rules}),null)
+ }
+ assert.equal(quoteCases([{id:11,count:264,excluded:true}]),null)
+ const boost={...article,id:9,name:"Extra QA",description:"Lata 450 cc (SEC 6)"}
+ assert.equal(quoteCases([...lines,{id:9,count:12}],{items:[lager,boost]}),null)
+ const pack={...lager,id:10,name:"Pack x 12"}
+ assert.equal(quoteCases([{id:10,count:11}],{items:[pack,lager],rules:{...campaign,pack_cap:2}}),null)
+ assert.equal(quoteCases(lines,{items:[{...lager,name:"Remate QA"}]}),null)
+})
+test("Las opciones respetan el saldo BC, la lista de Melinka, los omitidos y la fecha",()=>{
+ const lines=[{id:11,count:264}]
+ const offer=quoteCases(lines,{island:true})
+ assert.equal(offer.options[0].gross,52380)
+ assert.equal(quoteCases(lines,{skip:[12]}).options.length,1)
+ assert.equal(quoteCases(lines,{skip:[11]}),null)
+ assert.equal(quoteCases(lines,{now:at+7200001}),null)
+ assert.equal(quoteCases(lines,{date:"2026-12-14"}),null)
+ assert.equal(quoteCases(lines,{items:[{...lager,available:336},cider]}).options[0].add.length,2)
+ for(const item of [{available:335},{island_price:null},{description:"Lata 470 cc (SEC 12)"},{units_per_box:null}]){
+   assert.equal(quoteCases(lines,{items:[{...lager,...item},cider],island:true}),null)
+ }
+})
+test("Respeta sueltas y promociones por formato sin extender el porcentaje a todo el pedido",()=>{
+ const premium={...lager,id:13,name:"Marca QA",description:"Desechable 250 cc (SEC 12)",units_per_box:12}
+ const lines=[{id:13,count:5*12},{id:11,count:6*24+3},{id:1,count:12,excluded:true}]
+ const offer=quoteCases(lines,{items:[lager,article,premium]})
+ assert.equal(offer.options[0].savedOnBasket,144)
+ assert.equal(offer.options[0].lines[2].excluded,true)
+ assert.equal(offer.options[0].lines[1].count,243)
+ assert.deepEqual(offer.options[0].add.map(a=>a.p.id),[11])
+ assert.equal(quoteCases([{id:13,count:11*12}],{items:[lager,premium]}),null)
+})
