@@ -29,6 +29,38 @@ export function available(p:FieldProduct,now:number){
   const age=now-Date.parse(p.api_fetched_at||"")
   return age>=0&&age<=7200000?p.available:null
 }
+type StockStatus={tone:"available"|"loose"|"empty"|"unknown"|"full";label:string;remaining:number}
+// A draft doesn't reserve stock. Subtract only its own line from the BC reference.
+export function stockStatus(stock:number|null,box:number|null|undefined,count=0):StockStatus{
+  if(stock==null||!Number.isFinite(stock))return {tone:"unknown",label:"Stock por confirmar",remaining:0}
+  const total=Math.max(0,Math.floor(stock))
+  const remaining=Math.max(0,total-count)
+  if(!total)return {tone:"empty",label:"Sin stock en BC",remaining}
+  if(count>total){
+    const missing=count-total
+    return {tone:"empty",label:(missing===1||missing===box?"Falta ":"Faltan ")+units(missing,box),remaining}
+  }
+  if(!remaining)return {tone:"full",label:"Todo en el pedido",remaining}
+  const loose=!!box&&Number.isSafeInteger(box)&&box>remaining
+  const amount=units(remaining,box)
+  const label=loose?"Solo "+amount+(count?" más":" en BC"):amount+(count?" para agregar":" en BC")
+  return {tone:loose?"loose":"available",label,remaining}
+}
+export function productIndex(items:FieldProduct[]){
+  return items.map(item=>({item,text:fold([item.name,item.description,item.category,item.code,item.bar_code].join(" "))}))
+}
+export function productMatches(index:ReturnType<typeof productIndex>,q:string,island:boolean,net:boolean,now:number){
+  const term=fold(q)
+  if(!term)return []
+  const words=term.split(/\s+/)
+  // Rank by BC stock, independent of the draft, so adding a box never moves a button under the seller's finger.
+  return index.filter(r=>words.every(w=>r.text.includes(w))).map(({item})=>{
+    const stock=available(item,now)
+    const amount=currentPrice(item,island,net,now)
+    const exact=term===fold(item.bar_code||"")||term===fold(item.code||"")
+    return {item,stock,amount,priority:exact?2:amount!=null&&(stock??0)>=1?1:0}
+  }).sort((a,b)=>b.priority-a.priority)
+}
 export type Visit={seller:string;date:string;journey:number;client:number;status:SalesAttentionStatus;at:string}
 export function decide(v:Visit,day:SalesToday){
   if(day.date!==v.date||day.seller?.code!==v.seller||day.journey?.id!==v.journey)return "review"

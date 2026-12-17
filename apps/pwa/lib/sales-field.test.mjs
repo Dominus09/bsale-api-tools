@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {available,price,santiagoDay,units,decide,localPortfolio,fold,clientSearch} from './sales-field.ts'
+import {available,price,santiagoDay,units,decide,localPortfolio,fold,clientSearch,stockStatus,productIndex,productMatches} from './sales-field.ts'
 const p={route_price:710,island_price:970,route_net:596,island_net:null,available:0,api_fetched_at:"2026-12-15T12:00:00Z"}
 test('Lista por cliente sin sustitución de precio faltante',()=>{
  assert.equal(price(p,true,true),null)
@@ -15,6 +15,38 @@ test('Stock desconocido se distingue de cero y caduca',()=>{
  assert.equal(units(20435,24),'851 cajas + 11 un.')
  assert.equal(units(7,24),'7 un.')
  assert.equal(units(24,24),'1 caja')
+})
+test('Stock de BC separa unidades sueltas, agotados, datos vencidos y cantidades del borrador',()=>{
+ const now=Date.parse(p.api_fetched_at)
+ const item={...p,available:48}
+ assert.equal(stockStatus(available(item,now+7200000),12).label,'4 cajas en BC')
+ assert.equal(stockStatus(available(item,now+7200001),12).tone,'unknown')
+ assert.equal(stockStatus(null,12,4).tone,'unknown')
+ assert.equal(stockStatus(0,12).tone,'empty')
+ assert.equal(stockStatus(-2,12).remaining,0)
+ assert.deepEqual(stockStatus(48,12,12),{tone:'available',label:'3 cajas para agregar',remaining:36})
+ assert.equal(stockStatus(48,12,36).tone,'available')
+ assert.deepEqual(stockStatus(48,12,43),{tone:'loose',label:'Solo 5 un. más',remaining:5})
+ assert.equal(stockStatus(5,12).label,'Solo 5 un. en BC')
+ for(const box of [null,0,1,2.5])assert.equal(stockStatus(1,box).tone,'available')
+ assert.deepEqual(stockStatus(48,12,48),{tone:'full',label:'Todo en el pedido',remaining:0})
+ assert.deepEqual(stockStatus(48,12,50),{tone:'empty',label:'Faltan 2 un.',remaining:0})
+})
+test('Pedidos y cotización priorizan el código exacto y después formatos con stock y precio de la lista elegida',()=>{
+ const now=Date.parse(p.api_fetched_at)
+ const base={...p,name:'Aceite QA',description:'Girasol',route_at:p.api_fetched_at,island_at:p.api_fetched_at}
+ const index=productIndex([
+   {...base,id:1,code:'QA1',bar_code:'001'},
+   {...base,id:2,code:'QA10',bar_code:'0010',available:12,island_price:null},
+   {...base,id:3,code:'QA11',bar_code:'0011',available:4,api_fetched_at:null},
+   {...base,id:4,code:'QA12',bar_code:'0012',available:5}
+ ])
+ const ids=(q,island=false)=>productMatches(index,q,island,false,now).map(r=>r.item.id)
+ assert.deepEqual(ids('girasol ACÉITE'),[2,4,1,3])
+ assert.deepEqual(ids('aceite',true),[4,1,2,3])
+ assert.deepEqual(ids('001'),[1,2,4,3])
+ assert.deepEqual(ids('qa1'),[1,2,4,3])
+ assert.deepEqual(ids(' '),[])
 })
 test('Jornada de Chile y exclusión de pendientes ajenos',()=>{
  const date=santiagoDay(new Date("2026-12-16T02:59Z"))

@@ -5,7 +5,8 @@ import {useState,useEffect,useMemo} from "react"
 import {CopyProduct} from "./sales-barcode"
 import {SalesIcon} from "./sales-navigation"
 import {useField,Preparation} from "./sales-field-provider"
-import {available,fold,price,units,isMelinka,santiagoDay} from "@/lib/sales-field"
+import {available,fold,price,isMelinka,santiagoDay} from "@/lib/sales-field"
+import {StockBadge} from "./sales-stock"
 import {clp,ProductPhoto} from "./sales-dashboard"
 
 export function Catalog(){
@@ -71,7 +72,7 @@ export function Catalog(){
             <small>{p.description}</small>
             <b>{value!=null?clp(value):"Precio por confirmar"}{value!=null&&<small> por un.</small>}</b>
             {!!p.units_per_box&&p.units_per_box>1&&<small>Caja × {p.units_per_box}{value!=null?" · "+clp(value*p.units_per_box):""}</small>}
-            <small className={qty!=null&&qty>0?"sales-ok":"muted"}>{qty==null?"Stock por confirmar":qty<=0?"Agotado":units(qty,p.units_per_box)}</small>
+            <StockBadge stock={qty} box={p.units_per_box}/>
           </div>
           </CopyProduct>
           <div className="sku">

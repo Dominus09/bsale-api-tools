@@ -66,6 +66,9 @@ try {
          route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:500,island_price:600,route_net:400,island_net:500},
         {id:7,name:"Lager QA",description:"Lata 470 cc (SEC 24)",category:"Cervezas",available:240,units_per_box:24,
          route_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:1000,route_net:800},
+        ...[0,48,3,12].map((available,i)=>({id:20+i,bar_code:"00000123450"+i,name:"Aceite QA "+i,description:"Vegetal 900 cc (SEC 12)",
+          category:"Abarrotes",available,units_per_box:12,route_at:new Date().toISOString(),route_price:2000,route_net:1500,
+          api_fetched_at:new Date(Date.now()-(i===3?7200001:0)).toISOString()})),
         ...Array.from({length:12},(_,i)=>({id:100+i,name:"Error QA "+i,photo:"https://cat.quillotana.cl/products/fail"+i+".webp",available:1})),
         {id:90,name:"Sin foto QA",photo:"https://cat.quillotana.cl/products/missing.webp",available:1},
         {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:1},
@@ -96,7 +99,7 @@ try {
     for(const width of widths){
       await page.setViewportSize({width,height:812})
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
-        [...document.querySelectorAll(".seller, .order-layout, .order-bottom, .order-quick, .case-offer, .case-dialog[open], .case-options, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button")]
+        [...document.querySelectorAll(".seller, .order-layout, .order-bottom, .order-quick, .order-results, .stock-detail, .stock-badge, .case-offer, .case-dialog[open], .case-options, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button")]
           .every(el=>!el.clientWidth||el.scrollWidth<=el.clientWidth+1)), "Overflow at "+width)
     }
   }
@@ -257,11 +260,34 @@ try {
   await page.getByText("Tu propuesta",{exact:true}).waitFor()
   assert.equal(await page.locator(".order-row").count(),0)
   // This is the actual offline editor, including a second customer's local draft.
-  await page.getByLabel("Buscar producto para pedido").fill("Lager")
+  const orderFinder=page.getByLabel("Buscar producto para pedido")
+  await orderFinder.fill("aceite")
+  const products=page.locator(".order-results article")
+  await products.first().locator(".stock-available").getByText("4 cajas en BC").waitFor()
+  await products.nth(1).locator(".stock-loose").getByText("Solo 3 un. en BC").waitFor()
+  assert.ok(await products.nth(1).getByRole("button",{name:"+ Caja × 12",exact:true}).isDisabled())
+  assert.ok(await products.nth(1).getByRole("button",{name:"+ 1 un.",exact:true}).isEnabled())
+  await products.nth(2).locator(".stock-empty").getByText("Sin stock en BC").waitFor()
+  await products.nth(3).locator(".stock-unknown").getByText("Stock por confirmar").waitFor()
+  for(const i of [2,3])assert.equal(await products.nth(i).getByRole("button").count(),0)
+  await fit([320,375,834,1024,375])
+  await orderFinder.fill("000001234500")
+  await products.first().getByText("Sin stock en BC").waitFor()
+  assert.equal(await products.count(),1)
+  await orderFinder.fill("Lager")
   await page.locator(".order-find").getByRole("button",{name:"+ Caja × 24",exact:true}).click()
+  await products.first().getByText("9 cajas para agregar").waitFor()
+  await products.first().getByText("1 caja en pedido").waitFor()
   await page.getByRole("button",{name:"Ocultar productos"}).click()
   await page.getByRole("button",{name:"Editar cantidad 7"}).click()
+  const edit=page.getByRole("dialog",{name:"Cantidad y descuento"})
+  await page.getByLabel("Cajas de 24").fill("11")
+  await edit.getByText("Falta 1 caja",{exact:true}).waitFor()
+  assert.ok(await edit.getByRole("button",{name:"Actualizar cantidad"}).isDisabled())
+  await page.getByLabel("Cajas de 24").fill("10")
+  await edit.getByText("Todo en el pedido").waitFor()
   await page.getByLabel("Cajas de 24").fill("2")
+  await edit.getByText("8 cajas para agregar").waitFor()
   await page.getByRole("button",{name:"Mostrar precio al cliente"}).click()
   await page.locator(".order-quick").getByText("$990",{exact:true}).waitFor()
   assert.doesNotMatch(await page.locator(".order-quick").innerText(),/rotación|BC|foco|gerencia/i)
@@ -269,6 +295,8 @@ try {
   await page.getByRole("button",{name:"Actualizar cantidad"}).click()
   const basketTotal=amount=>page.locator(".order-bottom").getByText(amount,{exact:true}).waitFor()
   await basketTotal("$47.520")
+  await page.locator(".order-row").getByText("8 cajas para agregar").waitFor()
+  console.log("PASS BC stock states, available-first search and quantity limits offline")
   const hint=page.locator(".case-offer")
   await page.locator(".order-next").getByText("2 cajas más de cerveza").waitFor()
   assert.ok(await hint.isHidden())
