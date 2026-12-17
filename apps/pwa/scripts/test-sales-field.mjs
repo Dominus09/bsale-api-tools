@@ -74,6 +74,27 @@ try {
         {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:1},
         {id:3,name:"Agotado QA",photo:"https://cat.quillotana.cl/products/zero.webp",available:0},
         {id:4,name:"Stock desconocido QA",photo:"https://cat.quillotana.cl/products/unknown.webp",available:null} ]})
+      if(path.includes("/discount-requests/")){
+        const ticket=path.split("/discount-requests/")[1].split("/")[0]
+        if(path.endsWith("/cancel")){localStorage.setItem("cancelled",ticket);return Response.json({cancelled:true})}
+        const body=JSON.parse(init.body)
+        if(init.method==="PUT"){
+          localStorage.setItem("request-"+ticket,init.body)
+          localStorage.setItem("answer","pending")
+        }
+        if(!body.invoice||body.client_id!==43||localStorage.getItem("request-"+ticket)!==init.body||ticket===localStorage.getItem("cancelled"))
+          return Response.json({detail:"Pedido modificado"},{status:409})
+        const status=localStorage.getItem("answer")
+        const gross=body.lines.reduce((sum,r)=>sum+Math.round(r.price*(r.count*100-r.eligible*(status==="approved"?r.requested:r.rate))/100),0)
+        return Response.json({ticket,status,gross})
+      }
+      if(path.endsWith("/publications")&&localStorage.getItem("invoiceQA")){
+        const limits=Array.from({length:10},(_,i)=>i+1)
+        return Response.json({date,seller:seller.code,strategies:[{id:2,title:"Factura QA",revision:2,
+          policy:{boxes:limits,bottles:limits,flour:[2],bonus:Array(9).fill(2),seller_cap:8,pack_cap:8,bonus_cap:6,
+          bonus_label:"Extra QA",volume_label:"Formato QA",volume_enabled:false,recovery_enabled:false},
+          starts_on:date,ends_on:date,highlighted:true}],focus:{items:[]}})
+      }
       if(path.endsWith("/publications"))return Response.json({date,seller:seller.code,strategies:[
         {id:1,title:"Estrategia QA",revision:1,
          policy:{boxes:[2,4,7],bottles:[4,6,9],flour:[2],bonus:[1,3],seller_cap:2,pack_cap:2,bonus_cap:2,bonus_label:"Extra QA",volume_label:"Formato QA",volume_enabled:true,volume_min:5,volume_rate:8,recovery_enabled:false},description:"Condición comercial QA",starts_on:date,ends_on:date,highlighted:true,flyer:"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD70AAAAASUVORK5CYII="}],
@@ -367,6 +388,8 @@ try {
   await page.getByText("Productos habituales",{exact:true}).waitFor()
   await page.getByRole("button",{name:"Resumen",exact:true}).click()
   await page.getByRole("button",{name:"Negociar",exact:true}).click()
+  // The first suggestion moves the quantity field into the product card.
+  await priceBoard().getByText("$970",{exact:true}).waitFor()
   await quantity("Cajas generales").fill("2")
   await page.getByRole("button",{name:"+ Formato QA",exact:true}).click()
   await quantity("Formato QA · cajas").fill("5")
@@ -436,6 +459,46 @@ try {
   await page.getByText(/OC vinculada/).waitFor()
   assert.equal(await page.evaluate(()=>localStorage.getItem("writes")),"1")
   console.log("PASS restored proposal and manual matching limited to same customer, without writes")
+  await page.evaluate(()=>localStorage.setItem("invoiceQA","1"))
+  await page.getByRole("button",{name:"Cambiar cliente"}).click()
+  await page.getByRole("button",{name:"Actualizar descarga"}).click()
+  await page.locator(".order-clients button").filter({hasText:"QA Ruta"}).click()
+  const invoiceCap=page.locator(".order-cap")
+  const invoiceView=page.locator(".order-customer[open]")
+  const moreLager=page.locator(".order-row").filter({hasText:"Lager QA"}).getByRole("button",{name:"+ Caja",exact:true})
+  await moreLager.click()
+  await basketTotal("$176.640")
+  assert.equal(await invoiceCap.count(),0)
+  await moreLager.click()
+  await basketTotal("$198.720")
+  const requestButton=page.getByRole("button",{name:"Solicitar autorización",exact:true})
+  await requestButton.click()
+  await invoiceCap.getByText(/Esperando a gerencia/).waitFor()
+  await page.getByLabel(/Revisé los descuentos/).check()
+  assert.ok(await page.getByRole("button",{name:"Vista cliente",exact:true}).isDisabled())
+  await page.evaluate(()=>localStorage.setItem("answer","approved"))
+  await invoiceCap.getByText("Verificar estado").click()
+  await invoiceCap.getByText(/Gerencia aprobó/).waitFor()
+  await basketTotal("$196.560")
+  assert.equal(await page.getByLabel(/Revisé los descuentos/).isChecked(),false)
+  await page.getByLabel(/Revisé los descuentos/).check()
+  await page.getByRole("button",{name:"Vista cliente",exact:true}).click()
+  await invoiceView.getByText(/196.560/).waitFor()
+  await invoiceView.getByText(/solo con factura/).waitFor()
+  assert.doesNotMatch(await invoiceView.innerText(),/margen|gerencia|solicitud/i)
+  await invoiceView.getByText("Cerrar").click()
+  await moreLager.click()
+  await basketTotal("$220.800")
+  await invoiceCap.getByText(/Tramo del 10%/).waitFor()
+  await page.waitForFunction(()=>!!localStorage.getItem("cancelled"))
+  await requestButton.click()
+  await invoiceCap.getByText(/Esperando a gerencia/).waitFor()
+  await page.evaluate(()=>localStorage.setItem("answer","rejected"))
+  await invoiceCap.getByText("Verificar estado").click()
+  await invoiceCap.getByText(/Gerencia rechazó/).waitFor()
+  await basketTotal("$220.800")
+  await fit([320,390,834,1180])
+  console.log("PASS automatic 8%, invoice approval, new request after edits and rejection at 10%")
 } catch(e) {
   if(page&&!page.isClosed())console.error(page.url(),(await page.locator("body").innerText()).slice(0,1800))
   throw e

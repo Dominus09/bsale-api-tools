@@ -59,6 +59,7 @@ export function pendingVisits(login:Login,seller:string){
 // Borradores locales. La copia del catálogo y los tokens se renuevan por separado.
 import type {DraftLine} from "./sales-field"
 export type Draft={
+  discountTicket?:string
   rev:number;lines:DraftLine[];skip?:number[];client?:number
   store?:string;payment?:string;delivery?:string
   stage?:"sent"|"accepted"|"rejected"|"registered";snapshot?:string;proposal?:string

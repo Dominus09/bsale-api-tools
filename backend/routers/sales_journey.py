@@ -204,3 +204,38 @@ def check_recovery(client_id: int, body: sales_publications.RecoveryCheck,
                    response: Response, user: dict = Depends(require_seller)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_publications.recovery(user, client_id, body)
+
+
+from uuid import UUID
+from backend.services import sales_discount_requests as discounts
+
+
+@router.put("/distribuidora/pwa/sales/discount-requests/{ticket}")
+def request_discount(ticket: UUID, body: discounts.Proposal, response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return discounts.seller_ticket(user, ticket, body, create=True)
+
+
+@router.post("/distribuidora/pwa/sales/discount-requests/{ticket}/check")
+def check_discount(ticket: UUID, body: discounts.Proposal, response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return discounts.seller_ticket(user, ticket, body)
+
+
+@router.post("/distribuidora/pwa/sales/discount-requests/{ticket}/cancel")
+def cancel_discount(ticket: UUID, response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return discounts.cancel(user, ticket)
+
+
+@router.get("/distribuidora/sales-management/discount-requests")
+def discount_queue(response: Response, user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return discounts.queue(publication_owner(user))
+
+
+@router.post("/distribuidora/sales-management/discount-requests/{ticket}/{decision}")
+def decide_discount(ticket: UUID, decision: Literal["approve", "reject"], response: Response,
+                    user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return discounts.decide(publication_owner(user), ticket, decision == "approve")

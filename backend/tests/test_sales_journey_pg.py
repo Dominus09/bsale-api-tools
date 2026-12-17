@@ -543,3 +543,124 @@ def test_matrix_and_single_recovery(service):
     pub.save_strategy(owner,body.model_copy(update={"revision":1,"status":"suspended"}),created["id"])
     with pytest.raises(HTTPException):
         pub.recovery(seller,987,check)
+
+
+def test_discount_approval_bound_to_actual_prices_seller_and_snapshot(service, monkeypatch):
+    from uuid import uuid4
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.services import sales_publications as pub, sales_discount_requests as discounts
+    owner, seller = {"id": 1}, {"id": 2}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner, "vendedor_1", 2, None)
+    migration = (Path(__file__).resolve().parents[1]/"sql"/"077_sales_discount_approvals_PROPOSED.sql").read_text()
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""SELECT (now() AT TIME ZONE 'America/Santiago')::date""")
+        date_now = cur.fetchone()[0]
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS bsale_raw.price_lists(company_id int,bsale_id int,state int,missing_since timestamptz);
+            CREATE TABLE IF NOT EXISTS bsale_raw.variant_prices(company_id int,variant_id int,price_list_id int,
+                variant_value numeric,variant_value_with_taxes numeric,api_fetched_at timestamptz,missing_since timestamptz);
+            CREATE TABLE IF NOT EXISTS bsale_raw.stocks(company_id int,office_id int,variant_id int,quantity_available int,api_fetched_at timestamptz);
+            CREATE TABLE bsale.variant_cost(company_id int,variant_id int,average_cost_net numeric);
+            DELETE FROM bsale_raw.price_lists WHERE bsale_id=13;
+            INSERT INTO bsale_raw.price_lists VALUES(3,13,0,null);
+            INSERT INTO bsale.variants VALUES(3,801,301,'Botella 1 L','SKU801','00123',12);
+            INSERT INTO bsale_raw.variants VALUES(3,801,0,null);
+            INSERT INTO bsale_raw.stocks VALUES(3,1,801,240,now());
+            INSERT INTO bsale_raw.variant_prices VALUES(3,801,13,800,1000,now(),null);
+            INSERT INTO bsale.variant_cost VALUES(3,801,540);
+            UPDATE bsale.rutero SET city='Quellon' WHERE company_id=3 AND bsale_id=101;
+        """)
+    monkeypatch.setattr(svc, "today", lambda: date_now)
+    limits = list(range(1,11))
+    rules = dict(boxes=limits,bottles=limits,flour=[4],bonus=[2]*9,bonus_label="Extra QA",
+                 bonus_cap=6,pack_cap=8,seller_cap=6,volume_label="Especial QA",volume_min=84,volume_rate=12,
+                 volume_enabled=True,recovery_enabled=False,recovery_days=30,recovery_rate=2)
+    strategy = pub.Strategy(title="Tramos QA",description="QA",starts_on=date_now,ends_on=date_now,
+                            policy=rules,status="published")
+    sid = pub.save_strategy(owner,strategy)["id"]
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute(migration)
+        cur.execute(migration)
+        cur.execute("SELECT revision,policy->>'seller_cap' FROM sales.strategies WHERE id=%s",(sid,))
+        assert cur.fetchone()==(2,"8")
+    line = discounts.Item(id=801,count=109,eligible=108,excluded=False,rate=8,requested=9,price=1000,net=800)
+    proposal = discounts.Proposal(client_id=101,day=date_now,strategy_id=sid,revision=2,lines=[line],
+                                  store="Local",payment="Efectivo",delivery=None,invoice=True,island=False)
+    with pytest.raises(ValueError):
+        discounts.Proposal.model_validate({**proposal.model_dump(),"invoice":False})
+    for edits in ({"requested":10},{"excluded":True},{"count":106},{"price":500},{"eligible":109}):
+        with pytest.raises(HTTPException) as err:
+            discounts.seller_ticket(seller,uuid4(),proposal.model_copy(update={"lines":[line.model_copy(update=edits)]}),create=True)
+        assert err.value.status_code==409
+    for bad in ({"client_id":104},{"revision":1},{"island":True}):
+        with pytest.raises(HTTPException):
+            discounts.seller_ticket(seller,uuid4(),proposal.model_copy(update=bad),create=True)
+    key=uuid4()
+    for _ in range(2):
+        result=discounts.seller_ticket(seller,key,proposal,create=True)
+        assert result=={"ticket":str(key),"status":"pending","gross":100360}
+    pending,=discounts.queue(owner)["items"]
+    assert pending["quote"]["gross"]==99280 and pending["margin"] is not None
+    with pytest.raises(HTTPException):
+        discounts.seller_ticket({"id":3},key,proposal)
+    assert discounts.decide(owner,key,True)["status"]=="approved"
+    assert discounts.seller_ticket(seller,key,proposal)["gross"]==99280
+    with pytest.raises(HTTPException):
+        discounts.seller_ticket(seller,key,proposal.model_copy(update={"store":"Otro"}))
+    discounts.cancel(seller,key)
+    with pytest.raises(HTTPException):
+        discounts.seller_ticket(seller,key,proposal)
+    rejected=uuid4()
+    discounts.seller_ticket(seller,rejected,proposal,create=True)
+    discounts.decide(owner,rejected,False)
+    assert discounts.seller_ticket(seller,rejected,proposal)["gross"]==100360
+    concurrent=uuid4()
+    discounts.seller_ticket(seller,concurrent,proposal,create=True)
+    def decision(approve):
+        try:
+            discounts.decide(owner,concurrent,approve)
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sorted(executor.map(decision,[True,False]))==[200,409]
+    stale=uuid4()
+    discounts.seller_ticket(seller,stale,proposal,create=True)
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE bsale_raw.variant_prices SET variant_value_with_taxes=950 WHERE variant_id=801")
+    with pytest.raises(HTTPException) as err:
+        discounts.decide(owner,stale,True)
+    assert err.value.status_code==409
+    assert discounts.decide(owner,stale,False)["status"]=="rejected"
+
+
+def test_invoice_tier_recalculated_per_format():
+    from backend.services.sales_publications import DiscountPolicy
+    from backend.services.sales_discount_requests import Item, _calculate
+    policy = DiscountPolicy(boxes=list(range(1,11)),bottles=list(range(1,11)),flour=[4],
+                            bonus=[1]*9,bonus_label="Extra QA lata 450 cc × 6",bonus_cap=6,
+                            pack_cap=8,seller_cap=8,volume_label="Especial QA 330 cc × 24",
+                            volume_min=84,volume_rate=12,volume_enabled=True,
+                            recovery_enabled=False,recovery_days=30,recovery_rate=2)
+    rows = {}
+    items = []
+    def add(name, desc, cat, box, count, units, base, requested, excluded=False):
+        i=len(items)+1
+        rows[i]=dict(name=name,description=desc,category=cat,units_per_box=box,stock=5000,
+                     price=1000,net=800,code="QA")
+        items.append(Item(id=i,count=count,eligible=units,excluded=excluded,rate=base,
+                          requested=requested,price=1000,net=800))
+    add("Especial QA","Desechable 330 cc (SEC 24)","Cervezas",24,2016,2016,12,12)
+    add("Lager","470 cc (SEC 24)","Cervezas",24,25,24,8,10)
+    add("Lager Pack","X 12 lata 350 cc (SEC 2)","Cervezas",2,2,2,8,8)
+    add("Extra QA","Lata 450 cc (SEC 6)","Licores",None,6,6,0,0)
+    add("Botella","750 cc","Vinos",6,8,8,8,9)
+    add("Harina","25 kg","Harinas",1,20,0,0,0)
+    add("Oferta QA","500 cc","Bebidas",12,24,0,0,0,True)
+    result=_calculate(items,rows,policy)
+    assert result["base"]-result["gross"] == 24*20+8*10
+    assert result["lines"][1]["gross"] == 22600
+    rows[2]["stock"]=24
+    with pytest.raises(HTTPException):
+        _calculate(items,rows,policy)

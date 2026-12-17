@@ -83,6 +83,8 @@ class Strategy(BaseModel):
 
     @model_validator(mode="after")
     def verify(self):
+        if self.status == "published" and self.policy and max(self.policy.seller_cap, self.policy.pack_cap) > 8:
+            raise ValueError("Los topes de vendedor y maletas no pueden superar el 8%.")
         if self.ends_on<self.starts_on or any(c not in SELLERS for c in self.seller_codes) or len(set(self.seller_codes))!=len(self.seller_codes):
             raise ValueError("Vigencia o vendedores inválidos")
         return self

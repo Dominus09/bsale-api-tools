@@ -97,3 +97,26 @@ def test_order_identity_and_owner_controls(monkeypatch):
     app.dependency_overrides[r.require_management_access]=lambda:{"id":1}
     assert client.get(base+"orders").status_code==200
     report.assert_called_with({"id":1},management=True)
+
+
+def test_discount_approval_erp_owner_and_seller_separation(monkeypatch):
+    from uuid import uuid4
+    app = FastAPI()
+    app.include_router(r.router)
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS", "1")
+    app.dependency_overrides[r.require_management_access] = lambda: {"id": 2, "is_owner": True}
+    decision = Mock(return_value={"status": "approved"})
+    monkeypatch.setattr(r.discounts, "decide", decision)
+    client = TestClient(app)
+    url = "/distribuidora/sales-management/discount-requests"
+    ticket = uuid4()
+    assert client.get(url).status_code == 403
+    assert client.post(f"{url}/{ticket}/approve").status_code == 403
+    decision.assert_not_called()
+    app.dependency_overrides[r.require_management_access] = lambda: {"id": 1}
+    assert client.post(f"{url}/{ticket}/accept").status_code == 422
+    assert client.post(f"{url}/{ticket}/approve").json() == {"status": "approved"}
+    decision.assert_called_once_with({"id": 1}, ticket, True)
+    app.dependency_overrides[r.require_seller] = lambda: {"id": 2}
+    assert client.put(f"/distribuidora/pwa/sales/discount-requests/{ticket}",
+                      json={"seller_user_id": 1, "approved": True}).status_code == 422
