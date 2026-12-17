@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import {DiscountRequests} from "./discount-requests"
+import {ContactInbox} from "./contact-inbox"
 import {StrategyEditor,FocusEditor} from "./publications"
 import { CalendarDays, RefreshCw, Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -223,6 +224,7 @@ export default function SalesManagement(){
     {state?<><div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>
+    {state.can_assign&&<ContactInbox/>}
     {state.can_assign&&<DiscountRequests/>}
     {state.can_assign&&<StrategyEditor day={state.date} sellers={state.items}/>}
     {state.can_assign&&<FocusEditor day={state.date}/>}

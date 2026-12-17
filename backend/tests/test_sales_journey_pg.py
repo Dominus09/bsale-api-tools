@@ -703,3 +703,56 @@ def test_market_counts_distinct_clients_and_days():
     result = _aggregate_markets(rows * 3)
     assert {r["city"] for r in result} == {"city", ""}
     assert all(r["variant"] == 2 and r["buyers"] == 5 and r["repeat"] == 0 for r in result)
+
+
+def test_contact_verification_and_review(service):
+    from backend.services import sales_contacts as contacts
+    from pydantic import ValidationError
+    from uuid import uuid4
+
+    migration = (Path(__file__).resolve().parents[1]/"sql"/"078_sales_contacts_PROPOSED.sql").read_text()
+    with closing(service()) as conn, conn.cursor() as cur:
+        conn.autocommit = True
+        cur.execute(migration)
+        cur.execute(migration)
+    seller, owner = {"id": 2}, {"id": 1}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner, "vendedor_1", 2, None)
+    def fetch():
+        return next(r for r in contacts.directory(seller)["items"] if r["id"] == 102)
+
+    initial = fetch()
+    values = dict(initial["data"], seller=initial["seller"], version=initial["version"])
+    values.update(phone="912345678", verified=True, person="QA", whatsapp="phone", lat=-42.4, lon=-73.6)
+    for input_value in ("9123456789", "91234567", "+56912345678", "91234567x", 912345678):
+        with pytest.raises(ValidationError):
+            contacts.Edit(**dict(values, phone=input_value))
+    with pytest.raises(ValidationError):
+        contacts.Edit(**dict(values, alternate=values["phone"]))
+    with pytest.raises(HTTPException) as error:
+        contacts.update(seller, 102, uuid4(), contacts.Edit(**dict(values,verified=False)))
+    assert error.value.status_code == 422
+    edit = contacts.Edit(**values)
+    with pytest.raises(HTTPException) as error:
+        contacts.update(seller, 104, uuid4(), edit)
+    assert error.value.status_code == 403
+    ticket = uuid4()
+    result = contacts.update(seller, 102, ticket, edit)
+    assert result["pending"] and result["data"]["verified"]
+    assert contacts.update(seller, 102, ticket, edit) == result
+    with pytest.raises(HTTPException) as error:
+        contacts.update(seller, 102, uuid4(), edit)
+    assert error.value.status_code == 409
+    assert len([r for r in contacts.inbox(owner)["edits"] if r["client_id"] == 102]) == 1
+    other = uuid4()
+    contacts.update(seller, 102, other, contacts.Edit(**dict(values,version=result["version"],note="QA")))
+    with pytest.raises(HTTPException) as error:
+        contacts.processed(owner, ticket)
+    assert error.value.status_code == 409
+    assert fetch()["pending"]
+    contacts.processed(owner, other)
+    assert not fetch()["pending"]
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE bsale.rutero SET phone='987654321' WHERE company_id=3 AND bsale_id=102")
+    assert fetch()["data"]["phone"] == "912345678"
+    assert fetch()["data"]["note"] == "QA"

@@ -1,11 +1,13 @@
 "use client"
+import {Completion,ContactButton} from "./sales-contacts"
+import {ContactContext,contactWhatsapp} from "./use-sales-contacts"
 import {SalesGuide} from "./sales-guide"
 import {DiscountTools,ProductQuote} from "./sales-discounts"
 import {buildAddressSearchUrl,buildGoogleMapsNavigation} from "@/lib/navigation"
 import {SalesIcon} from "./sales-navigation"
 import {CopyProduct} from "./sales-barcode"
 import {whatsapp,ProductPhoto} from "./sales-dashboard"
-import {useEffect,useLayoutEffect,useRef,useState} from "react"
+import {useContext,useEffect,useLayoutEffect,useRef,useState} from "react"
 import {useField} from "./sales-field-provider"
 import {formatRutDisplay} from "@/lib/format-rut"
 import {netTrend,localPortfolio,santiagoDay,fold} from "@/lib/sales-field"
@@ -72,10 +74,15 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
     </article>}):<p className="muted">No hay productos que cumplan este criterio en el historial consultado.</p>
   }
   const client=agenda?.items.find(c=>c.client_bsale_id===id)
-  const nav=client?.latitude!=null&&client.longitude!=null?
-    buildGoogleMapsNavigation({latitude:client.latitude,longitude:client.longitude,city:client.city,clientName:client.display_name}).google_maps_url:
+  const contact=useContext(ContactContext)?.byId.get(id)
+  const info=contact?.data
+  const lat=info?info.lat:client?.latitude
+  const lon=info?info.lon:client?.longitude
+  const nav=lat!=null&&lon!=null?
+    buildGoogleMapsNavigation({latitude:lat,longitude:lon,city:profile?.client.city||null,clientName:profile?.client.display_name||""}).google_maps_url:
     client?.address?buildAddressSearchUrl({address:client.address,city:client.city,clientName:client.display_name}):null
-  const phone=(profile?.client.phone||client?.phone||"").replace(/[^+\d]/g,"")
+  const phone=info?(info.phone?"+56"+info.phone:""):(profile?.client.phone||client?.phone||"").replace(/[^+\d]/g,"")
+  const wa=contactWhatsapp(contact,whatsapp(phone))
   const catalog=pack?.portfolio.items.some(c=>c.client_id===id)
   const active=actions.find(a=>a.policy)
   const back=<button onClick={onBack}>← Volver</button>
@@ -103,11 +110,16 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
       <p className="muted">{[client?.address,profile.client.city||client?.city].filter(Boolean).join(" · ")}</p>
       <div className="profile-actions">
         {phone.length>=7&&<a className="btn" href={"tel:"+phone}><SalesIcon id="calls"/>Llamar</a>}
-        {whatsapp(phone)&&<a className="btn" href={whatsapp(phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
-        {nav&&<a className="btn" href={nav} target="_blank" rel="noreferrer">{client?.latitude==null?"Dirección":"Cómo llegar"}</a>}
+        {wa&&<a className="btn" href={wa} target="_blank" rel="noreferrer">WhatsApp</a>}
+        {nav&&<a className="btn" href={nav} target="_blank" rel="noreferrer">{lat==null?"Dirección":"Cómo llegar"}</a>}
         {catalog&&<button className="btn-primary" onClick={()=>openOrder(id)}><SalesIcon id="orders"/>Armar pedido</button>}
         {catalog&&<button onClick={()=>{choose(id);location.hash="catalog"}}>Catálogo</button>}
       </div>
+      {info&&<details className="contact-detail"><summary>{info.verified?"Teléfono confirmado":info.phone?"Por verificar":"Sin teléfono"} · {info.person||"Contacto"} {info.schedule}</summary>
+        <p>{phone||"Sin número"}{info.alternate&&" · Alternativo +56 "+info.alternate}</p>
+        {info.note&&<p>{info.note}</p>}
+        <ContactButton id={id}/>
+      </details>}
     </header>
     <div className="profile-tabs" role="group" aria-label="Información del cliente">
       {["Resumen","Productos","Documentos","Gestiones"].map(k=>
@@ -180,6 +192,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
 }
 export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers?:Set<number>}){
   const {pack}=useField()
+  const contacts=useContext(ContactContext)
   const [sort,order]=useState(recover?"value":"oldest")
   const [mode,setMode]=useState<"all"|"inactive"|"no_history"|"no_geo"|"no_phone">(recover?"inactive":"all")
   const [q,setQ]=useState("")
@@ -192,15 +205,22 @@ export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers
   useEffect(()=>{
     const ctrl=new AbortController();setData(null);setError("")
     if(pack&&(!(mode==="no_geo"||mode==="no_phone")||pack.portfolio.items.every(c=>typeof c[mode]==="boolean"))){
-      try{setData(localPortfolio(pack.portfolio,mode,search,offset,sort))}
+      try{
+        const items=pack.portfolio.items.map(c=>{
+          const info=contacts?.byId.get(c.client_id)?.data
+          return info?{...c,phone:info.phone,no_phone:!info.phone,no_geo:info.lat==null}:c
+        })
+        setData(localPortfolio({...pack.portfolio,items},mode,search,offset,sort))
+      }
       catch{setError("Faltan cierres para comparar. Elige otro orden.")}
       return
     }
     void getSalesPortfolio(mode,search,offset,ctrl.signal,sort).then(v=>{if(!ctrl.signal.aborted)setData(v)}).catch(e=>{if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:"Cartera no disponible.")})
     return ()=>ctrl.abort()
-  },[mode,search,offset,revision,sort,pack])
+  },[mode,search,offset,revision,sort,pack,contacts])
   if(profile.id!=null)return <SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>
   return <div style={{display:"grid",gap:12}}>
+    {!recover&&<Completion/>}
     <section className="card" style={{display:"grid",gap:10}}>
       <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
       {([["inactive","30+ días"],["all","Todos"],["no_history","Sin historial"]] as const).map(([k,label])=><button key={k} aria-pressed={mode===k} className={mode===k?"btn btn-primary":"btn"} onClick={()=>{setMode(k);setOffset(0)}}>{label}</button>)}
@@ -226,7 +246,7 @@ export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers
         {c.net_history!=null&&<div className="meta-row"><span>Neto registrado · 180 días</span><strong>{money(c.net_history)}</strong></div>}
         {sort==="drop"&&c.decline!=null&&<p>Variación neta · {money(-c.decline)}</p>}
         <div className="meta-row"><span>Neto con NC · 30 días</span><strong>{!data.coverage.recent_complete&&Number(c.net_30d)===0?"Por confirmar":money(c.net_30d)}</strong></div>
-        <button className="btn btn-primary btn-compact" onClick={()=>profile.open(c.client_id)}>Ver ficha</button>
+        <button className="btn btn-primary btn-compact" onClick={()=>profile.open(c.client_id)}>Ver ficha</button> <ContactButton id={c.client_id}/>
       </article>)}
       <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
         <button className="btn" disabled={!offset} onClick={()=>setOffset(n=>Math.max(0,n-100))}>Anterior</button>

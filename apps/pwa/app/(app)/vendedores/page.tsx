@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import {ContactContext,useContactBook,contactWhatsapp} from "@/components/use-sales-contacts"
 import {SalesMap} from "@/components/sales-map"
 import {clp,OrderCard,RouteCard,useOrders,whatsapp} from "@/components/sales-dashboard"
 import "./sales.css"
@@ -195,7 +196,11 @@ export default function VendedoresPage() {
   const progress=data?routeProgress(data,waiting,online&&!copy?orders.row:undefined):null
   const buyers=progress?.orders?.buyers
   const q=search.trim().toLowerCase()
-  const rows=(data?.items||[]).filter(c=>{
+  const contacts=useContactBook(login,data?.seller?.code,data?.date,online&&!copy)
+  const rows=(data?.items||[]).map(c=>{
+    const info=contacts.byId.get(c.client_bsale_id)?.data
+    return info?{...c,phone:info.phone?"+56"+info.phone:null,latitude:info.lat,longitude:info.lon}:c
+  }).filter(c=>{
     const id=c.client_bsale_id
     const pending=progress?.status.get(id)==="pending"
     const matches=filter==="all"||(filter==="risk"?(summary?.items[id]?.days??0)>=30:
@@ -211,7 +216,7 @@ export default function VendedoresPage() {
   }
   const onBack=()=>go("home")
   const tiles=sections.slice(1).filter(([id])=>id!=="negotiate")
-  return <FieldProvider buyers={buyers} login={login} day={data} online={online&&!copy}><div className="seller">
+  return <ContactContext.Provider value={contacts}><FieldProvider buyers={buyers} login={login} day={data} online={online&&!copy}><div className="seller">
     {view!=="home"&&<div className="sales-context"><SalesIcon id={view}/>{sections.find(x=>x[0]===view)?.[1]}<button onClick={onBack}>← Inicio</button></div>}
     {(!online||copy)&&view!=="orders"&&view!=="negotiate"&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
     {storageError&&<div className="field-notice">No se pudo preparar el almacenamiento. Verifica el espacio del equipo.</div>}
@@ -267,6 +272,7 @@ export default function VendedoresPage() {
         const local=waiting.get(c.client_bsale_id)
         const last=summary?.items[c.client_bsale_id]
         const phone=(c.phone||"").replace(/[^+\d]/g,"")
+        const wa=contactWhatsapp(contacts.byId.get(c.client_bsale_id),whatsapp(phone))
         return <article key={c.client_bsale_id} style={{border:"1px solid var(--border)",borderRadius:12,padding:12,background:"var(--surface-2)"}}>
           <div style={{display:"flex",justifyContent:"space-between",gap:8}}><strong>{c.position}. {c.display_name}</strong><span className="pill">{c.attention_type==="telefonico"?"Teléfono":"Terreno"}</span></div>
           <p className="muted" style={{margin:"6px 0"}}>{[c.address,c.city].filter(Boolean).join(" · ")||"Sin dirección"}</p>
@@ -287,7 +293,7 @@ export default function VendedoresPage() {
           <small className="muted">{local?"Guardado aquí · Falta confirmar":c.attention?"Registrado a las "+localTime(c.attention.recorded_at):buyers?.has(c.client_bsale_id)?null:"Pendiente"}</small>
           <div className="sales-actions">
           <button className="btn btn-ghost btn-compact" disabled={busy} onClick={()=>profile.open(c.client_bsale_id)}>Ficha</button>
-          {whatsapp(phone)&&<a className="btn btn-ghost btn-compact" href={whatsapp(phone)} target="_blank" rel="noreferrer">WhatsApp</a>}
+          {wa&&<a className="btn btn-ghost btn-compact" href={wa} target="_blank" rel="noreferrer">WhatsApp</a>}
             {nav&&c.attention_type==="terreno"?<a className="btn btn-ghost btn-compact" href={nav} target="_blank" rel="noopener noreferrer">{c.latitude==null?"Buscar dirección":"Cómo llegar"}</a>:null}
             {phone.length>=7?<a className="btn btn-ghost btn-compact" href={"tel:"+phone}>Llamar</a>:null}
           </div>
@@ -297,5 +303,5 @@ export default function VendedoresPage() {
     </section>:null}
 
     </>}
-  </div></FieldProvider>
+  </div></FieldProvider></ContactContext.Provider>
 }

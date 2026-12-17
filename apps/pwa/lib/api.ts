@@ -1099,3 +1099,14 @@ export function cancelDiscount(ticket:string){
   return apiFetch<{cancelled:boolean}>("/distribuidora/pwa/sales/discount-requests/"+encodeURIComponent(ticket)+"/cancel",
     {method:"POST",cache:"no-store"})
 }
+
+export type ContactData={phone:string;alternate:string;verified:boolean;whatsapp:"none"|"phone"|"alternate";lat:number|null;lon:number|null;person:string;schedule:string;note:string}
+export type SalesContact={id:number;version:string;seller:string;name:string;city:string|null;rut:string|null;data:ContactData;original:string;updated:string|null;pending:boolean}
+const contactsPath="/distribuidora/pwa/sales/contacts"
+export function getContacts(signal:AbortSignal){
+  return apiFetch<{seller:string;items:SalesContact[]}>(contactsPath,{signal,cache:"no-store"})
+}
+export function sendContact(row:SalesContact,ticket:string,signal:AbortSignal){
+  return apiFetch<SalesContact>(contactsPath+"/"+row.id+"/"+ticket,{method:"PUT",signal,
+    body:JSON.stringify({...row.data,version:row.version,seller:row.seller})})
+}

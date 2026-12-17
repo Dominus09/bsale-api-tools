@@ -115,3 +115,24 @@ export function localDraft(login:Login,seller:string,client:number,change?:Draft
     }
   })
 }
+
+// A string prefix keeps the outbox outside user ID ranges for visits.
+type QueuedContact={row:import("./api").SalesContact;ticket:string}
+const contactKey=(login:Login,seller:string)=>["contacts",login.uid,seller]
+export function contactQueue(login:Login,seller:string){
+  const key=contactKey(login,seller)
+  return run<QueuedContact[]>("visits",false,s=>s.getAll(IDBKeyRange.bound(key,[...key,[]])))
+}
+export function queueContact(login:Login,entry:QueuedContact){
+  if(!sameLogin(login))throw Error("Sesión modificada")
+  return run("visits",true,s=>s.add(entry,[...contactKey(login,entry.row.seller),entry.row.id]))
+}
+export function clearContact(login:Login,entry:QueuedContact){
+  if(!sameLogin(login))throw Error("Sesión modificada")
+  return run("visits",true,s=>{
+    const key=[...contactKey(login,entry.row.seller),entry.row.id]
+    const request=s.get(key)
+    request.onsuccess=()=>{if(request.result?.ticket===entry.ticket)s.delete(key)}
+    return request
+  })
+}
