@@ -306,6 +306,10 @@ export function buyingRhythm(profile:SalesClientProfile){
   return dates.length>=3?Math.round((dates[0]-dates[dates.length-1])/(dates.length-1)/86400000):null
 }
 
+function lineAmount(price:number,count:number,rate:number,eligible:number){
+  return Math.round(price*(100*count-rate*eligible)/100)
+}
+
 // Keep the group engine authoritative. Count complete cases, individual multipacks
 // and eligible bottles separately. Loose units and uncertain formats stay at list.
 export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean,now:number,
@@ -333,7 +337,7 @@ export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean
     const tier=result?.lines.find(t=>t.kind===r.kind)
     const rate=r.eligible?tier?.authorized??0:0
     const manager=!!(tier?.manager&&r.eligible)
-    const subtotal=(price:number|null)=>price==null?null:Math.round(price*(100*r.count-rate*r.eligible)/100)
+    const subtotal=(price:number|null)=>price==null?null:lineAmount(price,r.count,rate,r.eligible)
     const final=subtotal(r.gross)
     const saving=r.gross&&final!=null?Math.round(r.gross*r.count)-final:0
     return {...r,rate,manager,final,subtotalNet:subtotal(r.net),saving}
@@ -341,4 +345,94 @@ export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean
   const total=(key:"final"|"subtotalNet")=>rows.some(r=>r[key]==null)?null:rows.reduce((sum,r)=>sum+r[key]!,0)
   return {rows,counts,result,overflow,valid:!!rows.length&&!overflow&&!rows.some(r=>r.warning),
     gross:total("final"),net:total("subtotalNet"),saving:rows.reduce((s,r)=>s+r.saving,0)}
+}
+
+// A proposal is a projection of the same draft. Never change quantities until the
+// seller picks an option, and never count the discount on new goods as money
+// saved on the existing basket.
+type CaseAddition={p:FieldProduct;cases:number;size:number}
+export function caseOffers(catalog:FieldCatalog,order:ReturnType<typeof priceOrder>,
+  policy:DiscountPolicy|null,simulate:typeof import("./discounts").simulate,
+  island:boolean,skip:number[],now:number,ideas:ReturnType<typeof opportunities>,profile:SalesClientProfile|null){
+  if(!policy||!order.valid||!order.result?.total||order.gross==null||catalog.date!==santiagoDay(new Date(now)))return null
+  const {total,boxes}=order.result
+  const before=order.gross
+  // The boost can disappear at the next tier. Look for a real, authorized gain.
+  const target=policy.boxes.find(n=>{
+    const more=n-total
+    if(more<1||more>5||order.counts.boxes+more>99999)return false
+    const next=simulate(policy,{...order.counts,boxes:order.counts.boxes+more})
+    return next.boxes.rate>boxes.rate&&next.boxes.rate<=policy.seller_cap
+  })
+  if(!target)return null
+  const gap=target-total
+  const basket=new Map(order.rows.map(r=>[r.id,r]))
+  const ignored=new Set(skip)
+  const regular=new Set(profile?.date===catalog.date?profile.habitual.map(r=>r.variant_id):[])
+  const priority=new Set(ideas.map(r=>r.p.id))
+  function capacity(p:FieldProduct){
+    const row=basket.get(p.id)
+    const size=p.units_per_box
+    if(!size||size<=1||!Number.isSafeInteger(size)||ignored.has(p.id)||row?.excluded)return null
+    const sec=p.description?.match(/\bsec\s*(\d+)/i)
+    if(sec&&Number(sec[1])!==size)return null
+    const stock=available(p,now)
+    const count=row?.count??0
+    if(stock==null||stock-count<size||!currentPrice(p,island,false,now))return null
+    const kind=productLine(p,policy!)
+    if(kind!=="boxes"&&kind!=="volume")return null
+    return {p,size,cases:Math.floor((Math.min(999999,stock)-count)/size)}
+  }
+  // Prefer the customer's own format. Limit full repricing to the short list.
+  const beers=catalog.items.flatMap(p=>{
+    if(!/^cervezas?$/.test(words(p.category||"")))return []
+    const option=capacity(p)
+    if(!option||option.cases<Math.max(1,gap-1))return []
+    const rank=(basket.has(p.id)?8:0)+(regular.has(p.id)?4:0)+(priority.has(p.id)?2:0)+(p.rotation?1:0)
+    return [{...option,rank}]
+  }).sort((a,b)=>b.rank-a.rank||b.cases-a.cases||a.p.id-b.p.id)
+  if(!beers.length)return null
+  const lines=order.rows.map(({id,count,excluded})=>({id,count,excluded}))
+  const products=order.rows.map(r=>r.p!)
+  function project(add:CaseAddition[]){
+    const nextLines:DraftLine[]=lines.slice()
+    for(const {p,size,cases} of add){
+      const index=nextLines.findIndex(l=>l.id===p.id)
+      const count=size*cases
+      if(index===-1)nextLines.push({id:p.id,count})
+      else nextLines[index]={...nextLines[index],count:nextLines[index].count+count}
+    }
+    const items=[...products,...add.filter(a=>!basket.has(a.p.id)).map(a=>a.p)]
+    const priced=priceOrder(nextLines,{...catalog,items},island,now,policy,simulate)
+    if(!priced.valid||priced.gross==null||priced.result?.total!==target)return null
+    const rate=priced.result.boxes.rate
+    const byId=new Map(priced.rows.map(r=>[r.id,r]))
+    // Don't misquote a separate pallet promotion as a general case discount.
+    if(add.some(a=>byId.get(a.p.id)?.rate!==rate))return null
+    let savedOnBasket=0
+    for(const old of order.rows){
+      const updated=byId.get(old.id)!
+      if(updated.rate<old.rate)return null
+      savedOnBasket+=old.final!-lineAmount(old.gross!,old.count,updated.rate,old.eligible)
+    }
+    if(savedOnBasket<=0)return null
+    return {lines:nextLines,add:add.map(a=>({...a,unit:lineAmount(byId.get(a.p.id)!.gross!,1,rate,1),
+      box:lineAmount(byId.get(a.p.id)!.gross!,a.size,rate,a.size)})),
+      gross:priced.gross,delta:priced.gross-before,saving:priced.saving,savedOnBasket,rate}
+  }
+  const direct=beers.filter(b=>b.cases>=gap).slice(0,3)
+    .map(b=>project([{...b,cases:gap}])).filter(o=>o!=null)
+  const options=direct.slice(0,1)
+  if(gap>1){
+    for(const idea of ideas){
+      const extra=capacity(idea.p)
+      if(!extra||extra.cases<1||basket.has(extra.p.id))continue
+      const base=beers.find(b=>b.p.id!==extra.p.id)
+      if(!base)continue
+      const mixed=project([{...base,cases:gap-1},{...extra,cases:1}])
+      if(mixed){options.push(mixed);break}
+    }
+  }
+  if(options.length===1&&direct[1])options.push(direct[1])
+  return options.length?{total,target,gap,rate:boxes.rate,options}:null
 }

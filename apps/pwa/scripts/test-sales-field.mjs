@@ -61,6 +61,8 @@ try {
          route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970,route_net:500,island_net:807},
         {id:5,name:"Complemento QA",description:"500 ml",category:"Bebidas",rotation:"idle",available:100,units_per_box:12,
          route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:500,island_price:600,route_net:400,island_net:500},
+        {id:7,name:"Lager QA",description:"Lata 470 cc (SEC 24)",category:"Cervezas",available:240,units_per_box:24,
+         route_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:1000,route_net:800},
         ...Array.from({length:12},(_,i)=>({id:100+i,name:"Error QA "+i,photo:"https://cat.quillotana.cl/products/fail"+i+".webp",available:1})),
         {id:90,name:"Sin foto QA",photo:"https://cat.quillotana.cl/products/missing.webp",available:1},
         {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:1},
@@ -91,7 +93,7 @@ try {
     for(const width of widths){
       await page.setViewportSize({width,height:812})
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
-        [...document.querySelectorAll(".seller, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button")]
+        [...document.querySelectorAll(".seller, .order-layout, .order-bottom, .order-quick, .case-offer, .case-dialog[open], .case-options, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button")]
           .every(el=>!el.clientWidth||el.scrollWidth<=el.clientWidth+1)), "Overflow at "+width)
     }
   }
@@ -235,6 +237,43 @@ try {
   await page.locator(".order-clients button").filter({hasText:"QA Ruta"}).click()
   await page.getByText("Tu propuesta",{exact:true}).waitFor()
   assert.equal(await page.locator(".order-row").count(),0)
+  // This is the actual offline editor, including a second customer's local draft.
+  await page.getByLabel("Buscar producto para pedido").fill("Lager")
+  await page.locator(".order-find").getByRole("button",{name:"+ Caja × 24",exact:true}).click()
+  await page.getByRole("button",{name:"Ocultar productos"}).click()
+  await page.getByRole("button",{name:"Editar cantidad 7"}).click()
+  await page.getByLabel("Cajas de 24").fill("2")
+  await page.getByRole("button",{name:"Mostrar precio al cliente"}).click()
+  await page.locator(".order-quick").getByText("$990",{exact:true}).waitFor()
+  assert.doesNotMatch(await page.locator(".order-quick").innerText(),/rotación|BC|foco|gerencia/i)
+  await page.locator(".order-quick").getByText("Volver").click()
+  await page.getByRole("button",{name:"Actualizar cantidad"}).click()
+  const basketTotal=amount=>page.locator(".order-bottom").getByText(amount,{exact:true}).waitFor()
+  await basketTotal("$47.520")
+  const hint=page.locator(".case-offer")
+  await hint.getByText("1% → 2%").waitFor()
+  await page.getByLabel(/Revisé los descuentos/).check()
+  await fit([320,390,768,1024,1180])
+  await hint.getByRole("button",{name:"Comparar opciones"}).click()
+  const compare=page.locator(".case-dialog[open]")
+  await compare.getByText("Combina dos productos").waitFor()
+  assert.equal(await compare.locator("article").count(),2)
+  assert.doesNotMatch(await compare.innerText(),/rotación|BC|foco|gerencia|Prioridad QA/i)
+  await fit([320,768,1024])
+  await compare.getByRole("button",{name:"Sumar 2 cajas"}).last().click()
+  await basketTotal("$79.204")
+  assert.equal(await page.locator(".order-row").count(),2)
+  assert.equal(await page.getByLabel(/Revisé los descuentos/).isChecked(),false)
+  await page.getByRole("button",{name:"Deshacer",exact:true}).click()
+  await basketTotal("$47.520")
+  assert.equal(await page.locator(".order-row").count(),1)
+  await hint.getByRole("button",{name:"Comparar opciones"}).click()
+  await compare.getByRole("button",{name:"Sumar 2 cajas"}).first().click()
+  await basketTotal("$94.080")
+  assert.equal(await page.locator(".case-offer").count(),0)
+  await page.setViewportSize({width:375,height:812})
+  console.log("PASS offline tier comparison, case mix, item quote, undo, and seller cap")
+
   await page.getByRole("button",{name:"Cambiar cliente"}).click()
   await page.locator(".order-clients button").filter({hasText:"Cliente QA"}).click()
   await page.locator(".order-bottom").getByText("$18.652",{exact:true}).waitFor()
