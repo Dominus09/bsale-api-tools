@@ -599,3 +599,14 @@ test("Elegir un formato del historial arma una propuesta nueva sin modificar el 
  ctx.catalog.items[3].available=19
  assert.ok(guidedSelection({...ctx,startWith:4}).every(i=>i.product.id!==4))
 })
+
+import {pastedPhone,validPhone} from "./contact-phone.ts"
+test("Contacto chileno sin recortar números, extensiones ni teléfonos adicionales",()=>{
+ for(const n of ["912345678","221234567"])assert.ok(validPhone(n))
+ for(const n of ["","+56912345678","123456789","9123456789","91234567","9abcdefgh","91234 5678"])
+   assert.equal(validPhone(n),false)
+ for(const n of ["+56 9 1234 5678","56912345678","912345678","9-1234-5678"])
+   assert.equal(pastedPhone(n),"912345678")
+ for(const n of ["+569123456789","912345678 x1","cel 912345678","912345678 987654321"])
+   assert.equal(pastedPhone(n),null)
+})

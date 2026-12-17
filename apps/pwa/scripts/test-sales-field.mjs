@@ -52,6 +52,17 @@ try {
       if(path.endsWith("/today"))return Response.json(today())
       const coverage={closed:92,expected:180,recent_complete:false,comparison_complete:false}
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
+      if(path.endsWith("/contacts")){
+        const saved=JSON.parse(localStorage.getItem("savedContact")||"null")
+        return Response.json({seller:seller.code,items:[saved||{id:43,name:"QA Ruta",city:"Quellón",version:"a".repeat(64),seller:seller.code,
+          data:{phone:"",alternate:"",person:"",whatsapp:"none",verified:false,schedule:"",note:"",lat:-43.1,lon:-73.6}}]})
+      }
+      if(path.includes("/contacts/43/")){
+        const {seller,version,...data}=JSON.parse(init.body)
+        const saved={seller,id:43,name:"QA Ruta",version:"b".repeat(64),data,updated:date}
+        localStorage.setItem("savedContact",JSON.stringify(saved))
+        return Response.json(saved)
+      }
       if(path.endsWith("/clients"))return Response.json({date,coverage,items:[
         {client_id:42,display_name:client.display_name,rut:"765432103",city:client.city,no_geo:true,no_phone:false},
         {client_id:43,display_name:"QA Ruta",rut:"12345670K",city:"Quellón",no_geo:false,no_phone:true}
@@ -257,6 +268,26 @@ try {
   await page.getByRole("button",{name:"Sin teléfono",exact:true}).click()
   await page.getByText("Cliente QA",{exact:true}).waitFor({state:"detached"})
   await page.getByText("QA Ruta",{exact:true}).waitFor()
+  const book=page.locator(".completion")
+  await book.getByRole("button",{name:/Sin número/}).click()
+  await book.getByRole("button",{name:"Completar contacto"}).click()
+  const form=page.locator("dialog.contact-dialog")
+  const number=form.locator('input[type="tel"]').first()
+  await number.fill("912345678")
+  await form.getByRole("checkbox").check()
+  await number.press("End")
+  await number.press("9")
+  assert.equal(await number.inputValue(),"912345678")
+  assert.ok(await form.getByText("Guardar contacto").isDisabled())
+  await number.fill("923456789")
+  assert.ok(!await form.getByRole("checkbox").isChecked())
+  await form.getByRole("checkbox").check()
+  await form.getByLabel("Quién hace los pedidos").fill("Contacto QA")
+  await fit([320,390,834,375])
+  await form.getByText("Guardar contacto").click()
+  await book.getByText(/1 cambio local/).waitFor()
+  await book.getByRole("button",{name:/Sin número/}).click()
+  await page.getByText("No hay clientes en este filtro.").waitFor()
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#orders"]').click()
   await page.getByRole("button",{name:"Para ofrecer",exact:true}).click()
@@ -461,6 +492,8 @@ try {
   await page.reload()
   await page.getByText(/Registrado a las/).waitFor()
   assert.equal(await page.evaluate(()=>localStorage.getItem("writes")),"1")
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem("savedContact")||"null")?.data.phone==="923456789")
+  console.log("PASS verified phone, extra digit rejected and offline sync")
   console.log("PASS menu, prices, offline restart, persistence and reconnect")
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#orders"]').click()

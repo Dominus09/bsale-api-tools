@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import {ContactContext} from "./use-sales-contacts"
+import { useContext, useEffect, useRef, useState } from "react"
 import { getSalesCalls, recordSalesCall, type SalesCalls, type SalesAttentionStatus } from "@/lib/api"
 
 export function SalesCallList({onBack,online}:{onBack:()=>void;online:boolean}) {
@@ -50,7 +51,11 @@ export function SalesCallList({onBack,online}:{onBack:()=>void;online:boolean}) 
     } finally { lock.current=false; setBusy(false) }
   }
   const query=search.trim().toLowerCase()
-  const rows=list?.items.filter(c=>(!onlyPhone||c.phone_only)&&
+  const contacts=useContext(ContactContext)
+  const rows=list?.items.map(c=>{
+    const info=contacts?.byId.get(c.id)?.data
+    return info?{...c,phone:info.phone?"+56"+info.phone:null}:c
+  }).filter(c=>(!onlyPhone||c.phone_only)&&
     [c.name,c.city,c.phone,c.id].join(" ").toLowerCase().includes(query))??[]
   return <section className="card" style={{display:"grid",gap:12}}>
     <button className="btn btn-ghost" disabled={busy} onClick={onBack}>Volver a mi jornada</button>

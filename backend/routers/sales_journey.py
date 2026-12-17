@@ -239,3 +239,31 @@ def decide_discount(ticket: UUID, decision: Literal["approve", "reject"], respon
                     user: dict = Depends(require_management_access)):
     response.headers["Cache-Control"] = "private, no-store"
     return discounts.decide(publication_owner(user), ticket, decision == "approve")
+
+
+from backend.services import sales_contacts
+
+
+@router.get("/distribuidora/pwa/sales/contacts")
+def contact_directory(response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_contacts.directory(user)
+
+
+@router.put("/distribuidora/pwa/sales/contacts/{client}/{ticket}")
+def save_contact(client: int, ticket: UUID, body: sales_contacts.Edit,
+                 response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_contacts.update(user, client, ticket, body)
+
+
+@router.get("/distribuidora/sales-management/contacts")
+def contact_inbox(response: Response, user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_contacts.inbox(publication_owner(user))
+
+
+@router.post("/distribuidora/sales-management/contacts/{ticket}/processed")
+def process_contact(ticket: UUID, response: Response, user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_contacts.processed(publication_owner(user), ticket)
