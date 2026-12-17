@@ -477,6 +477,8 @@ def test_field_catalog_scope_and_freshness(service):
         assert all(pack["items"][0][key] is None for key in ("route_price","route_net","island_price","island_net"))
 
 def test_commercial_publications(service):
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("CREATE TABLE IF NOT EXISTS bsale_raw.stocks(company_id int,office_id int,variant_id int,quantity_available int,api_fetched_at timestamptz)")
     from backend.services import sales_publications as pub
     owner={"id":1}
     seller={"id":2}
@@ -507,7 +509,7 @@ def test_matrix_and_single_recovery(service):
         svc.assign_seller(owner,"vendedor_1",2,None)
     rules = dict(boxes=[2,4,7], bottles=[5,8,11], flour=[7], bonus=[1,2],
                  bonus_label="Complemento QA", bonus_cap=1, pack_cap=2, seller_cap=2,
-                 volume_label="Especial QA",volume_min=10,volume_rate=4,volume_enabled=True,
+                 volume_label="Sin acción",volume_min=1,volume_rate=1,volume_enabled=False,
                  recovery_enabled=True,recovery_days=40,recovery_rate=2)
     with pytest.raises(ValueError):
         pub.DiscountPolicy(**{**rules, "boxes":[2,2,7]})
@@ -577,7 +579,7 @@ def test_discount_approval_bound_to_actual_prices_seller_and_snapshot(service, m
     limits = list(range(1,11))
     rules = dict(boxes=limits,bottles=limits,flour=[4],bonus=[2]*9,bonus_label="Extra QA",
                  bonus_cap=6,pack_cap=8,seller_cap=6,volume_label="Especial QA",volume_min=84,volume_rate=12,
-                 volume_enabled=True,recovery_enabled=False,recovery_days=30,recovery_rate=2)
+                 volume_enabled=False,recovery_enabled=False,recovery_days=30,recovery_rate=2)
     strategy = pub.Strategy(title="Tramos QA",description="QA",starts_on=date_now,ends_on=date_now,
                             policy=rules,status="published")
     sid = pub.save_strategy(owner,strategy)["id"]
@@ -756,3 +758,42 @@ def test_contact_verification_and_review(service):
         cur.execute("UPDATE bsale.rutero SET phone='987654321' WHERE company_id=3 AND bsale_id=102")
     assert fetch()["data"]["phone"] == "912345678"
     assert fetch()["data"]["note"] == "QA"
+
+
+def test_commercial_dashboard_cut_and_distinct_customers():
+    from backend.services.sales_orders import dashboard
+    from datetime import datetime
+    now = datetime(2026, 12, 17, 15, 30)
+    def row(day, hour, seller, net):
+        at = datetime(2026, 12, day, hour)
+        return (1, net, 77, None, seller, at.date(), at)
+    rows = [row(17, 10, 80, 100), row(17, 11, 85, 300), row(17, 12, None, 15),
+            row(10, 14, 80, 250), row(10, 16, 80, 900), row(14, 9, 80, 200)]
+    day = dashboard(rows, now, False)
+    assert day["totals"] == dict(orders=2, net=400, customers=1)
+    assert day["previous"][-1] == 250 and day["excluded"] == 1
+    assert dashboard(rows, now, True)["trend"] == [200, 200, 200, 600]
+    assert dashboard([row(17, 10, 80, None)], now, False)["totals"]["net"] is None
+
+
+def test_separate_actions():
+    from backend.services.sales_publications import Action, Strategy, effective
+    from backend.services.sales_discount_requests import _group, DiscountPolicy
+    rules = dict(boxes=list(range(1,11)), bottles=list(range(1,11)), flour=[1], bonus=[1]*9,
+                 bonus_label="Extra QA", bonus_cap=1, pack_cap=8, seller_cap=8,
+                 volume_label="Sin acción",volume_min=1,volume_rate=1,volume_enabled=False,
+                 recovery_enabled=False,recovery_days=40,recovery_rate=2)
+    action = dict(variant=321, minimum=10, rate=9)
+    args = dict(title="Test", description="QA", starts_on=DAY, ends_on=DAY)
+    with pytest.raises(ValueError):
+        Strategy(**args, policy=rules, action=action)
+    with pytest.raises(ValueError):
+        Strategy(**args, policy={**rules,"volume_enabled":True})
+    with pytest.raises(ValueError):
+        Action(**{**action,"rate":11})
+    data = effective(rules, dict(**action, box=24, label="QA 330 cc"))
+    assert not rules["volume_enabled"] and data["volume_rate"] == 9
+    policy = DiscountPolicy(**rules).model_copy(update=data)
+    row = dict(id=321,name="Lager QA",category="Cervezas",description="330 cc",units_per_box=24)
+    assert _group(row,policy) == ("volume",24)
+    assert _group(dict(row,id=322),policy) == ("boxes",24)

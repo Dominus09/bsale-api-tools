@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.services import sales_journey as journey
 from backend.services.sales_client_tools import CITY, NAME
-from backend.services.sales_publications import connection, DiscountPolicy
+from backend.services.sales_publications import connection, DiscountPolicy, effective
 
 
 class Item(BaseModel):
@@ -102,7 +102,10 @@ def _group(row, p):
             return "packs", 1
         return None, 0
     key, size, n = _format(p.volume_label)
-    if p.volume_enabled and name == key and size and size == _ml(text):
+    variant = getattr(p, "volume_variant", None)
+    if variant and row.get("id") == variant:
+        return ("volume", box) if box == p.volume_box else (None, 0)
+    if not variant and p.volume_enabled and name == key and size and size == _ml(text):
         if (n and n == box and (not sec or int(sec[1]) == n) and not re.search(r"(?:x|×)\s*\d+|\+", text)
                 and not re.sub(r"\b(?:desechable|botella|cc|ml|sec|\d+)\b", "", _words(desc)).strip()):
             return "volume", n
@@ -145,12 +148,12 @@ def _calculate(items, products, p):
 
     boxes = tier(counts["boxes"]+counts["packs"]+counts["volume"], p.boxes)
     special = p.volume_enabled and counts["volume"] >= p.volume_min
-    rates = {"boxes": boxes, "packs": min(8, p.pack_cap, boxes), "volume": p.volume_rate if special else boxes,
+    rates = {"boxes": boxes, "packs": min(8, p.pack_cap, boxes), "volume": max(p.volume_rate, boxes) if special else boxes,
              "bottles": tier(counts["bottles"], p.bottles)}
     lines = []
     for item, row, group, eligible in entries:
         requested = rates.get(group, 0) if eligible else 0
-        exempt = group == "volume" and special and requested not in (9, 10)
+        exempt = group == "volume" and special and requested == p.volume_rate and requested not in (9, 10)
         authorized = requested if exempt else min(requested, 8)
         if (not exempt and requested > 10) or (item.eligible, item.rate, item.requested) != (eligible, authorized, requested):
             _conflict()
@@ -182,13 +185,18 @@ def _snapshot(cur, actor, code, body):
     if (_fold(customer["city"]) == "melinka") != body.island:
         _conflict()
     cur.execute("""SELECT policy FROM sales.strategies WHERE id=%s AND revision=%s AND status='published'
-                AND %s BETWEEN starts_on AND ends_on AND policy IS NOT NULL
+                AND %s BETWEEN starts_on AND ends_on AND policy->>'seller_cap' IS NOT NULL
                 AND (cardinality(seller_codes)=0 OR %s=ANY(seller_codes)) FOR SHARE""",
                 (body.strategy_id, body.revision, body.day, code))
     strategy = cur.fetchone()
     if not strategy:
         _conflict()
-    policy = DiscountPolicy.model_validate(strategy["policy"])
+    cur.execute("""SELECT policy->'action' AS action FROM sales.strategies WHERE status='published'
+                AND policy ? 'action' AND %s BETWEEN starts_on AND ends_on
+                AND (cardinality(seller_codes)=0 OR %s=ANY(seller_codes)) FOR SHARE""", (body.day,code))
+    action = cur.fetchone()
+    policy = DiscountPolicy.model_validate(strategy["policy"]).model_copy(
+        update=effective(strategy["policy"], action and action["action"]))
     cur.execute("""SELECT v.bsale_id AS id,p.name,v.description,v.code,t.name AS category,v.units_per_box,
             vp.variant_value_with_taxes AS price,vp.variant_value AS net,s.quantity_available AS stock
         FROM bsale.variants v

@@ -1,6 +1,7 @@
 """Read the existing BC order mirror. No new Bsale calls or order writes."""
 from contextlib import closing
-from datetime import timedelta
+from datetime import timedelta, datetime
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from psycopg2 import Error as PgError
@@ -9,9 +10,9 @@ from backend.services import sales_journey as j
 # Operational route codes, never PWA account IDs. Unmapped routes fail closed.
 SELLERS = {"vendedor_1": 85, "vendedor_2": 80, "vendedor_3": 59, "vendedor_4": 89}
 
-ORDERS = """
+_QUERY = """
 WITH daily AS (
- SELECT d.document_id,d.number,d.net_amount,d.client_id,d.last_synced_at,d.seller_id,
+ SELECT {dates}d.document_id,d.number,d.net_amount,d.client_id,d.last_synced_at,d.seller_id,
         count(*) OVER (PARTITION BY d.number) AS copies
  FROM distribuidora.documents d
  WHERE d.company_id=3 AND d.office_id=1 AND d.document_type_id=33
@@ -19,14 +20,23 @@ WITH daily AS (
 )
 SELECT d.number,d.net_amount,d.client_id,d.last_synced_at,
        CASE WHEN d.number IS NOT NULL AND d.copies=1 AND count(DISTINCT s.seller_id)=1
-             AND min(s.seller_id)=d.seller_id THEN d.seller_id END AS attributed
+             AND min(s.seller_id)=d.seller_id THEN d.seller_id END AS attributed{fields}
 FROM daily d LEFT JOIN distribuidora.document_sellers s USING(document_id)
-GROUP BY d.document_id,d.number,d.net_amount,d.client_id,d.last_synced_at,d.seller_id,d.copies
+GROUP BY {groups}d.document_id,d.number,d.net_amount,d.client_id,d.last_synced_at,d.seller_id,d.copies
 ORDER BY d.number DESC
 """
 
 
-def report(user, *, management=False):
+ORDERS = _QUERY.format(dates="", fields="", groups="")
+TREND = _QUERY.format(
+    dates="""d.emission_date::date AS day,
+    CASE WHEN d.raw_data->>'generationDate' ~ '^[0-9]{10}$'
+         THEN to_timestamp((d.raw_data->>'generationDate')::bigint) AT TIME ZONE 'America/Santiago'
+    END AS generated,""",
+    fields=",d.day,d.generated", groups="d.day,d.generated,")
+
+
+def report(user, *, management=False, period=None):
     day = j.today()
     try:
         with closing(j.get_connection()) as conn, conn.cursor() as cur:
@@ -40,6 +50,11 @@ def report(user, *, management=False):
                 if not link or link[0] not in SELLERS:
                     raise HTTPException(403, "Falta vinculación comercial.")
                 codes = {link[0]: SELLERS[link[0]]}
+            if management and period:
+                now = datetime.now(ZoneInfo("America/Santiago"))
+                start = now.date() - timedelta(days=7 + (now.weekday() if period == "week" else 0))
+                cur.execute(TREND, (start, now.date() + timedelta(days=1)))
+                return dashboard(cur.fetchall(), now, period == "week")
             cur.execute(ORDERS, (day, day + timedelta(days=1)))
             rows = cur.fetchall()
             result = {"date": day, "items": []}
@@ -59,3 +74,35 @@ def report(user, *, management=False):
             return result
     except PgError:
         raise HTTPException(503, "Órdenes no disponibles. La ruta sigue activa.") from None
+
+
+def metrics(rows):
+    return dict(orders=len(rows), customers=len({r[2] for r in rows if r[2]}),
+                net=sum(r[1] for r in rows) if all(r[1] is not None for r in rows) else None)
+
+
+def dashboard(rows, now, weekly):
+    day = now.date()
+    start = day - timedelta(days=day.weekday() if weekly else 0)
+    valid = [r for r in rows if r[4] in SELLERS.values()]
+    current = [r for r in valid if start <= r[5] <= day]
+    previous = [r for r in valid if start-timedelta(days=7) <= r[5] <= day-timedelta(days=7)]
+    complete = all(r[6] and r[6].date() == r[5] for r in current+previous)
+    prior_day = day-timedelta(days=7)
+    if complete:
+        previous = [r for r in previous if r[5] < prior_day or r[6].time() <= now.time()]
+
+    def series(group, first):
+        if not weekly and not complete:
+            return []
+        def bucket(r):
+            return (r[5]-first).days if weekly else r[6].hour
+        return [metrics([r for r in group if bucket(r) <= i])["net"]
+                for i in range((day.weekday() if weekly else now.hour)+1)]
+
+    return dict(date=day, cut=now.strftime("%H:%M"), complete=complete,
+                excluded=sum(start <= r[5] <= day and r[4] not in SELLERS.values() for r in rows),
+                totals=metrics(current), trend=series(current, start),
+                previous=series(previous, start-timedelta(days=7)) if complete and previous else [],
+                items=[dict(code=code, **metrics([r for r in current if r[4] == seller]))
+                       for code, seller in SELLERS.items()])

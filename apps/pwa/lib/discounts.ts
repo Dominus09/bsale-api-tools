@@ -1,6 +1,7 @@
 export type DiscountPolicy={
   boxes:number[];bottles:number[];flour:number[];bonus:number[]
   bonus_label:string;bonus_cap:number;pack_cap:number;seller_cap:number
+  volume_variant?:number;volume_box?:number
   volume_label:string;volume_min:number;volume_rate:number;volume_enabled:boolean
   recovery_days:number;recovery_rate:number;recovery_enabled:boolean
 }
@@ -31,7 +32,7 @@ export function simulate(p:DiscountPolicy,c:Counts){
   const lines=[
     line("boxes","Cajas generales",c.boxes,boxes.rate),
     line("packs","Maletas",c.packs,Math.min(8,p.pack_cap,boxes.rate)),
-    line("volume",p.volume_label,c.volume,special?p.volume_rate:boxes.rate,special),
+    line("volume",p.volume_label,c.volume,special?Math.max(p.volume_rate,boxes.rate):boxes.rate,special&&p.volume_rate>=boxes.rate),
     line("bottles","Licores y vinos",c.bottles,bottles.rate),
     line("flour","Harinas",c.flour,flour.rate)
   ].filter(x=>x.count>0)

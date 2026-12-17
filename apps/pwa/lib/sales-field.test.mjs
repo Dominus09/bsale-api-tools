@@ -610,3 +610,19 @@ test("Contacto chileno sin recortar números, extensiones ni teléfonos adiciona
  for(const n of ["+569123456789","912345678 x1","cel 912345678","912345678 987654321"])
    assert.equal(pastedPhone(n),null)
 })
+
+test("Acción por variante independiente, mejor tramo sin acumular y revisión de factura",()=>{
+  const policy={...rules,volume_variant:300,volume_box:24,volume_rate:3,volume_min:2,
+    bonus_label:"Extra QA",seller_cap:8,boxes:[1,2,3,4,5,6,7,8,9,10]}
+  const product={id:300,name:"Lager QA",description:"330 cc",category:"Cervezas",units_per_box:24}
+  assert.equal(productLine(product,policy),"volume")
+  assert.equal(productLine({...product,id:301},policy),"boxes")
+  assert.equal(productLine({...product,units_per_box:12},policy),null)
+  assert.equal(productLine({...product,category:"Oferta"},policy),null)
+  assert.equal(quote({volume:2},policy).lines[0].authorized,3)
+  assert.equal(quote({volume:5},policy).lines[0].authorized,5)
+  for(const volume_rate of [9,10]){
+    const line=quote({volume:2},{...policy,volume_rate}).lines[0]
+    assert.deepEqual([line.authorized,line.rate,line.manager],[8,volume_rate,true])
+  }
+})
