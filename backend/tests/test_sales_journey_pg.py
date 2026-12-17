@@ -242,6 +242,8 @@ def test_simple_attention_and_client_tools(service,monkeypatch):
     assert len(profile["recent_purchases"])==3
     assert profile["stats"]["net_30d"]==-1000 and profile["stats"]["purchases_30d"]==0
     assert profile["habitual"][0]["units"]==18
+    assert profile["buying_signals"][0]["purchases"]==2
+    assert all("receipts" not in row for key in ("buying_signals","habitual","not_recent") for row in profile[key])
     assert profile["coverage"]["closed"]==91
     assert profile["source"]=="bsale_raw.documents"
     stats=crm.profile(seller,102)["stats"]
@@ -664,3 +666,40 @@ def test_invoice_tier_recalculated_per_format():
     rows[2]["stock"]=24
     with pytest.raises(HTTPException):
         _calculate(items,rows,policy)
+
+
+def test_client_links_require_repeated_baskets_and_strip_invoice_ids():
+    from backend.services.sales_client_tools import _buying_signals
+    products = [
+        dict(variant_id=i, receipts=ids, last_purchase="2026-12-09", purchases=len(ids),
+             last_paid=100, last_units=10, typical_units=10, interval_days=None)
+        for i, ids in [(1, [10, 11, 12]), (2, [10, 11]), (3, [12])]
+    ]
+    result = _buying_signals(products)
+    assert result[0]["linked"] == [{"variant": 2, "together": 2}]
+    assert result[1]["linked"] == [{"variant": 1, "together": 2}]
+    assert "linked" not in result[2]
+    assert all("receipts" not in row for row in products + result)
+
+
+def test_route_fallback_and_affinity_ignore_ubiquitous_products():
+    from backend.services.sales_commercial import _aggregate_markets
+    rows = [
+        dict(client_id=i, city=f"city-{i % 3}", emission_date=day,
+             variants=[1, 2, 3] if i < 3 else [1, 4])
+        for i in range(9) for day in [1, 2]
+    ]
+    result = _aggregate_markets(rows)
+    assert all(r["city"] == "" and "client_id" not in r for r in result)
+    assert {(r["anchor"], r["variant"]) for r in result if "anchor" in r} == {(2, 3), (3, 2)}
+    assert all(r["repeat"] == r["buyers"] for r in result if "stores" in r)
+    assert not _aggregate_markets(rows[:8])
+
+
+def test_market_counts_distinct_clients_and_days():
+    from backend.services.sales_commercial import _aggregate_markets
+    rows = [dict(client_id=i, city="city", emission_date=1, variants=[2, 3] if i < 2 else [2])
+            for i in range(5)]
+    result = _aggregate_markets(rows * 3)
+    assert {r["city"] for r in result} == {"city", ""}
+    assert all(r["variant"] == 2 and r["buyers"] == 5 and r["repeat"] == 0 for r in result)

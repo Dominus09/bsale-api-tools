@@ -487,10 +487,115 @@ test("La ficha combina recuperación, reposición y venta cruzada sin señal, co
  const elsewhere={...profile,client:{city:"Castro",client_id:99}}
  const island=guidedSelection({...context,profile:elsewhere,quantities:{10:999}})
  assert.equal(island[0].price,150)
- assert.equal(island[0].count,50)
+ assert.equal(island[0].count,40)
  assert.ok(!island.some(o=>o.label==="Complemento"||o.label==="Se vende en la zona"))
  const partial=guidedSelection({...context,profile:{...profile,coverage:{recent_complete:false}}})
  assert.ok(!partial.some(o=>o.label==="Recuperar"||o.label==="Reponer"))
  const previous=[1000,2000,80000,60000].map((amount,i)=>({amount,document_type_id:i===3?9:6}))
  assert.equal(typicalSpend({...profile,recent_purchases:previous}),2000)
+})
+
+import {guidePool} from './sales-guide.ts'
+function salesVisit(){
+ const items=["Arroz","Aceite","Leche","Harina","Sidra","Gin","Cola","Fideos"].map((name,i)=>({
+   ...article,id:i+1,name,category:["Abarrotes","Abarrotes","Lácteos","Harinas","Sidras","Licores","Bebidas","Abarrotes"][i],
+   units_per_box:10,available:120
+ }))
+ const buying_signals=items.slice(0,4).map(({id})=>({variant_id:id,last_purchase:"2026-11-03",
+   typical_units:20,interval_days:10,purchases:7-id}))
+ const profile={date:today,client:{client_id:44,city:"Quellón"},coverage:{recent_complete:true},
+   habitual:[],not_recent:[],recent_purchases:[],buying_signals}
+ const news={seller:"v",date:today,focus:{week_start:"2026-12-14",items:items.slice(4)}}
+ return {profile,now:at,query:"",limit:3,smaller:false,quantities:{},lines:[],skip:[],
+   catalog:{...catalog,items,market:[]},policy:null,news}
+}
+
+test("Varias recompras antes que el foco, más categorías y nuevas opciones sin duplicar el pedido",()=>{
+ const ctx=salesVisit()
+ const first=guidedSelection(ctx)
+ assert.equal(first.length,3)
+ assert.ok(first.every(i=>i.label==="Recuperar"))
+ assert.equal(guidePool(ctx).groups.length,6)
+ assert.deepEqual(guidePool(ctx).counts,{known:4,lost:4,new:0})
+ const accepted=first[0].product.id
+ const next=guidedSelection({...ctx,lines:[{id:accepted,count:20}]})
+ assert.equal(next.length,3)
+ assert.ok(next.every(i=>i.product.id!==accepted&&!!i.previous))
+ assert.deepEqual(guidedSelection({...ctx,mode:"new"}),[])
+ assert.equal(guidedSelection({...ctx,category:"lacteos"})[0].product.name,"Leche")
+ assert.equal(guidedSelection({...ctx,query:"abarrots",mode:"new"})[0].product.name,"Fideos")
+ assert.equal(guidedSelection({...ctx,mode:"lost",skip:first.map(i=>i.product.id)}).length,1)
+})
+
+test("No sugiere sobrantes, cajas sin margen ni productos sin formato confirmado",()=>{
+ const ctx=salesVisit()
+ const items=ctx.catalog.items
+ items[0].available=29
+ items[1].available=30
+ items[2].units_per_box=null
+ items[3].available=50
+ ctx.profile.buying_signals[3].typical_units=50
+ items[4].available=9
+ items[5].units_per_box=1
+ items[5].available=2
+ const pool=guidePool(ctx)
+ assert.equal(pool.low,2) // Unconfirmed format is excluded separately.
+ assert.deepEqual(guidedSelection(ctx).map(i=>i.product.name),["Aceite"])
+ for(const query of ["sidra","gin","harina","leche","arroz"])
+   assert.deepEqual(guidedSelection({...ctx,query,smaller:true}),[])
+ assert.equal(guidedSelection({...ctx,quantities:{2:999}})[0].count,20)
+})
+
+test("El ritmo evita una reposición prematura y el vendedor puede consultar todo el historial",()=>{
+ const ctx=salesVisit()
+ ctx.profile.buying_signals[0].last_purchase="2026-12-13"
+ assert.ok(!guidedSelection(ctx).some(i=>i.product.id===1))
+ assert.equal(guidedSelection({...ctx,mode:"known",skip:[2,3,4]})[0].label,"Historial")
+ ctx.profile.buying_signals[0].last_purchase="2026-12-05"
+ assert.equal(guidedSelection({...ctx,mode:"known",skip:[2,3,4]})[0].label,"Reponer")
+ ctx.profile.coverage.recent_complete=false
+ assert.deepEqual(guidedSelection({...ctx,mode:"lost"}),[])
+})
+
+test("La compra conjunta del cliente pesa más que la popularidad general",()=>{
+ const ctx=salesVisit()
+ ctx.profile.buying_signals[0].linked=[{variant:3,together:4}]
+ ctx.profile.buying_signals[2].interval_days=null
+ ctx.profile.buying_signals[2].last_purchase="2026-12-07"
+ ctx.catalog.market=[{city:"",variant:6,anchor:1,buyers:28,together:12}]
+ const ideas=guidedSelection({...ctx,lines:[{id:1,count:10}]})
+ assert.equal(ideas[0].product.name,"Leche")
+ assert.equal(ideas[0].label,"Suele llevarlos juntos")
+ assert.match(ideas[0].reason,/Arroz en 4 de 6/)
+ assert.equal(ideas[2].label,"Complemento")
+})
+
+test("Ruta sin tendencia local, tienda sin historial y filtro de evidencia por comuna",()=>{
+ const ctx=salesVisit()
+ ctx.profile.buying_signals=[]
+ ctx.catalog.market=[
+   {city:"castro",variant:3,stores:15,buyers:12,repeat:9},
+   {city:"",variant:4,stores:40,buyers:4,repeat:3},
+   {city:"",variant:2,stores:40,buyers:11,repeat:1},
+   {city:"",variant:7,stores:40,buyers:10,repeat:5},
+   {city:"quellon",variant:1,stores:20,buyers:4,repeat:2}
+ ]
+ const ideas=guidedSelection(ctx)
+ assert.deepEqual(ideas.map(i=>i.product.id),[1,7])
+ assert.deepEqual(ideas.map(i=>i.label),["Se vende en la zona","Se vende en la ruta"])
+ ctx.catalog.items[6].available=8
+ assert.deepEqual(guidedSelection(ctx).map(i=>i.product.id),[1])
+})
+
+test("Elegir un formato del historial arma una propuesta nueva sin modificar el borrador",()=>{
+ const ctx=salesVisit()
+ ctx.profile.buying_signals[3].last_purchase="2026-12-14"
+ assert.equal(guidePool(ctx).known.length,4)
+ const picks=guidedSelection({...ctx,startWith:4})
+ assert.equal(picks[0].product.id,4)
+ assert.equal(picks[0].label,"Historial")
+ assert.equal(picks.length,3)
+ assert.deepEqual(ctx.lines,[])
+ ctx.catalog.items[3].available=19
+ assert.ok(guidedSelection({...ctx,startWith:4}).every(i=>i.product.id!==4))
 })

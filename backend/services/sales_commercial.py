@@ -171,7 +171,10 @@ def _market_signals(cur, day, code):
 
 def _aggregate_markets(receipts):
     markets = defaultdict(list)
+    # All receipts already belong to the logged-in seller's active portfolio.
+    # A blank city denotes aggregate route evidence, never a second city.
     for row in receipts:
+        markets[""].append(row)
         if row["city"]:
             markets[row["city"]].append(row)
     result = []
@@ -196,13 +199,20 @@ def _aggregate_markets(receipts):
             if count >= 3:
                 result.append(dict(city=city, variant=variant, buyers=count,
                                    repeat=repeat[variant], stores=stores))
+        links = defaultdict(list)
         for (left, right), clients in together.items():
             if len(clients) < 3:
                 continue
             for anchor, other in ((left,right), (right,left)):
-                if len(clients)*2 >= buyers[anchor]:
-                    result.append(dict(city=city, anchor=anchor, variant=other,
-                                       together=len(clients), buyers=buyers[anchor]))
+                # Avoid recommending a ubiquitous SKU with everything. Require
+                # both 20% support among buyers and lift >= 1.2 over baseline.
+                hits = len(clients)
+                if hits*5 >= buyers[anchor] and hits*stores*5 >= buyers[anchor]*buyers[other]*6:
+                    links[anchor].append((hits, other))
+        for anchor, matches in links.items():
+            for hits, other in sorted(matches, reverse=True)[:6]:
+                result.append(dict(city=city, anchor=anchor, variant=other,
+                                   together=hits, buyers=buyers[anchor]))
     return result
 
 

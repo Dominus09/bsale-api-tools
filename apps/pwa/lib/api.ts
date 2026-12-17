@@ -1012,6 +1012,7 @@ export type SalesCoverage={comparison_complete:boolean;closed:number;expected:nu
 export type SalesPortfolio={coverage:SalesCoverage;items:SalesPortfolioClient[];has_more:boolean;offset:number;date:string;history_from:string;source:string;recovery_days:number}
 export type SalesProductHistory={photo?:string|null;units_per_box?:number|null;available?:number|null;price_gross?:number|null;variant_id:number;product_name:string|null;product_type:string|null;variant:string|null;sku:string|null;purchases:number;units:number|string;last_purchase:string}
 export type BuyingSignal = {
+  linked?:{variant:number; together:number}[]
   variant_id:number
   purchases:number
   last_purchase:string

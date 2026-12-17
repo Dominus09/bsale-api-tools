@@ -4,8 +4,10 @@ No fixed sales-person IDs, inferred identity, costs/margins, RAW payload or sale
 The assigned active portfolio is the authorization boundary, including phone-only clients.
 Purchase history follows the customer (not the historical invoice seller).
 """
+from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 from datetime import timedelta
+from itertools import combinations
 import re
 from fastapi import HTTPException
 from psycopg2 import Error as PgError
@@ -123,6 +125,32 @@ def portfolio(user,mode="all",q="",offset=0,sort="oldest"):
         return {"items":rows[:100],"has_more":len(rows)>100,"offset":offset,"date":day,
                 "coverage":cov,"history_from":start,"source":SOURCE,"recovery_days":RECOVERY_DAYS}
 
+def _buying_signals(products):
+    """Keep invoice identifiers inside the service. Only pass repeated combinations."""
+    baskets = defaultdict(list)
+    for row in products:
+        for receipt in row.pop("receipts"):
+            baskets[receipt].append(row["variant_id"])
+    pairs = defaultdict(Counter)
+    for basket in baskets.values():
+        if len(basket) <= 60:
+            for left, right in combinations(sorted(basket), 2):
+                pairs[left][right] += 1
+                pairs[right][left] += 1
+    signals = []
+    for row in products:
+        signal = {key: row[key] for key in (
+            "variant_id", "last_purchase", "purchases", "last_paid", "last_units",
+            "typical_units", "interval_days"
+        )}
+        linked = [dict(variant=variant, together=count)
+                  for variant, count in pairs[row["variant_id"]].most_common(6) if count >= 2]
+        if linked:
+            signal["linked"] = linked
+        signals.append(signal)
+    return signals
+
+
 def profile(user,client_id):
     with client_scope(user) as (conn,code,day),conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(f"""SELECT r.bsale_id AS client_id,{NAME} AS display_name,{CITY} AS city,
@@ -167,7 +195,7 @@ def profile(user,client_id):
             ) AS gap FROM purchases
         ), lines AS (
             SELECT variant_id, MAX(history_label) AS history_label, MAX(history_code) AS history_code,
-                   COUNT(*) AS purchases, SUM(quantity) AS units, MAX(emission_date) AS last_purchase,
+                   array_agg(bsale_id) AS receipts, COUNT(*) AS purchases, SUM(quantity) AS units, MAX(emission_date) AS last_purchase,
                    (array_agg(quantity ORDER BY emission_date DESC,bsale_id DESC))[1] AS last_units,
                    (array_agg(paid ORDER BY emission_date DESC,bsale_id DESC))[1] AS last_paid,
                    percentile_disc(0.5) WITHIN GROUP (ORDER BY quantity) AS typical_units,
@@ -187,10 +215,7 @@ def profile(user,client_id):
         SELECT * FROM enriched ORDER BY purchases DESC,units DESC,variant_id""",(client_id,start,day))
         products=[dict(r) for r in cur.fetchall()]
         # The guide also needs less frequent purchases outside the top ten.
-        signals = [{key: row[key] for key in (
-            "variant_id", "last_purchase", "purchases", "last_paid", "last_units",
-            "typical_units", "interval_days"
-        )} for row in products]
+        signals = _buying_signals(products)
         products = products[:30]
         if products:
             cur.execute("SELECT to_regclass('bsale.catalog_view') IS NOT NULL AS ready")
