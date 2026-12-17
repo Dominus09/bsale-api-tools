@@ -1011,7 +1011,19 @@ export type SalesPortfolioClient=SalesClientStats&{client_id:number;display_name
 export type SalesCoverage={comparison_complete:boolean;closed:number;expected:number;recent_complete:boolean}
 export type SalesPortfolio={coverage:SalesCoverage;items:SalesPortfolioClient[];has_more:boolean;offset:number;date:string;history_from:string;source:string;recovery_days:number}
 export type SalesProductHistory={photo?:string|null;units_per_box?:number|null;available?:number|null;price_gross?:number|null;variant_id:number;product_name:string|null;product_type:string|null;variant:string|null;sku:string|null;purchases:number;units:number|string;last_purchase:string}
-export type SalesClientProfile={history?:{day:string;channel:string;status:string;reason:string|null;note:string|null}[];coverage:SalesCoverage;client:{client_id:number;display_name:string;city:string|null;phone:string|null;observations:string|null};stats:SalesClientStats;recent_purchases:{purchase_date:string;document_type_id:number;number:number|null;amount:number|string;net:number|string|null}[];habitual:SalesProductHistory[];not_recent:SalesProductHistory[];date:string;history_from:string;source:string}
+export type BuyingSignal = {
+  variant_id:number
+  purchases:number
+  last_purchase:string
+  last_paid?:number|null
+  interval_days?:number|null
+  typical_units?:number|null
+  last_units?:number|null
+}
+export type MarketSignal = {city:string; variant:number; buyers:number} & (
+  {anchor:number; together:number} | {stores:number; repeat:number}
+)
+export type SalesClientProfile={buying_signals?:BuyingSignal[];history?:{day:string;channel:string;status:string;reason:string|null;note:string|null}[];coverage:SalesCoverage;client:{client_id:number;display_name:string;city:string|null;phone:string|null;observations:string|null};stats:SalesClientStats;recent_purchases:{purchase_date:string;document_type_id:number;number:number|null;amount:number|string;net:number|string|null}[];habitual:SalesProductHistory[];not_recent:SalesProductHistory[];date:string;history_from:string;source:string}
 export function getSalesPortfolio(mode:"all"|"inactive"|"no_history"|"no_geo"|"no_phone",q:string,offset:number,signal?:AbortSignal,sort="oldest"){
   return apiFetch<SalesPortfolio>("/distribuidora/pwa/sales/clients?"+new URLSearchParams({sort,mode,q,offset:String(offset)}),{cache:"no-store",signal})
 }
@@ -1058,7 +1070,7 @@ export type FieldProduct=SalesCatalog["items"][number]&{
   rotation?:"idle"|"slow"
   route_at?:string|null; island_at?:string|null; bar_code:string|null; route_net:number|null; island_price:number|null; island_net:number|null
 }
-export type FieldCatalog={price_source?:string;seller:string;date:string;melinka:number[];items:FieldProduct[]}
+export type FieldCatalog={market?:MarketSignal[];price_source?:string;seller:string;date:string;melinka:number[];items:FieldProduct[]}
 export function getFieldCatalog(signal:AbortSignal){
   return apiFetch<FieldCatalog>("/distribuidora/pwa/sales/field-catalog",{signal,cache:"no-store"})
 }

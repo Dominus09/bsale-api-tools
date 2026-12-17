@@ -455,3 +455,42 @@ test("La excepción de factura solo eleva líneas elegibles del 9% y 10% en este
  assert.equal(quote({volume:5},{...policy,volume_rate:10}).lines[0].authorized,8)
  assert.equal(quote({volume:5},{...policy,volume_rate:12}).lines[0].authorized,12)
 })
+
+import {guidedSelection,typicalSpend} from './sales-guide.ts'
+test("La ficha combina recuperación, reposición y venta cruzada sin señal, con precio y stock del local",()=>{
+ const groceries=["Arroz","Aceite","Espirales","Salsa"].map((name,index)=>({
+   ...article,name,category:"ABARROTES",id:index+10,units_per_box:10,available:index===3?0:50
+ }))
+ const market=[
+   {city:"quellón",variant:12,anchor:10,buyers:17,together:12},
+   {city:"quellón",variant:12,stores:24,buyers:18,repeat:14}
+ ]
+ const profile={
+   date:today,client:{client_id:8,city:"Quellón"},coverage:{recent_complete:true},
+   habitual:[],not_recent:[],recent_purchases:[],
+   buying_signals:[
+     {variant_id:10,last_purchase:"2026-10-31",interval_days:14,typical_units:20,purchases:4,last_paid:119},
+     {variant_id:11,last_purchase:"2026-12-02",interval_days:14,typical_units:20,purchases:3}
+   ]
+ }
+ const context={profile,now:at,query:"abarrots",limit:3,smaller:false,quantities:{},lines:[],skip:[],
+   catalog:{...catalog,items:[article,...groceries],market},policy:qaRules,news:null}
+ const options=guidedSelection(context)
+ assert.deepEqual(options.map(o=>o.label),["Recuperar","Reponer","Complemento"])
+ assert.deepEqual(options.map(o=>o.count),[20,20,10])
+ assert.equal(options[0].price,100)
+ assert.equal(options[0].previous.last_paid,119)
+ assert.deepEqual(guidedSelection({...context,smaller:true}).map(o=>o.count),[10,10,10])
+ assert.deepEqual(guidedSelection({...context,now:at+7200001}),[])
+ const changed=guidedSelection({...context,skip:[10],lines:[{id:11,count:10}]})
+ assert.deepEqual(changed.map(o=>o.label),["Se vende en la zona"])
+ const elsewhere={...profile,client:{city:"Castro",client_id:99}}
+ const island=guidedSelection({...context,profile:elsewhere,quantities:{10:999}})
+ assert.equal(island[0].price,150)
+ assert.equal(island[0].count,50)
+ assert.ok(!island.some(o=>o.label==="Complemento"||o.label==="Se vende en la zona"))
+ const partial=guidedSelection({...context,profile:{...profile,coverage:{recent_complete:false}}})
+ assert.ok(!partial.some(o=>o.label==="Recuperar"||o.label==="Reponer"))
+ const previous=[1000,2000,80000,60000].map((amount,i)=>({amount,document_type_id:i===3?9:6}))
+ assert.equal(typicalSpend({...profile,recent_purchases:previous}),2000)
+})
