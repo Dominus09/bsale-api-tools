@@ -37,6 +37,10 @@ export default function CompanySelectorPage() {
     localStorage.setItem("company_id", company.company_id.toString())
     localStorage.setItem("company_name", company.name)
     const user = { role: localStorage.getItem("role"), email: localStorage.getItem("email") }
+    if (new URLSearchParams(window.location.search).get("from") === "maestro") {
+      window.location.replace("/distribuidora/maestro-logistico")
+      return
+    }
     router.push(preferredHomePath(company.company_id, user))
   }
 

@@ -15,8 +15,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export function getPalletData(ids: string, signal: AbortSignal) {
   return request<PalletPage>("/pallets?ids=" + encodeURIComponent(ids), { signal })
 }
-export function getPalletStats(signal: AbortSignal) {
-  return request<PalletStats>("/pallets/stats", { signal })
+export function getPalletStats(signal: AbortSignal, companyId?: number) {
+  return request<PalletStats>("/pallets/stats" + (companyId ? "?company_id="+companyId : ""), { signal })
 }
 export function patchPalletBoxes(id: number, boxes_per_pallet: number | null) {
   return request<ProductPalletData>("/id/" + id + "/pallet", { method: "PATCH", body: JSON.stringify({ boxes_per_pallet }) })
