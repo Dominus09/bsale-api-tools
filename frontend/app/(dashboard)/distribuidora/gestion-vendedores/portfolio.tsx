@@ -8,9 +8,9 @@ import {ContactInbox} from "./contact-inbox"
 type Seller={code:string;name:string}
 type Row={id:number;name:string;rut:string|null;city:string|null;phone:string;verified:boolean;geo:boolean;pending:boolean;seller:string;days:number|null;last:string|null;net:number|null}
 type Coverage={closed:number;expected:number;recent_complete:boolean}
-type Product={variant_id:number;product_type:string;product_name:string;variant:string;sku:string;last_units:number;last_paid:number|null;last_purchase:string}
+type Product={price_gross?:number|null;available?:number|null;variant_id:number;product_type:string;product_name:string;variant:string;sku:string;last_units:number;last_paid:number|null;last_purchase:string}
 type Profile={
-  client:{display_name:string;city:string;rut:string;observations:string;updated:string;pending:boolean;seller:string;contact:{
+  client:{address:string;dia_atencion:string;dia_extra:string;tipo_atencion:string;display_name:string;city:string;rut:string;observations:string;updated:string;pending:boolean;seller:string;contact:{
     phone:string;alternate:string;person:string;schedule:string;note:string;lat:number|null;lon:number|null;verified:boolean;whatsapp:string}}
   stats:{net_history:number|null;net_30d:number|null;last_purchase:string;purchases_180d:number}
   recent_purchases:{purchase_date:string;document_type_id:number;number:number;net:number|null}[]
@@ -47,11 +47,14 @@ function Detail({id,sellers}:{id:number;sellers:Seller[]}){
     <div><h2 className="text-xl font-bold">{c.display_name}</h2>
       <p className="text-muted-foreground">RUT {c.rut||"pendiente"} · {c.city} · {sellers.find(v=>v.code===c.seller)?.name||c.seller}</p></div>
     <div className="space-y-2 rounded-xl bg-muted/50 p-4">
+      {c.address&&<div className="font-medium">{c.address}</div>}
+      <p>{[c.tipo_atencion==="telefonico"?"Atención telefónica":c.tipo_atencion==="terreno"?"Visita presencial":c.tipo_atencion,c.dia_atencion,c.dia_extra].filter(Boolean).join(" · ")}</p>
       <strong>{a.person||"Contacto por completar"}</strong> {a.schedule}
       <div className="flex flex-wrap gap-3">{[a.phone,a.alternate].filter(Boolean).map(n=><a className="underline" key={n} href={"tel:+56"+n}>+56 {n}</a>)}
       {a.phone?<span className={a.verified?"text-emerald-600":"text-amber-600"}>{a.verified?"Confirmado":"Por verificar"}</span>:"Sin teléfono"}
       {wa&&<a className="underline" target="_blank" rel="noreferrer" href={"https://wa.me/56"+wa}>WhatsApp ↗</a>}</div>
       {a.lat!=null&&a.lon!=null?<a className="underline" target="_blank" rel="noreferrer" href={"https://www.google.com/maps?q="+a.lat+","+a.lon}>Ver ubicación ↗</a>:"Sin ubicación"}
+      {c.updated&&<p className="text-xs text-muted-foreground">Contacto actualizado el {new Date(c.updated).toLocaleDateString("es-CL",{timeZone:"America/Santiago"})}</p>}
       {c.pending&&<p className="text-amber-600">Cambio pendiente de pasar a Bsale</p>}
       {c.observations&&<p>{c.observations}</p>}{a.note&&<p>{a.note}</p>}
     </div>
@@ -68,7 +71,8 @@ function Detail({id,sellers}:{id:number;sellers:Seller[]}){
     <>{tab==="Sin recompra"&&<p>Compró al menos dos veces y lleva más de 30 días sin repetir.</p>}
       {!products.length&&<p>Sin productos para este filtro.</p>}
       {products.map(r=><div className="border-b pb-2" key={r.variant_id}><b>{[r.product_type,r.product_name,r.variant].filter(Boolean).join(" · ")||r.sku||r.variant_id}</b>
-        <p>{date(r.last_purchase)} · {r.last_units} un. {r.last_paid!=null&&"a "+money(r.last_paid)+" c/u"}</p></div>)}</>}
+        <p>{date(r.last_purchase)} · {r.last_units} un. {r.last_paid!=null&&"a "+money(r.last_paid)+" c/u"}</p>
+        <small className="text-muted-foreground">{r.price_gross!=null?"Lista actual "+money(r.price_gross)+" c/u":"Precio por verificar"} · {r.available!=null?(r.available>0?r.available+" un. en BC":"Agotado en BC"):"Stock por verificar"}</small></div>)}</>}
     <small>BC · Hasta ayer · {p.coverage.closed}/{p.coverage.expected} días conciliados</small>
   </div>
 }

@@ -172,6 +172,9 @@ def profile(user,client_id,*,management=False):
             from backend.services.sales_contacts import READ, contact
             cur.execute(READ+" AND r.bsale_id=%s",(code,client_id))
             entry = contact(cur.fetchone())
+            cur.execute("""SELECT address, dia_atencion, dia_extra, tipo_atencion FROM bsale.rutero
+                           WHERE company_id=3 AND bsale_id=%s""",(client_id,))
+            item.update(cur.fetchone())
             item.update(contact=entry["data"],updated=entry["updated"],pending=entry["pending"],
                         rut=entry["rut"],seller=entry["seller"])
         start=day-timedelta(days=HISTORY_DAYS)
