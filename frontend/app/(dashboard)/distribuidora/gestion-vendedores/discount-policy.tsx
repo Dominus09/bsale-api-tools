@@ -24,23 +24,20 @@ export function PolicyEditor({policy:p,change}:{policy:Policy;change:(value:Poli
       value={p[key]||""} onChange={e=>change({...p,[key]:Number(e.target.value)})}/></label>
   }
   return <fieldset className="space-y-4 rounded-xl border p-4 md:col-span-2">
-    <legend className="px-2 font-semibold">Matriz de ruta</legend>
+    <legend className="px-2 font-semibold">Descuentos por cantidad</legend>
     <p className="text-muted-foreground">Cada celda indica el mínimo para el porcentaje señalado. El comodín se evalúa una sola vez en cada grupo elegible.</p>
-    {(Object.keys(arrays) as (keyof typeof arrays)[]).map(k=><div key={k}>
-      <strong>{arrays[k]}</strong>
+    {(Object.keys(arrays) as (keyof typeof arrays)[]).map(k=><details key={k} open={k==="boxes"}>
+      <summary className="cursor-pointer font-semibold">{arrays[k]} · {p[k].length} tramos</summary>
       <div className="mt-2 grid grid-cols-4 gap-2 lg:grid-cols-6">
         {p[k].map((v,i)=><label key={i} className="text-xs">{k==="bonus"?String(i+1)+" → "+(i+2):i+1}%
           <input className={field} type="number" required value={v||""} min={1} max={100000}
             onChange={e=>change({...p,[k]:p[k].map((x,j)=>i===j?Number(e.target.value):x)})}/>
         </label>)}
       </div>
-    </div>)}
+    </details>)}
     <label className="block">Comodín · producto y formato<input className={field} maxLength={100} required value={p.bonus_label} onChange={e=>change({...p,bonus_label:e.target.value})}/></label>
     <div className="grid gap-2 md:grid-cols-3">{numberField("seller_cap")}{numberField("pack_cap")}{numberField("bonus_cap")}</div>
     <p className="text-muted-foreground">El máximo automático es 8%. Con ese tope, los tramos del 9% y 10% requieren factura y aprobación de gerencia por pedido. Las maletas tienen un máximo de 8%.</p>
-    <label className="flex gap-2 font-semibold"><input type="checkbox" checked={p.volume_enabled} onChange={e=>change({...p,volume_enabled:e.target.checked})}/>Acción por volumen autorizada por Gerencia</label>
-    {p.volume_enabled&&<div className="grid gap-2 md:grid-cols-3"><label>Producto y formato<input className={field} maxLength={100} required value={p.volume_label} onChange={e=>change({...p,volume_label:e.target.value})}/></label>
-      {numberField("volume_min")}{numberField("volume_rate")}</div>}
     <label className="flex gap-2 font-semibold"><input type="checkbox" checked={p.recovery_enabled} onChange={e=>change({...p,recovery_enabled:e.target.checked})}/>Recuperación · un uso por período, sin acumular</label>
     {p.recovery_enabled&&<div className="grid gap-2 md:grid-cols-2">{numberField("recovery_days")}{numberField("recovery_rate")}</div>}
   </fieldset>

@@ -252,7 +252,8 @@ export function productLine(item:FieldProduct,p:DiscountPolicy):LineKind|null{
   }
   const size=ml(text)
   const v=format(p.volume_label)
-  if(p.volume_enabled&&v.name===name&&v.size&&v.size===size){
+  if(p.volume_enabled&&p.volume_variant&&p.volume_variant===item.id)return item.units_per_box===p.volume_box?"volume":null
+  if(!p.volume_variant&&p.volume_enabled&&v.name===name&&v.size&&v.size===size){
     const packaging=text.match(/\bsec\s*(\d+)/)?.[1]
     return v.count>0&&v.count===item.units_per_box&&(!packaging||Number(packaging)===v.count)&&
       !/\b(?:x|×)\s*\d+|\+/.test(text)&&

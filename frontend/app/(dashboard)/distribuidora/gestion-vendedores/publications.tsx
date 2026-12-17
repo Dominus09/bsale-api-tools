@@ -7,8 +7,9 @@ import {getAuthHeaders} from "@/lib/api"
 
 import {loadPolicy,PolicyEditor,type Policy} from "./discount-policy"
 
-type Strategy={policy?:Policy|null;id?:number;title:string;description:string;flyer:string;starts_on:string;ends_on:string;seller_codes:string[];highlighted:boolean;status:"draft"|"published"|"suspended";revision:number}
-type Product={id:number;name?:string;description?:string;bar_code?:string}
+type Action={variant:number;minimum:number;rate:number;label:string;box:number}
+type Strategy={action?:Action|null;policy?:Policy|null;id?:number;title:string;description:string;flyer:string;starts_on:string;ends_on:string;seller_codes:string[];highlighted:boolean;status:"draft"|"published"|"suspended";revision:number}
+type Product={stock:number|null;units_per_box:number|null;id:number;name?:string;description?:string;bar_code?:string}
 type FocusItem=Product&{reason:string}
 type Focus={week_start:string;revision:number;items:FocusItem[]}
 const field="block w-full rounded-md border bg-background p-2"
@@ -37,7 +38,34 @@ async function compress(file:File){
     throw Error("Flyer demasiado pesado. Reduce su tamaño.")
   }finally{image.close()}
 }
-export function StrategyEditor({day,sellers}:{day:string;sellers:{code:string;name:string}[]}){
+const clean=(p:Policy):Policy=>({...p,volume_enabled:false,volume_label:"Sin acción",volume_min:1,volume_rate:1})
+const format=(p:Product)=>[p.name||"Variante "+p.id,p.description].filter(Boolean).join(" · ")
+const low=(p:Product)=>p.stock==null||p.stock<Math.max(1,p.units_per_box||1)
+function Products({pick,disabled,selected=[]}:{pick:(p:Product)=>void;disabled:boolean;selected?:number[]}){
+  const [q,query]=useState(""),[items,list]=useState<Product[]>([]),[message,tell]=useState("")
+  useEffect(()=>{
+    let active=true
+    list([]);tell("")
+    if(q.trim().length<2)return
+    tell("Buscando…")
+    const timer=setTimeout(()=>void request<{items:Product[]}>("/focus-products?q="+encodeURIComponent(q.trim())).then(r=>{
+      if(active){list(r.items);tell(r.items.length?"":"Sin coincidencias. Prueba con el código de barras.")}
+    }).catch(()=>{if(active)tell("No se pudo consultar el catálogo.")}),300)
+    return ()=>{active=false;clearTimeout(timer)}
+  },[q])
+  return <div className="space-y-2">
+    <input className={field} type="search" maxLength={80} placeholder="Busca marca, formato o código de barras" aria-label="Buscar producto" value={q} onChange={e=>query(e.target.value)}/>
+    <small role="status">{message}</small>
+    <div className="max-h-96 overflow-auto">{items.map(p=><div className="flex items-center gap-2 py-3 border-b" key={p.id}>
+      <div className="flex-1"><b>{format(p)}</b><div className="text-xs text-muted-foreground">{p.bar_code} · {p.units_per_box? p.units_per_box+" un. por caja":"Sin formato de caja"}</div>
+      <small className={low(p)?"text-amber-600":"text-emerald-600"}>{p.stock==null?"Stock sin actualizar":p.stock<=0?"Agotado":p.stock.toLocaleString("es-CL")+" un. en BC"+(low(p)?" · Stock bajo":"")}</small></div>
+      <Button type="button" size="sm" variant="outline" disabled={disabled||selected.includes(p.id)||low(p)} onClick={()=>pick(p)}>{selected.includes(p.id)?"Elegido":"+ Agregar"}</Button>
+    </div>)}</div>
+  </div>
+}
+type Mode="Tabla general"|"Acción por producto"|"Metas del equipo"|"Avisos y flyers"
+export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:string;sellers:{code:string;name:string}[]}){
+  const [mode,choose]=useState<Mode>("Tabla general")
   const [rows,setRows]=useState<Strategy[]>([])
   const [form,setForm]=useState<Strategy>(()=>blank(day))
   const [error,setError]=useState("")
@@ -51,34 +79,64 @@ export function StrategyEditor({day,sellers}:{day:string;sellers:{code:string;na
   }
   useEffect(()=>{void reload()},[])
   const patch=(p:Partial<Strategy>)=>setForm(f=>({...f,...p}))
+  const action=form.action
+  const legacy=form.policy?.volume_enabled
+  const title=action?("Acción · "+action.label).slice(0,120):form.title
+  const description=action?("Desde "+action.minimum+" cajas de "+action.label+" ("+action.box+" un. por caja), "+action.rate+"% en cajas completas. "+(action.rate>8?"Requiere factura y autorización de gerencia.":"Sujeto a revisión de la OC.")+" Se aplica el mejor descuento sin sumar porcentajes."):form.description
+  function edit(m:Mode,s?:Strategy){
+    choose(m);setForm(s||blank(day));setError("")
+  }
   async function save(){
+    if(legacy&&!confirm("La acción anterior dejará de aplicarse al guardar esta tabla. Revisa el título y las condiciones. Luego publica la acción por separado. ¿Continuar?"))return
     setBusy(true);setError("")
     try{
-      const {id,title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision}=form
-      const result=await request<Strategy>("/strategies"+(id?"/"+id:""),{title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision,policy:form.policy??null},id?"PUT":"POST")
+      const {id,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision}=form
+      const result=await request<Strategy>("/strategies"+(id?"/"+id:""),{title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision,policy:form.policy?clean(form.policy):null,action:action?{variant:action.variant,minimum:action.minimum,rate:action.rate}:null},id?"PUT":"POST")
       setRows(old=>[result,...old.filter(s=>s.id!==result.id)])
       setForm(result)
       setError("Estrategia guardada.")
     }catch(e){setError(e instanceof Error?e.message:"No se pudo guardar.")}
     finally{setBusy(false)}
   }
-  return <Card><CardHeader><CardTitle>Estrategias comerciales</CardTitle></CardHeader><CardContent className="space-y-4 text-sm">
-    <p className="text-muted-foreground">Carga campañas, flyers y vigencias. Los vendedores reciben solo las publicaciones asignadas, incluso sin conexión tras descargar.</p>
-    <div className="flex gap-2"><Button variant="outline" disabled={busy} onClick={()=>void reload()}>Actualizar</Button><Button variant="outline" disabled={busy} onClick={()=>setForm(blank(day))}>Nueva estrategia</Button></div>
-    {loaded&&<form className="grid gap-3 md:grid-cols-2" onSubmit={e=>{e.preventDefault();void save()}}>
-      {!form.id&&<label className="md:col-span-2 rounded-lg border border-dashed p-3">Importar matriz privada (.json) · Se carga como borrador
+  const type=(s:Strategy)=>s.policy?"Tabla general":s.action?"Acción por producto":"Avisos y flyers"
+  return <div className="space-y-4 text-sm">
+    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{(["Tabla general","Acción por producto","Metas del equipo","Avisos y flyers"] as Mode[]).map((m,i)=>
+      <button key={m} disabled={busy} aria-pressed={mode===m} className={"rounded-xl border p-3 text-left "+(mode===m?"border-rose-600 bg-rose-500/5":"bg-card")} onClick={()=>{if(m!==mode)edit(m)}}><strong>{m}</strong><p className="text-xs text-muted-foreground">{["Descuento por cantidad","Un formato y una condición","Objetivos por vendedor","Comunicación al equipo"][i]}</p></button>)}</div>
+    {mode==="Metas del equipo"?plans:<>
+    <div className="flex gap-2 flex-wrap items-center"><Button variant="outline" disabled={busy} onClick={()=>{edit(mode);void reload()}}>Actualizar</Button><Button disabled={busy} onClick={()=>edit(mode)}>Nueva publicación</Button>
+    <span className="text-muted-foreground">{mode==="Acción por producto"?"Una acción por vendedor y fecha. Requiere una tabla vigente con tope de 8%.":mode==="Tabla general"?"Para partir de una tabla existente, selecciona Duplicar.":""}</span></div>
+    <div className="space-y-2">{rows.filter(s=>type(s)===mode).map(s=><article key={s.id} className="flex flex-wrap gap-3 items-center rounded-lg border bg-card p-3">
+      <div className="flex-1"><strong>{s.title}</strong><p>{s.starts_on} al {s.ends_on} · {s.status==="published"?(s.ends_on<day?"Finalizada":s.starts_on>day?"Programada":"Vigente"):s.status==="draft"?"Borrador":"Suspendida"}</p>
+      {s.policy?.volume_enabled&&<b className="text-amber-600">Revisar tabla anterior · Incluye {s.policy.volume_label} al {s.policy.volume_rate}%</b>}</div>
+      <Button variant="outline" disabled={busy} onClick={()=>edit(mode,{...s,id:undefined,revision:0,status:"draft",policy:s.policy?clean(s.policy):null})}>Duplicar</Button>
+      <Button variant="outline" disabled={busy} onClick={()=>edit(mode,s)}>Editar</Button>
+    </article>)}</div>
+    {loaded&&<div className="grid gap-4 lg:grid-cols-[3fr_2fr]"><Card className="p-5 min-w-0"><form onSubmit={e=>{e.preventDefault();void save()}}><fieldset disabled={busy} className="grid gap-3 md:grid-cols-2 min-w-0">
+      {mode==="Acción por producto"?<>
+        <div className="md:col-span-2"><h2 className="font-semibold mb-2">¿Qué producto quieres impulsar?</h2>
+        <Products disabled={busy} pick={p=>{
+          if(!p.units_per_box){setError("Este formato no tiene unidades por caja.");return}
+          setError("");patch({action:{variant:p.id,label:format(p),box:p.units_per_box,minimum:action?.minimum||1,rate:action?.rate||1}})
+        }}/>
+        {action&&<strong>{action.label} · Caja de {action.box}</strong>}</div>
+        {action&&<><label>Desde cuántas cajas<input className={field} type="number" min={1} max={99999} required value={action.minimum||""} onChange={e=>patch({action:{...action,minimum:Number(e.target.value)}})}/></label>
+        <label>Descuento (%)<input className={field} type="number" min={1} max={10} required value={action.rate||""} onChange={e=>patch({action:{...action,rate:Number(e.target.value)}})}/></label></>}
+      </>:<>
+      {mode==="Tabla general"&&!form.id&&<label className="md:col-span-2 rounded-lg border border-dashed p-3">Importar tabla (.json) como borrador
         <input className={field} type="file" accept=".json,application/json" disabled={busy} onChange={async e=>{
           const file=e.target.files?.[0];e.target.value=""
           if(!file)return
           setBusy(true);setError("")
-          try{const data=await loadPolicy(file);patch({...data,status:"draft",highlighted:true})}
+          try{const data=await loadPolicy(file);patch({...data,policy:clean(data.policy),status:"draft",highlighted:true});if(data.policy.volume_enabled)setError("Se omitió la acción incluida en el archivo. Revisa el texto y créala en Acción por producto.")}
           catch{setError("No se pudo abrir la matriz. Revisa el archivo JSON.")}
           finally{setBusy(false)}
         }}/>
       </label>}
+      {legacy&&form.policy&&<div className="md:col-span-2 p-3 bg-amber-500/10 rounded-xl">La tabla incluye {form.policy.volume_label} al {form.policy.volume_rate}% desde {form.policy.volume_min} cajas. Al guardar se quitará esa acción. Revisa el texto y créala aparte.</div>}
       {form.policy&&<PolicyEditor policy={form.policy} change={policy=>patch({policy})}/>}
       <label className="md:col-span-2">Título<input className={field} required maxLength={120} value={form.title} onChange={e=>patch({title:e.target.value})}/></label>
       <label className="md:col-span-2">Descripción y condiciones<textarea className={field} required maxLength={3000} rows={4} value={form.description} onChange={e=>patch({description:e.target.value})}/></label>
+      </>}
       <label>Inicio<input className={field} type="date" required value={form.starts_on} onChange={e=>patch({starts_on:e.target.value})}/></label>
       <label>Término<input className={field} type="date" required min={form.starts_on} value={form.ends_on} onChange={e=>patch({ends_on:e.target.value})}/></label>
       <label className="md:col-span-2">Flyer<input className={field} type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={async e=>{const f=e.target.files?.[0];if(!f)return;setBusy(true);try{patch({flyer:await compress(f)})}catch(err){setError(err instanceof Error?err.message:"Flyer inválido")}finally{setBusy(false)}}}/></label>
@@ -86,38 +144,50 @@ export function StrategyEditor({day,sellers}:{day:string;sellers:{code:string;na
       <fieldset className="md:col-span-2"><legend>Vendedores · ninguno seleccionado = todos</legend><div className="flex flex-wrap gap-3">{sellers.map(s=><label key={s.code} className="flex items-center gap-1"><input type="checkbox" checked={form.seller_codes.includes(s.code)} onChange={e=>patch({seller_codes:e.target.checked?[...form.seller_codes,s.code]:form.seller_codes.filter(c=>c!==s.code)})}/>{s.name}</label>)}</div></fieldset>
       <label>Estado<select className={field} value={form.status} onChange={e=>patch({status:e.target.value as Strategy["status"]})}><option value="draft">Borrador</option><option value="published">Publicada</option><option value="suspended">Suspendida</option></select></label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={form.highlighted} onChange={e=>patch({highlighted:e.target.checked})}/>Destacada</label>
-      <Button type="submit" disabled={busy}>Guardar estrategia</Button>
-    </form>}
-    {error&&<p role="status">{error}</p>}
-    <div className="space-y-2">{rows.map(s=><article key={s.id} className="flex gap-3 items-center rounded-lg border p-3">
-      {s.flyer&&<img src={s.flyer} alt="" className="h-16 w-16 object-contain"/>}
-      <div className="flex-1"><strong>{s.title}</strong><p>{s.starts_on} al {s.ends_on}</p><p className="text-muted-foreground">{s.status==="published"?(s.ends_on<day?"Finalizada":s.starts_on>day?"Programada":"Vigente"):s.status==="draft"?"Borrador":"Suspendida"}</p></div>
-      <Button variant="outline" disabled={busy} onClick={()=>setForm(s)}>Editar</Button>
-    </article>)}</div>
-  </CardContent></Card>
+      <Button className="md:col-span-2" type="submit" disabled={busy||(mode==="Tabla general"&&!form.policy)||(mode==="Acción por producto"&&!action)}>Guardar {form.status==="draft"?"borrador":form.status==="published"?"y publicar":"y suspender"}</Button>
+    </fieldset></form></Card>
+    <Card className="p-5 self-start"><strong>Así lo verá el vendedor</strong><div className="rounded-xl bg-zinc-900 p-5 text-white space-y-3">
+      <small>{form.seller_codes.length?sellers.filter(s=>form.seller_codes.includes(s.code)).map(s=>s.name).join(", "):"Todo el equipo"} · {form.starts_on} al {form.ends_on}</small>
+      <h3 className="text-lg font-bold text-rose-200">{title||mode}</h3><p className="whitespace-pre-wrap">{description||"Completa los datos para revisar el mensaje."}</p></div>
+      {action&&<p className={action.rate>8?"text-amber-600":"text-emerald-600"}>{action.rate>10?"Máximo permitido 10%.":action.rate>8?"Gerencia debe aprobar cada pedido con factura.":"Dentro del límite del vendedor."}</p>}
+    </Card></div>}
+    </>}
+    {error&&<p role="status" className="rounded-lg bg-muted p-3">{error}</p>}
+  </div>
 }
 export function FocusEditor({day}:{day:string}){
   const [week,setWeek]=useState(()=>monday(day))
   const [focus,setFocus]=useState<Focus|null>(null)
-  const [query,setQuery]=useState("")
-  const [results,setResults]=useState<Product[]>([])
+  const [preview,view]=useState(false)
   const [error,setError]=useState("")
   const [busy,setBusy]=useState(false)
   useEffect(()=>{
-    let active=true;setFocus(null);setError("");setBusy(true)
+    let active=true;view(false);setFocus(null);setError("");setBusy(true)
     void request<Focus>("/focus?week="+week).then(v=>{if(active)setFocus(v)}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setBusy(false)})
     return ()=>{active=false}
   },[week])
-  async function search(){setBusy(true);setError("");try{setResults((await request<{items:Product[]}>("/focus-products?q="+encodeURIComponent(query))).items)}catch(e){setError(e instanceof Error?e.message:"No se pudo buscar")}finally{setBusy(false)}}
   async function save(){if(!focus)return;setBusy(true);setError("");try{setFocus(await request<Focus>("/focus",{week_start:focus.week_start,revision:focus.revision,items:focus.items.map(({id,reason})=>({id,reason}))}));setError("Foco publicado.")}catch(e){setError(e instanceof Error?e.message:"No se confirmó")}finally{setBusy(false)}}
-  return <Card><CardHeader><CardTitle>Foco semanal · productos prioritarios</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
-    <label>Semana (lunes)<input className={field} disabled={busy} type="date" value={week} onChange={e=>{if(e.target.value)setWeek(monday(e.target.value))}}/></label>
-    {focus&&<><p>{focus.items.length}/30 variantes · Para todos los vendedores</p>
-      <form className="flex gap-2" onSubmit={e=>{e.preventDefault();void search()}}><input className={field} placeholder="Producto, formato o código de barras" value={query} onChange={e=>setQuery(e.target.value)} minLength={2} required/><Button disabled={busy}>Buscar</Button></form>
-      <div className="max-h-64 overflow-y-auto">{results.map(p=><div key={p.id} className="flex items-center gap-2 border-b py-2"><span className="flex-1">{p.name} · {p.description} · {p.bar_code}</span><Button variant="outline" disabled={busy||focus.items.length>=30||focus.items.some(x=>x.id===p.id)} onClick={()=>setFocus({...focus,items:[...focus.items,{...p,reason:"Prioridad comercial"}]})}>Agregar</Button></div>)}</div>
-      {focus.items.map((p,i)=><article key={p.id} className="space-y-2 rounded-md border p-3"><div className="flex items-center gap-2"><strong className="flex-1">{i+1}. {p.name||"Variante "+p.id} · {p.description}</strong><Button variant="outline" disabled={busy} onClick={()=>setFocus({...focus,items:focus.items.filter(x=>x.id!==p.id)})}>Quitar</Button></div><input className={field} aria-label="Motivo comercial" maxLength={200} value={p.reason} onChange={e=>setFocus({...focus,items:focus.items.map(x=>x.id===p.id?{...x,reason:e.target.value}:x)})}/></article>)}
-      <Button disabled={busy||focus.items.some(p=>!p.reason.trim())} onClick={()=>void save()}>Publicar foco semanal</Button>
-    </>}
+  const next=new Date(monday(day)+"T12:00Z")
+  next.setUTCDate(next.getUTCDate()+7)
+  const reasons=["Prioridad comercial","Producto de temporada","Baja rotación","Mejorar cobertura","Lanzamiento"]
+  return <div className="space-y-4 text-sm">
+    <div className="flex flex-wrap gap-2 items-center"><h2 className="font-semibold mr-auto">Foco semanal</h2>
+      <Button disabled={busy} variant="outline" onClick={()=>setWeek(monday(day))}>Esta semana</Button>
+      <Button disabled={busy} variant="outline" onClick={()=>setWeek(next.toISOString().slice(0,10))}>Próxima semana</Button>
+      <input aria-label="Semana desde el lunes" className="border rounded-lg p-2 bg-background" type="date" disabled={busy} value={week} onChange={e=>{if(e.target.value)setWeek(monday(e.target.value))}}/></div>
+    {focus&&<div className="grid gap-4 md:grid-cols-2"><Card className="p-5 self-start"><b>¿Qué quieres que ofrezcan?</b>
+      <Products disabled={busy||preview||focus.items.length>=30} selected={focus.items.map(p=>p.id)} pick={p=>setFocus({...focus,items:[...focus.items,{...p,reason:reasons[0]}]})}/>
+    </Card><Card className="p-5"><h3 className="font-semibold">{preview?"Vista previa · ":""}{focus.items.length} productos en foco · Todo el equipo</h3>
+      {focus.items.map(p=>{
+        const change=(reason:string)=>setFocus({...focus,items:focus.items.map(x=>x.id===p.id?{...x,reason}:x)})
+        return <article key={p.id} className="space-y-2 border-t pt-3"><div className="flex items-center gap-2"><strong className="flex-1">{format(p)}</strong>{!preview&&<Button variant="outline" disabled={busy} onClick={()=>setFocus({...focus,items:focus.items.filter(x=>x.id!==p.id)})}>Quitar</Button>}</div>
+        {low(p)&&<small className="text-amber-600">Revisar stock en BC</small>}
+        {preview?<p>{p.reason}</p>:<><label>Motivo<select className={field} disabled={busy} value={reasons.includes(p.reason)?p.reason:""} onChange={e=>change(e.target.value)}>{reasons.map(r=><option key={r}>{r}</option>)}<option value="">Otro motivo</option></select></label>
+        {!reasons.includes(p.reason)&&<input aria-label="Motivo personalizado" disabled={busy} className={field} maxLength={200} value={p.reason} onChange={e=>change(e.target.value)}/>}</>}
+        </article>})}
+      <Button disabled={busy||focus.items.some(p=>!p.reason.trim())} variant="outline" onClick={()=>view(!preview)}>{preview?"Volver a editar":"Vista previa para vendedores →"}</Button>
+      {preview&&<Button disabled={busy} onClick={()=>{if(focus.items.length||confirm("¿Dejar la semana sin productos?"))void save()}}>Publicar foco semanal</Button>}
+    </Card></div>}
     {error&&<p role="status">{error}</p>}
-  </CardContent></Card>
+  </div>
 }

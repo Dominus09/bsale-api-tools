@@ -109,11 +109,13 @@ def my_orders(response: Response, user: dict = Depends(require_seller)):
 
 
 @router.get("/distribuidora/sales-management/orders")
-def team_orders(response: Response, user: dict = Depends(require_management_access)):
+def team_orders(response: Response, period: Literal["day","week"] | None = None, user: dict = Depends(require_management_access)):
     from backend.services import sales_orders
     if not is_owner(user):
         raise HTTPException(403, "Solo gerencia.")
     response.headers["Cache-Control"] = "private, no-store"
+    if period:
+        return sales_orders.report(user, management=True, period=period)
     return sales_orders.report(user, management=True)
 
 

@@ -97,6 +97,9 @@ def test_order_identity_and_owner_controls(monkeypatch):
     app.dependency_overrides[r.require_management_access]=lambda:{"id":1}
     assert client.get(base+"orders").status_code==200
     report.assert_called_with({"id":1},management=True)
+    assert client.get(base+"orders?period=week").status_code==200
+    report.assert_called_with({"id":1},management=True,period="week")
+    assert client.get(base+"orders?period=year").status_code==422
 
 
 def test_discount_approval_erp_owner_and_seller_separation(monkeypatch):
