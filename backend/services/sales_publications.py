@@ -164,66 +164,104 @@ def strategies(user):
 
 def save_strategy(user, body, ident=None):
     with connection(user) as (cur,actor,_):
+        return _save(cur, actor, body, ident)
+
+
+class Split(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(strict=True, ge=1)
+    action: Action
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=3000)
+
+
+def split_strategy(user, ident, change):
+    """Replace the legacy embedded promotion and create its successor atomically."""
+    with connection(user) as (cur,actor,_):
         cur.execute("SELECT pg_advisory_xact_lock(5076, 1)")
-        if ident:
-            cur.execute("SELECT policy FROM sales.strategies WHERE id=%s FOR UPDATE", (ident,))
-            old = cur.fetchone()
-            if old and (bool(old["policy"]) != bool(body.action or body.policy)
-                        or ("action" in (old["policy"] or {})) != bool(body.action)):
-                raise HTTPException(409,"Crea una publicación nueva para cambiar el tipo.")
-        data = body.policy.model_dump() if body.policy else None
-        if data:
-            data.update(volume_label="Sin acción", volume_min=1, volume_rate=1)
+        cur.execute(f"SELECT {STRATEGY_FIELDS} FROM sales.strategies WHERE id=%s FOR UPDATE", (ident,))
+        old=cur.fetchone()
+        if not old or old["revision"]!=change.revision or not (old["policy"] or {}).get("volume_enabled"):
+            raise HTTPException(409,"La tabla cambió o ya fue separada. Actualiza la pantalla.")
+        common={k:old[k] for k in ("starts_on","ends_on","seller_codes","highlighted","status")}
+        cur.execute(PRODUCTS+" AND v.bsale_id=%s",(change.action.variant,))
+        product=cur.fetchone()
+        if not product:
+            raise HTTPException(409,"Ese formato ya no está disponible.")
+        label=" · ".join(filter(None,[product["name"],product["description"]]))
+        note=" Requiere factura y autorización de gerencia." if change.action.rate>8 else " Sujeto a revisión de la OC."
+        try:
+            table=Strategy(**common,title=change.title,description=change.description,flyer=old["flyer"] or "",
+                           revision=change.revision,policy={**old["policy"],"volume_enabled":False})
+            action=Strategy(**common,title=("Acción · "+label)[:120],action=change.action,
+                description=f"{change.action.rate}% desde {change.action.minimum} cajas de {label}. Se aplica el mejor descuento sin acumular."+note)
+        except ValueError:
+            raise HTTPException(422,"Revisa los textos, los tramos y los topes de la tabla original.") from None
+        saved=_save(cur,actor,table,ident)
+        return {"table":saved,"action":_save(cur,actor,action,None)}
+
+
+def _save(cur, actor, body, ident):
+    cur.execute("SELECT pg_advisory_xact_lock(5076, 1)")
+    if ident:
+        cur.execute("SELECT policy FROM sales.strategies WHERE id=%s FOR UPDATE", (ident,))
+        old = cur.fetchone()
+        if old and (bool(old["policy"]) != bool(body.action or body.policy)
+                    or ("action" in (old["policy"] or {})) != bool(body.action)):
+            raise HTTPException(409,"Crea una publicación nueva para cambiar el tipo.")
+    data = body.policy.model_dump() if body.policy else None
+    if data:
+        data.update(volume_label="Sin acción", volume_min=1, volume_rate=1)
+    if body.action:
+        cur.execute(PRODUCTS+" AND v.bsale_id=%s", (body.action.variant,))
+        product = cur.fetchone()
+        if not product or (product["units_per_box"] or 0) < 1:
+            raise HTTPException(422,"Elige un formato activo con unidades por caja.")
+        label = " · ".join(filter(None,[product["name"],product["description"]]))
+        data = {"action":dict(**body.action.model_dump(), label=label, box=product["units_per_box"])}
+    if data and body.status=="published":
+        cur.execute("""SELECT policy FROM sales.strategies WHERE status='published' AND policy IS NOT NULL
+            AND id<>%s AND starts_on<=%s AND ends_on>=%s AND
+            (cardinality(seller_codes)=0 OR %s OR seller_codes && %s::text[])""",
+            (ident or 0, body.ends_on, body.starts_on, not body.seller_codes, body.seller_codes))
+        overlap = [r["policy"] for r in cur.fetchall()]
         if body.action:
-            cur.execute(PRODUCTS+" AND v.bsale_id=%s", (body.action.variant,))
-            product = cur.fetchone()
-            if not product or (product["units_per_box"] or 0) < 1:
-                raise HTTPException(422,"Elige un formato activo con unidades por caja.")
-            label = " · ".join(filter(None,[product["name"],product["description"]]))
-            data = {"action":dict(**body.action.model_dump(), label=label, box=product["units_per_box"])}
-        if data and body.status=="published":
-            cur.execute("""SELECT policy FROM sales.strategies WHERE status='published' AND policy IS NOT NULL
-                AND id<>%s AND starts_on<=%s AND ends_on>=%s AND
-                (cardinality(seller_codes)=0 OR %s OR seller_codes && %s::text[])""",
-                (ident or 0, body.ends_on, body.starts_on, not body.seller_codes, body.seller_codes))
-            overlap = [r["policy"] for r in cur.fetchall()]
-            if body.action:
-                if any("action" in r or r.get("volume_enabled") for r in overlap):
-                    raise HTTPException(409,"Ya hay una acción por volumen para estos vendedores y fechas. Revisa también la tabla anterior.")
-                for code in body.seller_codes or SELLERS:
-                    cur.execute("""SELECT 1 FROM sales.strategies WHERE status='published'
-                        AND policy->>'seller_cap'='8' AND starts_on<=%s AND ends_on>=%s
-                        AND (cardinality(seller_codes)=0 OR %s=ANY(seller_codes))""",
-                        (body.starts_on,body.ends_on,code))
-                    if not cur.fetchone():
-                        raise HTTPException(409,"Publica primero una tabla con tope de 8% que cubra toda la vigencia y el equipo elegido.")
-            elif any("action" not in r for r in overlap):
-                raise HTTPException(409,"Ya hay una tabla publicada para estos vendedores y fechas.")
-        if ident and body.policy:
-            cur.execute("""SELECT 1 FROM sales.strategies a JOIN sales.strategies t ON t.id=%s
-                WHERE a.status='published' AND a.policy ? 'action' AND a.ends_on>=%s
-                AND t.starts_on<=a.starts_on AND t.ends_on>=a.ends_on
-                AND (cardinality(t.seller_codes)=0 OR cardinality(a.seller_codes)=0 OR a.seller_codes && t.seller_codes)
-                AND (%s OR %s>a.starts_on OR %s<a.ends_on OR %s::text[]<>t.seller_codes) LIMIT 1""",
-                (ident,j.today(),body.status!="published" or body.policy.seller_cap!=8,
-                 body.starts_on,body.ends_on,body.seller_codes))
-            if cur.fetchone():
-                raise HTTPException(409,"Suspende primero la acción que depende de esta tabla.")
-        policy = Json(data) if data else None
-        params=(body.title,body.description,body.flyer,body.starts_on,body.ends_on,body.seller_codes,body.highlighted,body.status,actor,policy)
-        if ident is None:
-            if body.revision!=0:
-                raise HTTPException(409,"Revisa la versión.")
-            cur.execute(f"""INSERT INTO sales.strategies (title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,actor_user_id,policy)
-              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING {STRATEGY_FIELDS}""",params)
-        else:
-            cur.execute(f"""UPDATE sales.strategies SET title=%s,description=%s,flyer=%s,starts_on=%s,ends_on=%s,seller_codes=%s,
-              highlighted=%s,status=%s,actor_user_id=%s,policy=%s,revision=revision+1,updated_at=clock_timestamp()
-              WHERE id=%s AND revision=%s RETURNING {STRATEGY_FIELDS}""",(*params,ident,body.revision))
-        row=cur.fetchone()
-        if not row:
-            raise HTTPException(409,"Otra sesión modificó esta estrategia. Recarga antes de guardar.")
-        return unpack(row)
+            if any("action" in r or r.get("volume_enabled") for r in overlap):
+                raise HTTPException(409,"Ya hay una acción por volumen para estos vendedores y fechas. Revisa también la tabla anterior.")
+            for code in body.seller_codes or SELLERS:
+                cur.execute("""SELECT 1 FROM sales.strategies WHERE status='published'
+                    AND policy->>'seller_cap'='8' AND starts_on<=%s AND ends_on>=%s
+                    AND (cardinality(seller_codes)=0 OR %s=ANY(seller_codes))""",
+                    (body.starts_on,body.ends_on,code))
+                if not cur.fetchone():
+                    raise HTTPException(409,"Publica primero una tabla con tope de 8% que cubra toda la vigencia y el equipo elegido.")
+        elif any("action" not in r for r in overlap):
+            raise HTTPException(409,"Ya hay una tabla publicada para estos vendedores y fechas.")
+    if ident and body.policy:
+        cur.execute("""SELECT 1 FROM sales.strategies a JOIN sales.strategies t ON t.id=%s
+            WHERE a.status='published' AND a.policy ? 'action' AND a.ends_on>=%s
+            AND t.starts_on<=a.starts_on AND t.ends_on>=a.ends_on
+            AND (cardinality(t.seller_codes)=0 OR cardinality(a.seller_codes)=0 OR a.seller_codes && t.seller_codes)
+            AND (%s OR %s>a.starts_on OR %s<a.ends_on OR %s::text[]<>t.seller_codes) LIMIT 1""",
+            (ident,j.today(),body.status!="published" or body.policy.seller_cap!=8,
+             body.starts_on,body.ends_on,body.seller_codes))
+        if cur.fetchone():
+            raise HTTPException(409,"Suspende primero la acción que depende de esta tabla.")
+    policy = Json(data) if data else None
+    params=(body.title,body.description,body.flyer,body.starts_on,body.ends_on,body.seller_codes,body.highlighted,body.status,actor,policy)
+    if ident is None:
+        if body.revision!=0:
+            raise HTTPException(409,"Revisa la versión.")
+        cur.execute(f"""INSERT INTO sales.strategies (title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,actor_user_id,policy)
+          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING {STRATEGY_FIELDS}""",params)
+    else:
+        cur.execute(f"""UPDATE sales.strategies SET title=%s,description=%s,flyer=%s,starts_on=%s,ends_on=%s,seller_codes=%s,
+          highlighted=%s,status=%s,actor_user_id=%s,policy=%s,revision=revision+1,updated_at=clock_timestamp()
+          WHERE id=%s AND revision=%s RETURNING {STRATEGY_FIELDS}""",(*params,ident,body.revision))
+    row=cur.fetchone()
+    if not row:
+        raise HTTPException(409,"Otra sesión modificó esta estrategia. Recarga antes de guardar.")
+    return unpack(row)
 
 def monday(day):
     return day-timedelta(days=day.weekday())

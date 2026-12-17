@@ -269,3 +269,20 @@ def contact_inbox(response: Response, user: dict = Depends(require_management_ac
 def process_contact(ticket: UUID, response: Response, user: dict = Depends(require_management_access)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_contacts.processed(publication_owner(user), ticket)
+
+
+@router.get("/distribuidora/sales-management/portfolio")
+def management_portfolio(response: Response, user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_contacts.management_clients(publication_owner(user))
+
+
+@router.get("/distribuidora/sales-management/portfolio/{client_id}")
+def management_profile(client_id: int, response: Response, user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_client_tools.profile(publication_owner(user),client_id,management=True)
+
+
+@router.post("/distribuidora/sales-management/strategies/{ident}/split")
+def split_strategy(ident:int, body:sales_publications.Split, user:dict=Depends(require_management_access)):
+    return sales_publications.split_strategy(publication_owner(user),ident,body)

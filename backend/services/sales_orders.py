@@ -87,13 +87,17 @@ def dashboard(rows, now, weekly):
     valid = [r for r in rows if r[4] in SELLERS.values()]
     current = [r for r in valid if start <= r[5] <= day]
     previous = [r for r in valid if start-timedelta(days=7) <= r[5] <= day-timedelta(days=7)]
-    complete = all(r[6] and r[6].date() == r[5] for r in current+previous)
+    # Prior dates may have been reissued. Never discard today's series
+    # because a historical order has no reliable generation hour.
+    current_ok = weekly or all(r[6] and r[6].date() == day and r[6].time() <= now.time() for r in current)
     prior_day = day-timedelta(days=7)
+    complete = current_ok and all(r[1] is not None and (r[5] < prior_day or
+        (r[6] and r[6].date() == prior_day)) for r in previous)
     if complete:
         previous = [r for r in previous if r[5] < prior_day or r[6].time() <= now.time()]
 
     def series(group, first):
-        if not weekly and not complete:
+        if not current_ok:
             return []
         def bucket(r):
             return (r[5]-first).days if weekly else r[6].hour
