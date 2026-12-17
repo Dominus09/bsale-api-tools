@@ -31,7 +31,7 @@ export function FieldProvider({login,day,online,children,buyers}:{buyers?:Readon
     async function prepare(login:Login,seller:string){
       const cached=await read<Pack>(login,"field").catch(()=>undefined)
       if(!valid())return
-      const usable=cached?.catalog.seller===seller&&cached.catalog.date===date&&cached.catalog.price_source==="raw-v2"?cached:null
+      const usable=cached?.catalog.seller===seller&&cached.catalog.date===date&&cached.catalog.price_source==="raw-v2"&&cached.catalog.items.every(p=>p.mode)?cached:null
       set(usable)
       if(!online){message(usable?"Copia de hoy":"Sin descarga de catálogo y cartera");return}
       if("serviceWorker" in navigator)void navigator.serviceWorker.ready.then(r=>{if(valid())r.active?.postMessage({type:"PREPARE_SELLER_SHELL"})}).catch(()=>{})
@@ -42,7 +42,7 @@ export function FieldProvider({login,day,online,children,buyers}:{buyers?:Readon
         // Offline the old copy and its drafts remain usable by name or code.
         if(!next||rev||Date.now()-next.at>300000||next.portfolio.items.some(c=>c.rut===undefined)){
           const [catalog,portfolio]=await Promise.all([getFieldCatalog(signal),getSalesPortfolio("all","",0,signal)])
-          if(catalog.seller!==seller||catalog.date!==date||portfolio.date!==date||!catalog.items.length)throw Error()
+          if(catalog.seller!==seller||catalog.date!==date||portfolio.date!==date||!catalog.items.length||catalog.items.some(p=>!p.mode))throw Error()
           while(portfolio.has_more){
             const more=await getSalesPortfolio("all","",portfolio.items.length,signal)
             if(more.date!==date||(!more.items.length&&more.has_more))throw Error()

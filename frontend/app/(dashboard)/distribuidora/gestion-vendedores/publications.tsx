@@ -1,5 +1,6 @@
 "use client"
 import {useEffect,useState} from "react"
+import {Rules} from "./rules"
 import {Button} from "@/components/ui/button"
 import {Card,CardContent,CardHeader,CardTitle} from "@/components/ui/card"
 import {getApiBaseUrl} from "@/lib/api-base"
@@ -7,7 +8,7 @@ import {getAuthHeaders} from "@/lib/api"
 
 import {loadPolicy,PolicyEditor,type Policy} from "./discount-policy"
 
-type Action={variant:number;minimum:number;rate:number;label:string;box:number}
+type Action={preapproved?:boolean;variant:number;minimum:number;rate:number;label:string;box:number}
 type Strategy={action?:Action|null;policy?:Policy|null;id?:number;title:string;description:string;flyer:string;starts_on:string;ends_on:string;seller_codes:string[];highlighted:boolean;status:"draft"|"published"|"suspended";revision:number}
 type Product={stock:number|null;units_per_box:number|null;id:number;name?:string;description?:string;bar_code?:string}
 type FocusItem=Product&{reason:string}
@@ -63,7 +64,7 @@ function Products({pick,disabled,selected=[]}:{pick:(p:Product)=>void;disabled:b
     </div>)}</div>
   </div>
 }
-type Mode="Tabla general"|"Acción por producto"|"Metas del equipo"|"Avisos y flyers"
+type Mode="Sin descuento y comodines"|"Tabla general"|"Acción por producto"|"Metas del equipo"|"Avisos y flyers"
 export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:string;sellers:{code:string;name:string}[]}){
   const [mode,choose]=useState<Mode>("Tabla general")
   const [editing,show]=useState(false)
@@ -84,7 +85,7 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
   const action=form.action
   const legacy=form.policy?.volume_enabled
   const title=action?("Acción · "+action.label).slice(0,120):form.title
-  const description=action?("Desde "+action.minimum+" cajas de "+action.label+" ("+action.box+" un. por caja), "+action.rate+"% en cajas completas. "+(action.rate>8?"Requiere factura y autorización de gerencia.":"Sujeto a revisión de la OC.")+" Se aplica el mejor descuento sin sumar porcentajes."):form.description
+  const description=action?("Desde "+action.minimum+" cajas de "+action.label+" ("+action.box+" un. por caja), "+action.rate+"% en cajas completas. "+(action.rate>10?"Acción preautorizada por gerencia.":action.rate>8?"Requiere factura y autorización de gerencia.":"Sujeto a revisión de la OC.")+" Se aplica el mejor descuento sin sumar porcentajes."):form.description
   function edit(m:Mode,s?:Strategy){
     show(true);split(undefined)
     choose(m);setForm(s||blank(day));setError("")
@@ -96,7 +97,7 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
       try{
         const result=await request<{table:Strategy;action:Strategy}>("/strategies/"+original.id+"/split",{
           revision:original.revision,title:form.title,description:form.description,
-          action:{variant:action.variant,minimum:action.minimum,rate:action.rate}
+          action:{variant:action.variant,minimum:action.minimum,rate:action.rate,preapproved:action.rate>10&&!!action.preapproved}
         },"POST")
         setRows(old=>[result.table,result.action,...old.filter(x=>x.id!==original.id)])
         show(false);split(undefined);setError("Listo. La tabla y la acción ya se pueden editar por separado.")
@@ -108,7 +109,7 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
     setBusy(true);setError("")
     try{
       const {id,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision}=form
-      const result=await request<Strategy>("/strategies"+(id?"/"+id:""),{title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision,policy:form.policy?clean(form.policy):null,action:action?{variant:action.variant,minimum:action.minimum,rate:action.rate}:null},id?"PUT":"POST")
+      const result=await request<Strategy>("/strategies"+(id?"/"+id:""),{title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision,policy:form.policy?clean(form.policy):null,action:action?{variant:action.variant,minimum:action.minimum,rate:action.rate,preapproved:action.rate>10&&!!action.preapproved}:null},id?"PUT":"POST")
       setRows(old=>[result,...old.filter(s=>s.id!==result.id)])
       setForm(result);show(false)
       setError("Estrategia guardada.")
@@ -120,22 +121,22 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
   const team=(s:Strategy)=>s.seller_codes.length?sellers.filter(v=>s.seller_codes.includes(v.code)).map(v=>v.name).join(", "):"Todo el equipo"
   const dayText=(date:string)=>date.split("-").reverse().join("/")
   return <div className="space-y-4 text-sm">
-    {!editing&&<div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{(["Tabla general","Acción por producto","Metas del equipo","Avisos y flyers"] as Mode[]).map((m,i)=>
-      <button key={m} disabled={busy} aria-pressed={mode===m} className={"rounded-xl border p-3 text-left "+(mode===m?"border-rose-600 bg-rose-500/5":"bg-card")} onClick={()=>{choose(m);setError("")}}><strong>{m}</strong><p className="text-xs text-muted-foreground">{["Descuento por cantidad","Un formato y una condición","Objetivos por vendedor","Comunicación al equipo"][i]}</p></button>)}</div>}
-    {mode==="Metas del equipo"?plans:<>
+    {!editing&&<div className="grid grid-cols-2 gap-2 lg:grid-cols-5">{(["Tabla general","Acción por producto","Metas del equipo","Avisos y flyers","Sin descuento y comodines"] as Mode[]).map((m,i)=>
+      <button key={m} disabled={busy} aria-pressed={mode===m} className={"rounded-xl border p-3 text-left "+(mode===m?"border-rose-600 bg-rose-500/5":"bg-card")} onClick={()=>{choose(m);setError("")}}><strong>{m}</strong><p className="text-xs text-muted-foreground">{["Descuento por cantidad","Un formato y una condición","Objetivos por vendedor","Comunicación al equipo","Bloqueos y excepciones"][i]}</p></button>)}</div>}
+    {mode==="Sin descuento y comodines"?<Rules/>:mode==="Metas del equipo"?plans:<>
     {!editing?<><div className="flex gap-2 flex-wrap items-center">
       <h2 className="text-lg font-semibold mr-auto">{mode}</h2>
       <Button variant="outline" disabled={busy} onClick={()=>void reload()}>Actualizar</Button>
       <Button disabled={busy||!loaded} onClick={()=>edit(mode)}>{mode==="Tabla general"?"Importar tabla":mode==="Acción por producto"?"+ Crear acción":"+ Nuevo aviso"}</Button>
     </div>
-    {mode==="Acción por producto"&&<p>Una acción por vendedor y fecha. Requiere tabla vigente con tope de 8%.</p>}
+    {mode==="Acción por producto"&&<p>Puedes publicar varias acciones para formatos distintos. Requiere tabla vigente con tope de 8%.</p>}
     {loaded&&!visible.length&&<p className="rounded-xl border p-6 text-muted-foreground">Todavía no hay publicaciones en esta sección.</p>}
     {visible.map(s=><article key={s.id} className="space-y-3 rounded-xl border bg-card p-5">
       <div className="flex items-center gap-3 flex-wrap"><h3 className="font-semibold text-base mr-auto">{s.title}</h3>
         <span className="rounded-md bg-muted px-2 py-1">{s.status==="published"?(s.ends_on<day?"Finalizada":s.starts_on>day?"Programada":"Vigente"):s.status==="draft"?"Borrador":"Suspendida"}</span>
       </div>
       <p className="text-muted-foreground">{team(s)} · {dayText(s.starts_on)} al {dayText(s.ends_on)}</p>
-      {s.action?<p className="font-semibold">{s.action.rate}% desde {s.action.minimum} cajas de {s.action.box} un. {s.action.rate>8?" · Requiere gerencia":""}</p>:s.policy?
+      {s.action?<p className="font-semibold">{s.action.rate}% desde {s.action.minimum} cajas de {s.action.box} un. {s.action.rate>10?" · Preautorizada":s.action.rate>8?" · Requiere gerencia":""}</p>:s.policy?
         <details><summary className="cursor-pointer">Ver descuentos · Hasta {s.policy.seller_cap}% por vendedor</summary>
         <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-3">{(["boxes","bottles","flour"] as const).map((k,i)=><div key={k}><b>{["Cajas","Licores y vinos","Harinas"][i]}</b>{s.policy?.[k].map((n,j)=><p className="border-b py-2" key={j}>Desde {n} {["cajas","un.","sacos"][i]} → <b>{j+1}%</b></p>)}</div>)}</div>
         </details>:<p>{s.description}</p>}
@@ -157,8 +158,9 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
         {original.flyer&&<p>El flyer se conservará en la tabla general.</p>}
         <b className="block">2. Busca el formato exacto de la acción</b>
         <p>Antes · {original.policy.volume_label} · {original.policy.volume_rate}% desde {original.policy.volume_min} cajas</p>
-        {original.policy.volume_rate>10&&<p className="text-amber-600">La tasa anterior supera el límite. Define una nueva tasa de hasta 10% o vuelve sin guardar.</p>}
+        {original.policy.volume_rate>12&&<p className="text-amber-600">La tasa anterior supera el límite. Define una nueva tasa de hasta 12% o vuelve sin guardar.</p>}
       </div>}
+      {mode==="Acción por producto"&&action&&action.rate>10&&<label className="md:col-span-2 p-3 rounded-xl bg-amber-500/10"><input required type="checkbox" checked={!!action.preapproved} onChange={e=>patch({action:{...action,preapproved:e.target.checked}})}/> Preautorizo el {action.rate}% solo para este formato desde {action.minimum} cajas completas.</label>}
       {mode==="Acción por producto"?<>
         <div className="md:col-span-2"><h2 className="font-semibold mb-2">¿Qué producto quieres impulsar?</h2>
         <Products disabled={busy} pick={p=>{
@@ -166,8 +168,8 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
           setError("");patch({action:{variant:p.id,label:format(p),box:p.units_per_box,minimum:action?.minimum||original?.policy?.volume_min||1,rate:action?.rate||original?.policy?.volume_rate||1}})
         }}/>
         {action&&<strong>{action.label} · Caja de {action.box}</strong>}</div>
-        {action&&<><label>Desde cuántas cajas<input className={field} type="number" min={1} max={99999} required value={action.minimum||""} onChange={e=>patch({action:{...action,minimum:Number(e.target.value)}})}/></label>
-        <label>Descuento (%)<input className={field} type="number" min={1} max={10} required value={action.rate||""} onChange={e=>patch({action:{...action,rate:Number(e.target.value)}})}/></label></>}
+        {action&&<><label>Desde cuántas cajas<input className={field} type="number" min={1} max={99999} required value={action.minimum||""} onChange={e=>patch({action:{...action,preapproved:false,minimum:Number(e.target.value)}})}/></label>
+        <label>Descuento (%)<input className={field} type="number" min={1} max={12} required value={action.rate||""} onChange={e=>patch({action:{...action,preapproved:false,rate:Number(e.target.value)}})}/></label></>}
       </>:<>
       {mode==="Tabla general"&&!form.id&&<label className="md:col-span-2 rounded-lg border border-dashed p-3">Importar tabla (.json) como borrador
         <input className={field} type="file" accept=".json,application/json" disabled={busy} onChange={async e=>{
@@ -199,7 +201,7 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
       {original&&<div className="rounded-lg border p-4"><b>{form.title}</b><p>{form.description}</p><p>{original.policy?.boxes.length} tramos de cajas · Sin acción incluida</p></div>}<div className="rounded-xl bg-zinc-900 p-5 text-white space-y-3">
       <small>{form.seller_codes.length?sellers.filter(s=>form.seller_codes.includes(s.code)).map(s=>s.name).join(", "):"Todo el equipo"} · {form.starts_on} al {form.ends_on}</small>
       <h3 className="text-lg font-bold text-rose-200">{original&&!action?"Selecciona el producto":title||mode}</h3><p className="whitespace-pre-wrap">{original&&!action?"La acción quedará en una publicación aparte.":description||"Completa los datos para revisar el mensaje."}</p></div>
-      {action&&<p className={action.rate>8?"text-amber-600":"text-emerald-600"}>{action.rate>10?"Máximo permitido 10%.":action.rate>8?"Gerencia debe aprobar cada pedido con factura.":"Dentro del límite del vendedor."}</p>}
+      {action&&<p className={action.rate>8?"text-amber-600":"text-emerald-600"}>{action.rate>10?"El 11% y 12% requieren preautorización expresa.":action.rate>8?"Gerencia debe aprobar cada pedido con factura.":"Dentro del límite del vendedor."}</p>}
     </Card></div>}
     </>}
     {error&&<p role="status" className="rounded-lg bg-muted p-3">{error}</p>}

@@ -626,3 +626,32 @@ test("Acción por variante independiente, mejor tramo sin acumular y revisión d
     assert.deepEqual([line.authorized,line.rate,line.manager],[8,volume_rate,true])
   }
 })
+
+const matrix079={...qaRules,seller_cap:8,boxes:[1,2,3,4,5,6,7,8,9,10],volume_enabled:false}
+function ticket079(entries,approved=false){
+ const items=entries.map((e,i)=>({...article,available:5000,id:i+1,...e}))
+ return priceOrder(items.map(({id,count})=>({id,count})),{...catalog,items},false,at,matrix079,simulate,approved)
+}
+test("079 · clasificación explícita y exclusiones antes de tramos y comodín",()=>{
+ const order=ticket079([{mode:"boxes",count:6},{mode:"sacks",restriction:"total",count:50},
+   {mode:"sacks",restriction:"volume",count:2},{mode:"pending",count:36},
+   {mode:"boxes",joker:true,restriction:"total",count:12},{mode:"boxes",conflict:true,count:12},
+   {mode:"bottles",count:3},{mode:"flour",count:2},{mode:"packs",count:1}])
+ assert.equal(order.counts.boxes,3)
+ assert.equal(order.counts.bonus,0)
+ assert.deepEqual(order.rows.map(r=>r.rate),[4,0,0,0,0,0,1,1,3])
+})
+test("079 · acción por SKU preautorizada, sueltas a lista, resto sujeto al 8%",()=>{
+ const calc=(count,approved=false,changes={})=>ticket079([
+  {count,mode:"boxes",units_per_box:24,special:{minimum:64,rate:12,box:24},...changes},
+  {mode:"boxes",count:6}],approved)
+ assert.equal(calc(64*24-1).rows[0].rate,8)
+ const order=calc(64*24+1)
+ assert.equal(order.counts.boxes,65)
+ assert.equal(order.rows[0].eligible,1536)
+ assert.deepEqual(order.rows.map(r=>[r.rate,r.manager]),[[12,false],[8,true]])
+ assert.deepEqual(calc(1536,true).rows.map(r=>r.rate),[12,10])
+ assert.equal(calc(1536,false,{units_per_box:12}).rows[0].rate,8)
+ assert.deepEqual(calc(1536,false,{restriction:"volume"}).rows.map(r=>r.rate),[0,8])
+ assert.deepEqual(calc(1536,false,{restriction:"total"}).rows.map(r=>r.rate),[0,1])
+})

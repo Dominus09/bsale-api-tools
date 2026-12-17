@@ -1,5 +1,7 @@
 "use client"
 
+import {Rules} from "../gestion-vendedores/rules"
+import {useAuthMe} from "@/lib/use-auth-me"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Check, ImagePlus, Loader2, Search } from "lucide-react"
 import { ProductPhotoDialog } from "@/components/distribuidora/product-photo-dialog"
@@ -136,6 +138,8 @@ function InlineNumberInput({
 }
 
 export default function MaestroLogisticoPage() {
+  const [commercial,switchTab]=useState(false)
+  const {staff}=useAuthMe()
   const [rows, setRows] = useState<ProductMasterRow[]>([])
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [loading, setLoading] = useState(true)
@@ -471,12 +475,15 @@ export default function MaestroLogisticoPage() {
 
   const pageFrom = total === 0 ? 0 : page * pageSize + 1
   const pageTo = Math.min((page + 1) * pageSize, total)
+  const tabs=staff?.is_owner&&<div className="flex gap-2"><Button variant={commercial?"outline":"default"} onClick={()=>{switchTab(false);setListRevision(n=>n+1)}}>Logística</Button><Button variant={commercial?"default":"outline"} onClick={()=>switchTab(true)}>Clasificación comercial</Button></div>
+  if(commercial&&staff?.is_owner)return <div className="space-y-4">{tabs}<Rules master/></div>
   const canPrev = !error && page > 0 && !loading
   const canNext = !error && !loading && (page + 1) * pageSize < total
   const selectDisabled = suppliersLoading || !!suppliersError || suppliers.length === 0
 
   return (
     <div className="space-y-6">
+      {tabs}
       <div>
         <h1 className="text-[28px] font-semibold leading-8 tracking-[-0.02em] text-lq-ink sm:text-[32px] sm:leading-9 font-semibold">Maestro logístico productos</h1>
         <p className="text-sm text-muted-foreground">

@@ -834,3 +834,32 @@ def test_split_legacy_is_atomic(service):
     assert result["action"]["id"]!=ident
     with pytest.raises(HTTPException):
         pub.split_strategy(owner,ident,change)
+
+
+def test_route_rules_migration_and_confirmation(service):
+    from backend.services import route_rules as rr
+    migration = (Path(__file__).resolve().parents[1]/"sql"/"079_route_rules_PROPOSED.sql").read_text()
+    with closing(service()) as conn, conn.cursor() as cur:
+        conn.autocommit=True
+        cur.execute("""CREATE TABLE bsale.products_master(id serial PRIMARY KEY, barcode text UNIQUE,
+          sku text, product_id bigint, variant_id bigint, product_name text,variant_name text,
+          product_type text,companies jsonb,units_per_box int, updated_at timestamptz);
+          INSERT INTO bsale.variants VALUES(3,901,301,'Lata QA (SEC 12)','SKU901','00901',NULL);
+          INSERT INTO bsale_raw.variants VALUES(3,901,0,null);""")
+        cur.execute(migration)
+        cur.execute(migration)
+        cur.execute("SELECT units_per_box FROM bsale.products_master WHERE barcode='00901'")
+        assert cur.fetchall()==[(12,)]
+    owner={"id":1}
+    def sample(data):
+        return next(row for row in data["items"] if row["id"]==901)
+    assert sample(rr.manage(owner))["mode"]=="pending"
+    edit=rr.Change(targets=[dict(id=901,revision=0)],field="mode",value="boxes")
+    assert sample(rr.manage(owner,edit))["mode"]=="boxes"
+    with pytest.raises(HTTPException) as stale:
+        rr.manage(owner,edit)
+    assert stale.value.status_code==409
+    for revision,value in enumerate(["total","volume","off"],1):
+        change=rr.Change(targets=[dict(id=901,revision=revision)],field="restriction",value=value,reason="QA")
+        row=sample(rr.manage(owner,change))
+        assert row["mode"]=="boxes" and row["restriction"]==(None if value=="off" else value)

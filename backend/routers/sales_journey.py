@@ -286,3 +286,22 @@ def management_profile(client_id: int, response: Response, user: dict = Depends(
 @router.post("/distribuidora/sales-management/strategies/{ident}/split")
 def split_strategy(ident:int, body:sales_publications.Split, user:dict=Depends(require_management_access)):
     return sales_publications.split_strategy(publication_owner(user),ident,body)
+
+
+from backend.services import route_rules
+
+
+@router.get("/distribuidora/sales-management/rules")
+def rules_list(response:Response,user:dict=Depends(require_management_access)):
+    response.headers["Cache-Control"]="private, no-store"
+    return route_rules.manage(publication_owner(user))
+
+
+@router.put("/distribuidora/sales-management/rules")
+def rules_update(body:route_rules.Change,user:dict=Depends(require_management_access)):
+    return route_rules.manage(publication_owner(user),change=body)
+
+
+@router.post("/distribuidora/sales-management/rules/sync")
+def rules_sync(user:dict=Depends(require_management_access)):
+    return route_rules.manage(publication_owner(user),sync=True)

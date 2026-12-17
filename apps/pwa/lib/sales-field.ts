@@ -222,6 +222,10 @@ function matchesBonus(item:FieldProduct,bonus:ReturnType<typeof format>){
     !/\b(packs?|maletas?|remates?|ofertas?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|combos?|botellas?|retornable|display)\b|\+|[x×]\s*\d+/.test(text+" "+fold(item.category||""))
 }
 export function bonusFormat(item:FieldProduct,policy:DiscountPolicy){
+  if(item.mode){
+    if(item.mode!=="boxes"||item.conflict||item.restriction||!item.units_per_box)return false
+    return !!item.joker&&!!item.name&&!/\b(ofertas?|remates?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|excluid[oa]s?|combo)\b/.test(words([item.name,item.description,item.category].join(" ")))
+  }
   const bonus=format(policy.bonus_label)
   return bonus.count===item.units_per_box&&matchesBonus(item,bonus)
 }
@@ -232,22 +236,35 @@ export function orderCatalog(source:FieldCatalog,policy:DiscountPolicy|null):Fie
   if(!policy)return source
   const bonus=format(policy.bonus_label)
   return {...source,items:source.items.map(p=>{
-    if(p.units_per_box!=null||!p.description||!bonus.count)return p
+    if(p.mode||p.units_per_box!=null||!p.description||!bonus.count)return p
     const sec=p.description.match(/\(sec\s*(\d+)\)\s*$/i)?.[1]
     return sec&&Number(sec)===bonus.count&&matchesBonus(p,bonus)?{...p,units_per_box:bonus.count}:p
   })}
 }
 
+export function routeDeal(item:FieldProduct,p:DiscountPolicy){
+  if(item.mode!=="boxes"||item.restriction||item.conflict)return null
+  const deal=item.special??p.actions?.find(a=>a.variant===item.id)
+  return deal&&deal.box===item.units_per_box?deal:null
+}
 export function productLine(item:FieldProduct,p:DiscountPolicy):LineKind|null{
   const category=words(item.category||"")
   const text=fold([item.name,item.description].join(" "))
   const name=words(item.name)
   const title=words(text)
   if(!name||/\b(ofertas?|remates?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|excluid[oa]s?|combo)\b/.test(category+" "+title))return null
+  if(item.mode){
+    if(item.mode==="pending"||item.conflict||item.restriction==="total"||bonusFormat(item,p))return null
+    if(item.mode==="sacks")return "boxes"
+    if(item.mode!=="boxes")return item.mode
+    if(!item.units_per_box)return null
+    if(routeDeal(item,p))return "volume"
+    return "boxes"
+  }
   const bonus=format(p.bonus_label)
-  if(bonus.name&&(title.includes(bonus.name.replace(/\s+lata$/,""))||matchesBonus(item,bonus)))return null
+  if(!item.mode&&bonus.name&&(title.includes(bonus.name.replace(/\s+lata$/,""))||matchesBonus(item,bonus)))return null
   const beer=/^cervezas?$/.test(category)
-  if(/\b(packs?|maletas?|displays?)\b/.test(title)){
+  if(!item.mode&&/\b(packs?|maletas?|displays?)\b/.test(title)){
     return beer&&/\b(?:pack|maleta|x)\s*(?:x\s*)?(?:12|18|24)\b/.test(title)?"packs":null
   }
   const size=ml(text)
@@ -330,11 +347,10 @@ export function bonusOpportunity(catalog:FieldCatalog,order:ReturnType<typeof pr
   }).find(o=>o.gains.length)
   if(!offer)return null
   const ignored=new Set([...skip,...order.rows.map(r=>r.id)])
-  const bonus=format(policy.bonus_label)
-  const count=bonus.count*offer.add
-  if(!Number.isSafeInteger(count)||count<=0||count>999999)return null
   const candidates=catalog.items.flatMap(p=>{
-    if(ignored.has(p.id)||p.units_per_box!==bonus.count||!matchesBonus(p,bonus))return []
+    if(ignored.has(p.id)||!bonusFormat(p,policy))return []
+    const count=(p.units_per_box??0)*offer.add
+    if(!Number.isSafeInteger(count)||count<=0||count>999999)return []
     const stock=available(p,now)
     const value=currentPrice(p,island,false,now)
     if(!value||stock==null||stock<count)return []
@@ -371,12 +387,14 @@ export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean
     const stock=p&&sameDay?available(p,now):null
     const warning=!p?"Fuera de catálogo":!gross?"Actualizar precio":stock==null?"Verificar stock":
       stock<l.count?"Solo "+Math.max(stock,0)+" un. en BC":""
-    const kind=p&&gross&&policy&&!l.excluded?(bonusFormat(p,policy)?"bonus":productLine(p,policy)):null
-    const size=kind==="bottles"||kind==="packs"?1:p?.units_per_box
+    const deal=p&&policy&&!l.excluded?routeDeal(p,policy):null
+    const chosen=p&&gross&&policy&&!l.excluded?(bonusFormat(p,policy)?"bonus":productLine(p,policy)):null
+    const kind=chosen==="volume"&&deal?"boxes" as const:chosen
+    const size=kind==="bottles"||kind==="packs"||p?.mode==="sacks"||p?.mode==="flour"?1:p?.units_per_box
     const factor=size&&Number.isSafeInteger(size)&&size>0?size:0
-    const n=kind&&factor&&kind!=="flour"?Math.floor(l.count/factor):0
+    const n=kind&&factor&&(kind!=="flour"||p?.mode==="flour")?Math.floor(l.count/factor):0
     if(kind)counts[kind]+=n
-    return {...l,p,stock,gross,net,warning,kind,eligible:n*factor}
+    return {...l,p,stock,gross,net,warning,kind,deal:deal&&chosen==="volume"&&n>=deal.minimum?deal:null,eligible:p?.restriction==="volume"?0:n*factor}
   })
   const overflow=Object.values(counts).some(n=>n>99999)
   const result=policy&&!overflow?simulate(policy,counts):null
@@ -391,12 +409,15 @@ export function priceOrder(lines:DraftLine[],catalog:FieldCatalog,island:boolean
   }
   const rows=inputs.map(r=>{
     const tier=result?.lines.find(t=>t.kind===r.kind)
-    const rate=r.eligible?tier?.authorized??0:0
-    const manager=!!(tier?.manager&&r.eligible)
+    const requested=r.eligible?Math.max(tier?.rate??0,r.deal?.rate??0):0
+    const exceptional=r.deal&&requested===r.deal.rate&&requested>10
+    const review=!!(r.deal&&requested>8&&!exceptional)
+    const rate=r.deal?(review&&!invoiceApproval?8:requested):r.eligible?tier?.authorized??0:0
+    const manager=r.deal?review&&!invoiceApproval:!!(tier?.manager&&r.eligible)
     const subtotal=(price:number|null)=>price==null?null:lineAmount(price,r.count,rate,r.eligible)
     const final=subtotal(r.gross)
     const saving=r.gross&&final!=null?Math.round(r.gross*r.count)-final:0
-    return {...r,rate,manager,final,subtotalNet:subtotal(r.net),saving}
+    return {...r,requested,rate,manager,final,subtotalNet:subtotal(r.net),saving}
   })
   const total=(key:"final"|"subtotalNet")=>rows.some(r=>r[key]==null)?null:rows.reduce((sum,r)=>sum+r[key]!,0)
   return {rows,counts,result,overflow,valid:!!rows.length&&!overflow&&!rows.some(r=>r.warning),

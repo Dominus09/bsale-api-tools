@@ -222,9 +222,9 @@ function Editor(props:EditorProps){
   const catalog=useMemo(()=>orderCatalog(source,policy),[source,policy])
   const island=isMelinka(catalog,customer.client_id,customer.city)
   const base=useMemo(()=>priceOrder(d.lines,catalog,island,now,policy,simulate),[d.lines,catalog,island,now,policy])
-  const capped=base.result?.lines.filter(line=>line.manager)??[]
+  const capped=base.rows.filter(line=>line.manager)
   const eligible=base.valid&&(!d.delivery||d.delivery>=day)&&policy?.seller_cap===8&&capped.length>0&&
-    capped.every(line=>line.rate===9||line.rate===10)
+    capped.every(line=>line.requested===9||line.requested===10)
   const requested=useMemo(()=>eligible?priceOrder(d.lines,catalog,island,now,policy,simulate,true):base,
     [eligible,base,d.lines,catalog,island,now,policy])
   const payload=eligible?JSON.stringify({
@@ -321,7 +321,7 @@ function Editor(props:EditorProps){
       const [latest,news]=await Promise.all([getFieldCatalog(signal),getSalesPublications(signal)])
       const latestPolicy=strategy(news,latest)?.policy??null
       const fresh=priceOrder(d.lines,orderCatalog(latest,latestPolicy),island,Date.now(),latestPolicy,simulate,exception.granted)
-      if(!sameLogin(login)||latest.price_source!=="raw-v2"||latest.seller!==catalog.seller||
+      if(!sameLogin(login)||latest.price_source!=="raw-v2"||latest.items.some(p=>!p.mode)||latest.seller!==catalog.seller||
         news.seller!==catalog.seller||news.date!==day||!fresh.valid||latest.date!==santiagoDay()||
         latest.melinka.includes(customer.client_id)!==catalog.melinka.includes(customer.client_id)||
         fingerprint(fresh,latest,island,news)!==stamp||!await exception.verify()||!sameLogin(login)){
@@ -447,6 +447,7 @@ function Editor(props:EditorProps){
                 <div><b>{money(r.final)}</b>{!!r.saving&&<small className="sales-ok">−{clp(r.saving)}</small>}</div>
               </div>
               {r.eligible>0&&r.rate>0&&r.count>r.eligible&&<small>{r.count-r.eligible} un. sueltas a precio de lista</small>}
+              {r.p?.mode&&<small className="muted">{r.p.restriction==="total"?"0% · No suma volumen":r.p.restriction==="volume"?"0% · Solo suma volumen":r.p.mode==="pending"?"Sin clasificación · Precio de lista":r.p.conflict?"SEC en revisión · Precio de lista":r.deal?"Acción especial · Solo cajas completas":r.kind==="bonus"?"Comodín":""}</small>}
               {inferred.includes(r)&&<small className="order-alert">Comodín · Caja según SEC y estrategia. Confirma el envase y las unidades.</small>}
               {!locked&&r.p&&<StockBadge stock={r.stock} box={size} count={r.count}/>}
               {r.warning&&(locked||!r.gross)&&<small className="order-alert">{r.warning}</small>}
@@ -466,7 +467,10 @@ function Editor(props:EditorProps){
               </div>}
             </article>
           })}
-          <InvoiceApproval approval={exception} lines={capped} ticket={d.discountTicket} locked={locked} busy={busy}
+          <InvoiceApproval approval={exception} lines={[
+            ...(base.result?.lines.filter(l=>capped.some(r=>!r.deal&&r.kind===l.kind))??[]),
+            ...capped.filter(r=>r.deal).map(r=>({label:r.p?title(r.p):String(r.id),rate:r.requested,authorized:r.rate}))
+          ]} ticket={d.discountTicket} locked={locked} busy={busy}
             online={online} enabled={eligible} saving={requested.saving-base.saving}
             ask={()=>void exception.request(id=>{review("");show("");return save({...d,discountTicket:id})})}
             discard={()=>void changeProposal(d)}/>
@@ -474,9 +478,9 @@ function Editor(props:EditorProps){
             {!policy&&<small className="muted">Precios de lista. Sin estrategia calculable vigente.</small>}
             {policy&&<details><summary>Ver cálculo de descuentos</summary>
               <small className="muted">Revisa ofertas, remates y excepciones al editar cada línea. Harinas y comodín quedan a precio de lista.</small>
-              {order.result?.lines.map(l=><div className="sales-line" key={l.kind}><span>{l.label} · {l.count}</span><b>{l.authorized}%</b></div>)}
+              {order.rows.map(l=><div className="sales-line" key={l.id}><span>{l.p?title(l.p):l.id} · {l.eligible} un.</span><b>{l.rate}%</b></div>)}
               {order.counts.bonus>0&&<p>Comodín · {order.counts.bonus} cajas</p>}
-              {!order.result?.lines.length&&<small>Sin tramos aplicables.</small>}
+              {!order.rows.some(l=>l.rate>0)&&<small>Sin tramos aplicables.</small>}
             </details>}
             {!!order.saving&&<label className="order-check"><input type="checkbox" ref={approval} checked={approved} onChange={e=>review(e.target.checked?stamp:"")}/>Revisé los descuentos y excluí las ofertas y remates.{inferred.length>0?" Confirmé el formato del comodín y sus unidades por caja.":""}</label>}
           </>}

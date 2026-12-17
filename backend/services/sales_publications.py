@@ -11,6 +11,7 @@ from psycopg2.extras import Json, RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from backend.services import sales_journey as j
 from backend.services.sales_orders import SELLERS
+from backend.services.route_rules import attach
 
 Threshold = Annotated[int, Field(strict=True, gt=0, le=100000)]
 Rate = Annotated[int, Field(strict=True, gt=0, le=99)]
@@ -53,7 +54,14 @@ class Action(BaseModel):
     model_config = ConfigDict(extra="forbid")
     variant: int = Field(strict=True, gt=0, le=9007199254740991)
     minimum: Threshold
-    rate: int = Field(strict=True, ge=1, le=10)
+    rate: int = Field(strict=True, ge=1, le=12)
+    preapproved: bool = Field(default=False,strict=True)
+
+    @model_validator(mode="after")
+    def confirm(self):
+        if self.rate>10 and not self.preapproved:
+            raise ValueError("Confirma la preautorización excepcional de gerencia.")
+        return self
 
 
 class Strategy(BaseModel):
@@ -189,7 +197,7 @@ def split_strategy(user, ident, change):
         if not product:
             raise HTTPException(409,"Ese formato ya no está disponible.")
         label=" · ".join(filter(None,[product["name"],product["description"]]))
-        note=" Requiere factura y autorización de gerencia." if change.action.rate>8 else " Sujeto a revisión de la OC."
+        note=" Requiere factura y autorización de gerencia." if change.action.rate in (9,10) else " Sujeto a revisión de la OC."
         try:
             table=Strategy(**common,title=change.title,description=change.description,flyer=old["flyer"] or "",
                            revision=change.revision,policy={**old["policy"],"volume_enabled":False})
@@ -215,6 +223,10 @@ def _save(cur, actor, body, ident):
     if body.action:
         cur.execute(PRODUCTS+" AND v.bsale_id=%s", (body.action.variant,))
         product = cur.fetchone()
+        if product:
+            attach(cur,[product],j.today())
+        if body.status=="published" and product and (product.get("special") or product.get("mode","boxes")!="boxes"):
+            raise HTTPException(409,"Se requiere una variante 01 por caja sin otra acción fija. Revisa el maestro.")
         if not product or (product["units_per_box"] or 0) < 1:
             raise HTTPException(422,"Elige un formato activo con unidades por caja.")
         label = " · ".join(filter(None,[product["name"],product["description"]]))
@@ -226,8 +238,8 @@ def _save(cur, actor, body, ident):
             (ident or 0, body.ends_on, body.starts_on, not body.seller_codes, body.seller_codes))
         overlap = [r["policy"] for r in cur.fetchall()]
         if body.action:
-            if any("action" in r or r.get("volume_enabled") for r in overlap):
-                raise HTTPException(409,"Ya hay una acción por volumen para estos vendedores y fechas. Revisa también la tabla anterior.")
+            if any(r.get("action",{}).get("variant")==body.action.variant or r.get("volume_enabled") for r in overlap):
+                raise HTTPException(409,"Ya hay una acción para este formato para estos vendedores y fechas. Revisa también la tabla anterior.")
             for code in body.seller_codes or SELLERS:
                 cur.execute("""SELECT 1 FROM sales.strategies WHERE status='published'
                     AND policy->>'seller_cap'='8' AND starts_on<=%s AND ends_on>=%s
@@ -281,7 +293,9 @@ PRODUCTS="""SELECT v.bsale_id AS id,p.name,v.description,v.bar_code,t.name AS ca
 def products(user,q):
     with connection(user) as (cur,_,__):
         cur.execute(PRODUCTS+" AND concat_ws(' ',p.name,v.description,v.bar_code) ILIKE %s ORDER BY p.name,v.description,v.bsale_id LIMIT 40",("%"+q.strip()+"%",))
-        return {"items":cur.fetchall()}
+        rows=cur.fetchall()
+        attach(cur,rows,j.today())
+        return {"items":rows}
 
 def enrich(cur,row):
     ids=[x["id"] for x in row["items"]]
@@ -318,10 +332,11 @@ def seller_publications(user):
            AND (cardinality(seller_codes)=0 OR %s=ANY(seller_codes))
            ORDER BY highlighted DESC,starts_on,id DESC""",(day,day+timedelta(days=14),code))
         items=[unpack(r) for r in cur.fetchall()]
-        active = next((r["action"] for r in items if r.get("action") and r["starts_on"]<=day<=r["ends_on"]),None)
+        active = [r["action"] for r in items if r.get("action") and r["starts_on"]<=day<=r["ends_on"]]
         for row in items:
             if row["policy"] and row["starts_on"]<=day<=row["ends_on"]:
-                row["policy"] = effective(row["policy"], active)
+                if active:
+                    row["policy"] = {**effective(row["policy"],active[0]),"actions":active}
         return {"seller":code,"date":day,"strategies":items,"focus":enrich(cur,focus_row(cur,monday(day)))}
 
 

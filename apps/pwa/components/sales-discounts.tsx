@@ -2,7 +2,7 @@
 import {useEffect,useMemo,useRef,useState} from "react"
 import {QuoteSearch,QuoteCard} from "./sales-quote"
 import {useSalesProfile} from "./use-sales-profile"
-import {santiagoDay,productLine,isMelinka,suggestedMix} from "@/lib/sales-field"
+import {santiagoDay,routeDeal,productLine,isMelinka,suggestedMix} from "@/lib/sales-field"
 import {useField} from "./sales-field-provider"
 import {SalesIcon} from "./sales-navigation"
 import {checkRecovery,type SalesClientProfile,type SalesStrategy} from "@/lib/api"
@@ -49,7 +49,7 @@ const dateLabel=(date:string)=>date.split("-").reverse().join("/")
 
 type Simulation=Props&{p:DiscountPolicy;customer:number;city?:string|null;blocked:boolean}
 
-function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:initialNet}:Simulation){
+function Calculator({p:basePolicy,profile,day,productId,customer,city,blocked,ordered,net:initialNet}:Simulation){
   const {pack,publications,refresh}=useField()
   const [now,clock]=useState(Date.now)
   const [net,basis]=useState(!!initialNet)
@@ -65,7 +65,11 @@ function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:i
   const mix=useMemo(()=>catalog&&profile?suggestedMix(profile,catalog,publications,now):[],
     [catalog,profile,publications,now])
   const product=catalog?.items.find(item=>item.id===selection)
-  const kind=product?productLine(product,p):null
+  const deal=product&&routeDeal(product,basePolicy)
+  const p=deal&&product?{...basePolicy,volume_enabled:true,volume_label:[product.name,product.description].filter(Boolean).join(" · "),
+    volume_rate:deal.rate,volume_min:deal.minimum,volume_variant:product.id,volume_box:deal.box}:
+    product?.mode&&basePolicy.actions?{...basePolicy,volume_enabled:false}:basePolicy
+  const kind=product&&!product.restriction?productLine(product,p):null
   // Pin the first recommendation once. A refresh must never replace the product being discussed.
   useEffect(()=>{
     if(selection===undefined&&mix.length)pick(mix[0].product.id)
@@ -76,6 +80,7 @@ function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:i
   const [volume,showVolume]=useState(false)
   useEffect(()=>{
     if(kind)select(groupFor(kind))
+    set(prev=>prev.volume?{...prev,volume:0}:prev)
   },[kind,selection])
   const result=simulate(p,c)
   const amounts={boxes:result.total,bottles:c.bottles,flour:c.flour}
@@ -127,6 +132,7 @@ function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:i
           <strong>{island?"Melinka":"Ruta Facturas"}</strong>
           <div className="sales-actions">{[false,true].map(value=><button key={String(value)} aria-pressed={net===value} onClick={()=>basis(value)}>{value?"Neto":"Bruto"}</button>)}</div>
         </div>
+        {product.mode&&(product.mode==="pending"||product.conflict||product.restriction)&&<p className="sales-amber">{product.restriction==="total"?"0% · No suma volumen":product.restriction==="volume"?"0% · Solo suma volumen al pedido":"Precio de lista · Revisar clasificación o SEC"}</p>}
         <QuoteCard key={product.id} suggestions={mix} item={product} kind={kind} p={p} catalog={catalog} net={net} island={island} now={now}
           counts={c} setCounts={set} profile={profile} ordered={ordered} reason={mix.find(row=>row.product.id===selection)?.reason}>
           {kind&&inputs[kind]}
@@ -150,7 +156,7 @@ function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:i
         {p.volume_enabled&&!hasVolume&&<button onClick={()=>showVolume(true)}>+ {p.volume_label}</button>}
       </div>}
     </>:kind!==group&&inputs[group]}
-    <div className="quote-result" aria-live="polite">
+    {(!product||!product.mode||!!kind)&&<div className="quote-result" aria-live="polite">
       {result.lines.length>0&&<strong>Lo que puedes ofrecer</strong>}
       {result.lines.map((line,i)=><div key={i} className="quote-line">
         <div><b>{line.label}</b><small>{line.count} {line.label==="Licores y vinos"?"un.":line.label==="Harinas"?"cj. equiv.":line.count===1?"caja":"cajas"}</small></div>
@@ -167,7 +173,7 @@ function Calculator({p,profile,day,productId,customer,city,blocked,ordered,net:i
             <progress max={n+next} value={n} aria-label="Avance al próximo tramo"/></>:
             <small>Tope del grupo alcanzado</small>}
       </div>}
-    </div>
+    </div>}
     {group!=="flour"&&<div className="quote-bonus">
       {bonusNeeded!=null&&c.bonus+bonusNeeded<=99999&&<button onClick={()=>set({...c,bonus:c.bonus+bonusNeeded})}>
         Simular con comodín · +{bonusNeeded} {bonusNeeded===1?"caja":"cajas"} para el {rate+1}%{rate+1>p.seller_cap?" con Gerencia y factura":""}

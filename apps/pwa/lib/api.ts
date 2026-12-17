@@ -1058,7 +1058,11 @@ export type CommercialResults={date:string;closed:number;expected:number;net:num
 export function getCommercialResults(signal:AbortSignal){
   return apiFetch<CommercialResults>("/distribuidora/pwa/sales/results",{signal,cache:"no-store"})
 }
-export type SalesCatalog={more:boolean;items:{id:number;name:string;category:string|null;description:string;code:string;units_per_box:number|null;photo:string|null;route_price:number|null;available:number|null;api_fetched_at:string|null}[]}
+export type SalesCatalog={more:boolean;items:{
+  mode?:"pending"|"boxes"|"sacks"|"packs"|"flour"|"bottles"
+  restriction?:"total"|"volume"|null;conflict?:boolean;joker?:boolean|null
+  special?:{minimum:number;rate:number;box:number}
+  id:number;name:string;category:string|null;description:string;code:string;units_per_box:number|null;photo:string|null;route_price:number|null;available:number|null;api_fetched_at:string|null}[]}
 export function getSalesCatalog(q:string,signal:AbortSignal){
   return apiFetch<SalesCatalog>("/distribuidora/pwa/sales/catalog?q="+encodeURIComponent(q),{signal,cache:"no-store"})
 }

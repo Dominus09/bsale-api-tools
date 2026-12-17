@@ -1,4 +1,5 @@
 export type DiscountPolicy={
+  actions?:{variant:number;label:string;box:number;rate:number;minimum:number}[]
   boxes:number[];bottles:number[];flour:number[];bonus:number[]
   bonus_label:string;bonus_cap:number;pack_cap:number;seller_cap:number
   volume_variant?:number;volume_box?:number

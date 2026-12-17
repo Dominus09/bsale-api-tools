@@ -115,7 +115,7 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
   const all=calculate([...lines,...additions])
   const openingSize=ideas.length===3&&ideas[1].label!=="Mejora el descuento"?2:1
   const opening=calculate([...lines,...additions.slice(0,openingSize)])
-  const rates=all.result?.lines.filter(line=>line.authorized>0)??[]
+  const rates=all.rows.filter(line=>line.rate>0)
   const overLimit=all.rows.some(r=>r.manager)
   const valid=all.valid&&(!draft.delivery||draft.delivery>=catalog.date)
   const startingDraft=draft
@@ -264,7 +264,7 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
           {!!lines.length&&<p>Cambio en el pedido · {clp(all.gross!-base.gross!)}</p>}
           {all.saving>0&&<>
             <div className="sales-line"><span>Pedido a precio de lista</span><b>{clp(all.gross!+all.saving)}</b></div>
-            {rates.map(r=><small key={r.kind} className="sales-ok">{r.label} · {r.authorized}% sugerido</small>)}
+            {rates.map(r=><small key={r.id} className="sales-ok">{[r.p?.name,r.p?.description].filter(Boolean).join(" · ")} · {r.rate}% sugerido</small>)}
             <div className="sales-line sales-ok"><span>Ahorro estimado</span><b>{clp(all.saving)}</b></div>
           </>}
           {overLimit&&<small className="order-alert">Tope del vendedor. Para solicitar un descuento mayor, revisa Pedidos.</small>}
