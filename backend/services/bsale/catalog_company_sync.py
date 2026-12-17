@@ -41,6 +41,7 @@ class CatalogSnapshot:
     products: list[tuple] = field(default_factory=list)
     variants: list[tuple] = field(default_factory=list)
     products_without_tax_href: int = 0
+    active_ids: list[int] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
         return {
@@ -160,6 +161,8 @@ def fetch_company_catalog(client: BsaleHttpClient, company_id: int) -> CatalogSn
         product = v.get("product")
         if not isinstance(product, dict):
             raise CompanySyncError(f"variant_id={variant_id} sin product")
+        if str(v.get("state", 0)) == "0":
+            snap.active_ids.append(variant_id)
         snap.variants.append(
             (
                 company_id,
@@ -320,6 +323,7 @@ def sync_company_catalog(
         finally:
             conn.close()
         return {
+            "_master_ids": snap.active_ids,
             "fetched": snap.counts(),
             "upserted": upserted,
             "products_without_tax_href": snap.products_without_tax_href,

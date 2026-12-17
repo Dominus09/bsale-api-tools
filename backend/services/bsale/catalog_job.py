@@ -100,20 +100,6 @@ def exit_code_for_status(status: str) -> int:
     return EXIT_PARTIAL
 
 
-def _global_steps() -> list[tuple[str, Callable[[], dict[str, Any]]]]:
-    from backend.services.bsale.catalog_sync_service import (
-        backfill_units_per_box_from_sec,
-        refresh_product_master_variants,
-        refresh_products_master,
-    )
-
-    return [
-        ("backfill_units_per_box_from_sec", backfill_units_per_box_from_sec),
-        ("refresh_products_master", refresh_products_master),
-        ("refresh_product_master_variants", refresh_product_master_variants),
-    ]
-
-
 def run_sync(
     *,
     job: str = JOB_NAME,
@@ -152,11 +138,15 @@ def run_sync(
     recorder.start(companies_expected=expected)
     ok_by_company = {cid: True for cid in expected}
 
+    master_ids = {}
     for phase in phase_names:
         fn = registry[phase]
         results = []
         for company in companies:
             res = fn(company, client_factory=client_factory, connection_factory=connection_factory)
+            if phase == "catalog":
+                # Keep the snapshot in memory only. Do not persist thousands of IDs in sync_runs.
+                master_ids[company.company_id] = res.pop("_master_ids", [])
             results.append(res)
             if not res.get("ok"):
                 ok_by_company[company.company_id] = False
@@ -164,12 +154,24 @@ def run_sync(
         stats["phases"][phase] = results
 
     if include_global_steps:
-        for name, step in global_steps if global_steps is not None else _global_steps():
+        if global_steps is None:
+            global_steps = []
+            if "catalog" in phase_names:
+                from backend.services.bsale.daily_master import reconcile
+
+                def publish_master():
+                    if not all(r.get("ok") for r in stats["phases"]["catalog"]):
+                        return {"ok": False, "error": "Catálogo incompleto. Se conservó el maestro anterior."}
+                    return reconcile(connection_factory, master_ids)
+
+                global_steps.append(("logistics_master", publish_master))
+        for name, step in global_steps:
             try:
                 res = step()
             except Exception as exc:
                 res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             stats["global_steps"][name] = res
+            logger.info("[BSALE_SYNC] step=%s result=%s", name, res)
             if not res.get("ok"):
                 errors.append(f"{name}: {res.get('error')}")
 
@@ -219,5 +221,5 @@ def run_locked(
 def run_single_phase_script(phase: str) -> int:
     """Entrada de los scripts raíz: una fase, con lock y registro propio."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    code, _ = run_locked(job=f"{JOB_NAME}:{phase}", phases=[phase], include_global_steps=False)
+    code, _ = run_locked(job=f"{JOB_NAME}:{phase}", phases=[phase], include_global_steps=phase == "catalog")
     return code
