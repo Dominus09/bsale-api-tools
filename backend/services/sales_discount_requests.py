@@ -84,20 +84,29 @@ def _group(row, p):
     box = row["units_per_box"] or 0
     if not name or re.search(r"\b(ofertas?|remates?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|excluid[oa]s?|combo)\b", cat+" "+title):
         return None, 0
+    mode = row.get("mode")
+    if mode:
+        if row.get("restriction")=="total" or row.get("conflict") or mode=="pending":
+            return None,0
+        if mode=="boxes" and row.get("joker") and not row.get("restriction"):
+            return "bonus",box
+        if mode!="boxes" or getattr(p,"actions",None) or row.get("special") or row.get("restriction") or not p.volume_enabled:
+            return {"packs":("packs",1),"bottles":("bottles",1),"flour":("flour",1),
+                    "sacks":("boxes",1),"boxes":("boxes",box)}.get(mode,(None,0))
     key, size, n = _format(p.bonus_label)
     sec = re.search(r"\bsec\s*(\d+)", text)
     def tokens(s):
         return sorted(t for t in s.split() if t != "lata")
-    if (key and n and size and tokens(name) == tokens(key) and _ml(text) == size
+    if (not mode and key and n and size and tokens(name) == tokens(key) and _ml(text) == size
             and (not sec or int(sec[1]) == n)
             and not re.search(r"\b(packs?|maletas?|remates?|ofertas?|promo(?:cion(?:es)?)?|sin (?:descuento|dcto)|combos?|botellas?|retornable|display)\b|\+|[x×]\s*\d+", text+" "+cat)):
         if box == n or (row["units_per_box"] is None and re.search(r"\(sec\s*"+str(n)+r"\)\s*$", desc)):
             return "bonus", n
         return None, 0
-    if key and re.sub(r"\s+lata$", "", key) in title:
+    if not mode and key and re.sub(r"\s+lata$", "", key) in title:
         return None, 0
     beer = cat in ("cerveza", "cervezas")
-    if re.search(r"\b(packs?|maletas?|displays?)\b", title):
+    if not mode and re.search(r"\b(packs?|maletas?|displays?)\b", title):
         if beer and re.search(r"\b(?:pack|maleta|x)\s*(?:x\s*)?(?:12|18|24)\b", title):
             return "packs", 1
         return None, 0
@@ -110,6 +119,8 @@ def _group(row, p):
                 and not re.sub(r"\b(?:desechable|botella|cc|ml|sec|\d+)\b", "", _words(desc)).strip()):
             return "volume", n
         return None, 0
+    if mode=="boxes":
+        return "boxes",box
     if cat in ("harina", "harinas"):
         return None, 0
     if (beer or re.fullmatch(r"abarrotes|bebidas?|aguas?|jugos?|energeticas?|espumantes?|sidras?|granadinas?", cat)
@@ -126,7 +137,7 @@ def _amount(price, count, eligible, rate):
 
 
 def _calculate(items, products, p):
-    counts = dict(boxes=0, packs=0, volume=0, bonus=0, bottles=0)
+    counts = dict(boxes=0, packs=0, volume=0, bonus=0, bottles=0, flour=0)
     entries = []
     for item in items:
         row = products.get(item.id)
@@ -138,7 +149,7 @@ def _calculate(items, products, p):
         n = item.count // factor if factor > 0 else 0
         if group:
             counts[group] += n
-        entries.append((item, row, group, n*factor))
+        entries.append((item, row, group, 0 if row.get("restriction")=="volume" else n*factor))
     if max(counts.values()) > 99999 or p.seller_cap != 8:
         _conflict()
 
@@ -149,11 +160,17 @@ def _calculate(items, products, p):
     boxes = tier(counts["boxes"]+counts["packs"]+counts["volume"], p.boxes)
     special = p.volume_enabled and counts["volume"] >= p.volume_min
     rates = {"boxes": boxes, "packs": min(8, p.pack_cap, boxes), "volume": max(p.volume_rate, boxes) if special else boxes,
-             "bottles": tier(counts["bottles"], p.bottles)}
+             "bottles": tier(counts["bottles"], p.bottles),
+             "flour":sum(counts["flour"]>=n for n in p.flour)}
     lines = []
     for item, row, group, eligible in entries:
         requested = rates.get(group, 0) if eligible else 0
         exempt = group == "volume" and special and requested == p.volume_rate and requested not in (9, 10)
+        deal = row.get("special") or next((a for a in getattr(p,"actions",[]) if a["variant"]==item.id),None)
+        if (deal and group=="boxes" and row.get("mode")=="boxes" and eligible and
+                row["units_per_box"]==deal["box"] and eligible>=deal["minimum"]*deal["box"]):
+            requested=max(requested,deal["rate"])
+            exempt=requested>10 and requested==deal["rate"]
         authorized = requested if exempt else min(requested, 8)
         if (not exempt and requested > 10) or (item.eligible, item.rate, item.requested) != (eligible, authorized, requested):
             _conflict()
@@ -194,9 +211,9 @@ def _snapshot(cur, actor, code, body):
     cur.execute("""SELECT policy->'action' AS action FROM sales.strategies WHERE status='published'
                 AND policy ? 'action' AND %s BETWEEN starts_on AND ends_on
                 AND (cardinality(seller_codes)=0 OR %s=ANY(seller_codes)) FOR SHARE""", (body.day,code))
-    action = cur.fetchone()
-    policy = DiscountPolicy.model_validate(strategy["policy"]).model_copy(
-        update=effective(strategy["policy"], action and action["action"]))
+    actions=[x["action"] for x in cur.fetchall()]
+    combined=effective(strategy["policy"],actions[0] if actions else None)
+    policy = DiscountPolicy.model_validate(strategy["policy"]).model_copy(update={**combined,"actions":actions})
     cur.execute("""SELECT v.bsale_id AS id,p.name,v.description,v.code,t.name AS category,v.units_per_box,
             vp.variant_value_with_taxes AS price,vp.variant_value AS net,s.quantity_available AS stock
         FROM bsale.variants v
@@ -213,6 +230,8 @@ def _snapshot(cur, actor, code, body):
         WHERE v.company_id=3 AND v.bsale_id=ANY(%s)""",
         (16 if body.island else 13, [i.id for i in body.lines]))
     records = cur.fetchall()
+    from backend.services.route_rules import attach
+    attach(cur,records,body.day)
     if len(records) != len(body.lines):
         _conflict()
     return {**customer, **_calculate(body.lines, {r["id"]: r for r in records}, policy)}

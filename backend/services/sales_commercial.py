@@ -115,6 +115,8 @@ def catalog(user, query):
               AND concat_ws(' ',p.name,v.description,v.code,v.bar_code) ILIKE %s
             ORDER BY p.name,v.description,v.bsale_id LIMIT 51""",(term,))
         items = cur.fetchall()
+        from backend.services.route_rules import attach
+        attach(cur,items,day)
         return {"items": items[:50], "more":len(items)>50}
 
 
@@ -259,6 +261,8 @@ def field_catalog(user):
             ORDER BY p.name,v.description,v.bsale_id
         """, (bool(island),))
         items = cur.fetchall()
+        from backend.services.route_rules import attach
+        attach(cur,items,day)
         # A late reporting load must never prevent sellers downloading their catalog.
         cur.execute("SAVEPOINT rotation")
         try:
