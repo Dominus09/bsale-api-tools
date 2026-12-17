@@ -1,8 +1,7 @@
-import type {BuyingSignal,FieldCatalog,FieldProduct,SalesClientProfile,SalesPublications} from "./api"
-import {available,bonusOpportunity,currentPrice,fold,isMelinka,priceOrder,salesWeek,santiagoDay,units,type DraftLine} from "./sales-field.ts"
+import type {BuyingSignal,FieldCatalog,FieldProduct,SalesClientProfile} from "./api"
+import {available,bonusOpportunity,currentPrice,fold,isMelinka,priceOrder,santiagoDay,units,type DraftLine} from "./sales-field.ts"
 import {simulate,type DiscountPolicy} from "./discounts.ts"
 
-export const guideCategories = ["Abarrotes","Cervezas","Bebidas"]
 const aliases = new Map([
   ["abarrots","abarrotes"],["abarotes","abarrotes"],["abarrote","abarrotes"],
   ["cerveza","cervezas"],["chelas","cervezas"],["bebida","bebidas"]
@@ -32,14 +31,17 @@ export function typicalSpend(profile:SalesClientProfile) {
   return Math.round((amounts[middle]+amounts[Math.floor((amounts.length-1)/2)])/2)
 }
 
+export type GuideMode="plan"|"known"|"lost"|"new"
 type Context={
   profile:SalesClientProfile
   catalog:FieldCatalog
-  news:SalesPublications|null
   policy:DiscountPolicy|null
   now:number
   lines:DraftLine[]
   query:string
+  category?:string
+  mode?:GuideMode
+  startWith?:number
   skip:number[]
   smaller:boolean
   quantities:Record<number,number>
@@ -49,24 +51,29 @@ type Signal={label:string;reason:string;score:number}
 type Idea=Signal & {
   product:FieldProduct
   stock:number
+  maximum:number
   price:number
   step:number
   count:number
   previous?:BuyingSignal
 }
 
-function personalSignal(h:BuyingSignal,day:string,recent:boolean):Signal {
+function personalSignal(h:BuyingSignal,day:string,recent:boolean) {
   const days=Math.floor((Date.parse(day)-Date.parse(h.last_purchase))/86400000)
   const cycle=h.interval_days && Math.round(h.interval_days)
-  const rhythm=cycle?" · Solía pedirlo cada "+cycle+" días":""
+  const rhythm=cycle?" · Cada "+cycle+" días":""
+  const times=h.purchases===1?"Una compra":h.purchases+" compras"
+  const repeat=Math.min(12,Math.log2(h.purchases+1)*3)
   if(recent && h.purchases>=2 && days>30 && (!cycle || days>=cycle*1.5)) {
-    return {label:"Recuperar",reason:days+" días sin pedirlo"+rhythm,score:90}
+    return {label:"Recuperar",reason:times+" · "+days+" días sin pedirlo"+rhythm,score:90+repeat,early:false}
   }
   if(recent && cycle && days>=cycle*.85) {
-    return {label:"Reponer",reason:"Cada "+cycle+" días en promedio · Ya van "+days,score:86}
+    return {label:"Reponer",reason:times+rhythm+" · Ya van "+days,score:85+repeat,early:false}
   }
-  const reason=h.purchases===1?"Una compra registrada":h.purchases+" compras registradas"
-  return {label:"Historial",reason:reason+(days>=1?" · Última hace "+days+" días":""),score:cycle?20:45}
+  // Missing days cannot be interpreted as lost demand.
+  const early=!!(recent && days<(cycle?cycle*.85:3))
+  return {label:"Historial",reason:times+(h.purchases===1?" registrada":" registradas")+rhythm,early,
+    score:early?20:(h.purchases>1?74:56)+repeat}
 }
 
 function marketFor(catalog:FieldCatalog,profile:SalesClientProfile) {
@@ -74,99 +81,166 @@ function marketFor(catalog:FieldCatalog,profile:SalesClientProfile) {
   const pairs=new Map<number,Map<number,Signal>>()
   const city=fold(profile.client.city||"")
   const names=new Map(catalog.items.map(item=>[item.id,item.name]))
+  function link(variant:number,anchor:number,signal:Signal) {
+    const related=pairs.get(variant)??new Map<number,Signal>()
+    if((related.get(anchor)?.score??0)<signal.score)related.set(anchor,signal)
+    pairs.set(variant,related)
+  }
   for(const row of catalog.market??[]) {
-    if(!city || fold(row.city)!==city)continue
+    const route=row.city===""
+    if(!route&&(!city||fold(row.city)!==city))continue
+    const area=route?"la ruta":"la zona"
     if("anchor" in row) {
       const anchor=names.get(row.anchor)
-      if(!anchor)continue
-      const related=pairs.get(row.variant)??new Map<number,Signal>()
-      related.set(row.anchor,{label:"Complemento",score:80,
-        reason:row.together+" de "+row.buyers+" locales que llevan "+anchor+" los compraron juntos"})
-      pairs.set(row.variant,related)
-    } else if(row.buyers>=row.stores*.4 && row.repeat>=row.buyers/2) {
-      trending.set(row.variant,{label:"Se vende en la zona",score:64+10*row.repeat/row.stores,
-        reason:row.buyers+" de "+row.stores+" locales lo pidieron · "+row.repeat+" repitieron en 30 días"})
+      if(!anchor||row.together<3)continue
+      link(row.variant,row.anchor,{label:"Complemento",score:(route?65:70)+10*row.together/row.buyers,
+        reason:row.together+" de "+row.buyers+" locales de "+area+" que llevan "+anchor+" los compraron juntos"})
+    } else if(row.stores>=5 && row.buyers>=(route?5:3) && row.repeat>=2) {
+      const score=(route?39:47)+8*row.repeat/row.buyers+Math.min(10,2*Math.log2(row.buyers))
+      if((trending.get(row.variant)?.score??0)<score)
+        trending.set(row.variant,{label:"Se vende en "+area,score,
+          reason:row.buyers+" de "+row.stores+" locales lo pidieron · "+row.repeat+" repitieron en 30 días"})
     }
   }
+  for(const h of profile.buying_signals??[]) {
+    const name=names.get(h.variant_id)
+    if(!name)continue
+    for(const row of h.linked??[])if(row.together>=2)
+      link(row.variant,h.variant_id,{label:"Suele llevarlos juntos",score:96+10*row.together/h.purchases,
+        reason:"Lo llevó con "+name+" en "+row.together+" de "+h.purchases+" compras de ese producto"})
+  }
   return {trending,pairs}
+}
+
+// BC stock is a reference, not a reservation. Never turn a shortage into
+// a suggestion to buy loose units. Manual orders keep their own stock rules.
+function supply(product:FieldProduct,previous:BuyingSignal|undefined,now:number) {
+  const stock=available(product,now)
+  const box=product.units_per_box
+  if(stock==null||!Number.isFinite(stock)||!box||!Number.isSafeInteger(box)||box<1||stock<3*box)return null
+  const usual=Number(previous?.typical_units)||box
+  const step=usual<box?1:box
+  const maximum=Math.floor(Math.min(stock-box,999999)/step)*step
+  const target=Math.max(step,Math.floor(usual/step)*step)
+  if(target>maximum)return null
+  return {step,maximum,target,stock:Math.floor(stock),depth:stock/box}
 }
 
 function bestSignal(signals:(Signal|undefined)[]) {
   return signals.filter((s):s is Signal=>!!s).sort((a,b)=>b.score-a.score)[0]
 }
 
-export function guidedSelection(context:Context):Idea[] {
-  const {profile,catalog,news,policy,now,lines,query,skip,limit,smaller,quantities}=context
+export function guidePool(context:Context) {
+  const {profile,catalog,now,lines,query,skip,category="",mode="plan"}=context
   const day=santiagoDay(new Date(now))
-  if(profile.date!==day || catalog.date!==day)return []
   const island=isMelinka(catalog,profile.client.client_id,profile.client.city)
   const history=historyFor(profile)
   const anchors=new Set(lines.map(row=>row.id))
   const blocked=new Set(skip)
-  const focus=new Map<number,string>()
-  if(news?.seller===catalog.seller && news.date===day && news.focus.week_start===salesWeek(day)) {
-    for(const item of news.focus.items)focus.set(item.id,item.reason)
-  }
   const {trending,pairs}=marketFor(catalog,profile)
-  const categories=new Set(catalog.items.filter(p=>history.has(p.id)||anchors.has(p.id)).map(p=>p.category).filter(Boolean))
+  const affinity=new Map<string,number>()
+  for(const p of catalog.items) {
+    const key=fold(p.category||"")
+    if(key)affinity.set(key,(affinity.get(key)??0)+(history.get(p.id)?.purchases??0)+(anchors.has(p.id)?5:0))
+  }
   const search=guideQuery(query)
-  const exactCategory=!!search&&catalog.items.some(p=>fold(p.category||"")===search)
+  const exact=!!search&&catalog.items.some(p=>fold(p.category||"")===search)
   const words=search.split(/\s+/)
+  const categories=new Map<string,string>()
+  const counts={known:0,lost:0,new:0}
+  const known:{product:FieldProduct;reason:string;priority:number}[]=[]
+  let low=0
+  const current=profile.date===day&&catalog.date===day
   const candidates=catalog.items.flatMap(product=>{
-    const {id,category,units_per_box:size}=product
-    if(anchors.has(id)||blocked.has(id))return []
-    if(exactCategory && fold(category||"")!==search)return []
-    if(search&&!exactCategory) {
-      const text=fold([product.name,product.description,category,product.code,product.bar_code].join(" "))
+    const {id}=product
+    if(!current||anchors.has(id)||blocked.has(id))return []
+    const key=fold(product.category||"")
+    const previous=history.get(id)
+    const price=currentPrice(product,island,false,now)
+    if(!price)return []
+    const supplyInfo=supply(product,previous,now)
+    if(supplyInfo&&key)categories.set(key,product.category!.trim())
+    if(category&&category!==key)return []
+    if(exact && key!==search)return []
+    if(search&&!exact) {
+      const text=fold([product.name,product.description,key,product.code,product.bar_code].join(" "))
       if(!words.every(word=>text.includes(word)))return []
     }
-    const stock=available(product,now)
-    const price=currentPrice(product,island,false,now)
-    if(!price||stock==null||!Number.isFinite(stock)||stock<1)return []
-    const previous=history.get(id)
-    const fullCase=size&&Number.isSafeInteger(size)&&size>1&&size<=stock
-    const step=fullCase&&(!previous?.typical_units||previous.typical_units>=size)?size:1
+    if(!supplyInfo){
+      if(previous&&available(product,now)!=null&&product.units_per_box)low++
+      return []
+    }
     const personal=previous&&personalSignal(previous,day,profile.coverage.recent_complete)
-    const priority=focus.has(id)?{label:"Foco semanal",score:72,reason:focus.get(id)||"Prioridad comercial de la semana"}:undefined
-    const local=search||!categories.size||categories.has(category)?trending.get(id):undefined
-    const fallback=search?{label:"Catálogo",score:1,reason:category||"Disponible en BC"}:undefined
-    const signal=bestSignal([personal,local,priority,fallback])
-    if(!signal&&!pairs.has(id))return []
-    return [{product,step,stock:Math.floor(stock),price,previous,signal}]
+    const local=trending.get(id)
+    const observed=search||category
+    const fallback=observed?{label:"Alternativa",score:1,reason:"Por tu búsqueda · Sin compras registradas de este cliente"}:undefined
+    if(personal&&previous){
+      counts.known++
+      known.push({product,priority:personal.score,reason:personal.label+" · "+previous.purchases+
+        (previous.purchases===1?" compra":" compras")+" · "+previous.last_purchase.split("-").reverse().join("/")})
+    }
+    if(personal?.label==="Recuperar")counts.lost++
+    const inOrder=lines.some(line=>pairs.get(id)?.has(line.id))
+    if(!previous&&(local||fallback||inOrder))counts.new++
+    if(mode==="lost"&&personal?.label!=="Recuperar")return []
+    if(mode==="known"&&!previous)return []
+    if(mode==="new"&&(previous||!(local||fallback||inOrder)))return []
+    if(mode==="plan"&&!search&&!category&&personal?.early&&context.startWith!==id)return []
+    if(!personal&&!local&&!fallback&&!pairs.has(id))return []
+    const relevance=Math.min(8,2*Math.log2(1+(affinity.get(key)??0)))
+    const cheaper=Number(previous?.last_paid)>price?5:0
+    const rank=relevance+cheaper+Math.min(7,Math.log2(supplyInfo.depth))
+    return [{product,price,previous,personal,local,fallback,rank,key,...supplyInfo}]
   })
+  const groups=[...categories].sort(([a],[b])=>(affinity.get(b)??0)-(affinity.get(a)??0)||a.localeCompare(b,"es"))
+  known.sort((a,b)=>b.priority-a.priority||a.product.id-b.product.id)
+  return {groups,counts,known,low,candidates,pairs,anchors,island}
+}
+
+export function guidedSelection(context:Context,pool=guidePool(context)):Idea[] {
+  const {profile,catalog,policy,now,lines,skip,limit,smaller,quantities,mode="plan"}=context
+  const {candidates,pairs,island}=pool
+  const anchors=new Set(pool.anchors)
   const selected:Idea[]=[]
   const pending=lines.slice()
   const typical=typicalSpend(profile)
+  const brand=(p:FieldProduct)=>fold(p.name).split(/\s+/)[0]
   while(selected.length<limit) {
     const order=priceOrder(pending,catalog,island,now,policy,simulate)
     const bonus=bonusOpportunity(catalog,order,policy,simulate,island,skip,now)
     let best:Idea|undefined
     for(const item of candidates) {
-      const {product,price,stock,step,previous}=item
+      const {product,price,step,previous,maximum,target,personal,local,fallback}=item
       if(anchors.has(product.id))continue
       const related=pairs.get(product.id)
-      const pair=related&&Array.from(anchors).map(id=>related.get(id)).find(Boolean)
-      let signal=bestSignal([item.signal,pair])
+      const pair=related&&bestSignal(Array.from(anchors,id=>related.get(id)))
+      let signal=personal??pair??local??fallback
       if(!signal)continue
-      const usual=previous?.typical_units||step
-      const multiplier=smaller?1:Math.max(1,Math.floor(usual/step))
-      const affordable=typical?Math.max(1,Math.floor((typical-(order.gross??0))/(price*step))):multiplier
-      let count=step*Math.min(multiplier,affordable)
-      if(!smaller&&bonus?.p.id===product.id&&bonus.count<=usual&&bonus.count<=step*affordable
-          && (!quantities[product.id]||quantities[product.id]===bonus.count)) {
+      if(pair&&personal&&mode==="plan") {
+        signal=personal.label==="Historial"?pair:{...personal,reason:personal.reason+" · "+pair.reason}
+      }
+      const affordable=typical?Math.max(step,Math.floor((typical-(order.gross??0))/(price*step))*step):target
+      let count=smaller?step:Math.min(target,affordable)
+      const manual=quantities[product.id]
+      if(!smaller&&bonus?.p.id===product.id&&bonus.count<=maximum&&bonus.count<=affordable&&bonus.count%step===0
+          && (!manual||manual===bonus.count)) {
         count=bonus.count
         signal={label:"Mejora el descuento",score:96,reason:bonus.reason}
       }
-      const manual=quantities[product.id]
-      const max=Math.floor(Math.min(stock,999999)/step)*step
-      count=Math.min(max,manual?Math.max(1,Math.floor(manual/step))*step:count)
-      // Prefer variety over filling the three slots with similar formats.
-      let score=signal.score
-      if(selected.some(other=>other.label===signal.label))score-=18
-      if(selected.some(other=>other.product.name===product.name))score-=36
-      if(typical&&(order.gross??0)+price*count>typical)score-=20
-      if(focus.has(product.id))score+=4
-      if(!best||score>best.score)best={...item,...signal,score,count}
+      if(manual)count=Math.min(maximum,Math.max(1,Math.floor(manual/step))*step)
+      // Start with the client's own purchases. Reserve the third slot for
+      // a complementary item when we have basket evidence for this offer.
+      let score=signal.score+item.rank
+      if(mode==="plan"&&selected.length<2&&personal&&!personal.early)score+=100
+      if(pair)score+=selected.length===2||lines.length?36:10
+      if(mode==="plan"&&selected.length===2&&!previous&&local)score+=24
+      if(selected.some(other=>brand(other.product)===brand(product)))score-=45
+      if(selected.some(other=>fold(other.product.category||"")===item.key))score-=8
+      if(selected.some(other=>other.label===signal.label)&&personal)score-=5
+      if(typical&&(order.gross??0)+price*count>typical)score-=22
+      if(!selected.length&&context.startWith===product.id)score+=500
+      if(!best||score>best.score||score===best.score&&product.id<best.product.id)
+        best={...item,...signal,score,count}
     }
     if(!best)break
     selected.push(best)

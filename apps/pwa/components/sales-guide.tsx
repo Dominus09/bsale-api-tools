@@ -2,7 +2,7 @@
 import {useEffect,useMemo,useRef,useState} from "react"
 import type {FieldCatalog,SalesClientProfile} from "@/lib/api"
 import {simulate,type DiscountPolicy} from "@/lib/discounts"
-import {guideCategories,guideQuery,guidedSelection,spokenLine,typicalSpend} from "@/lib/sales-guide"
+import {type GuideMode,guidePool,guideQuery,guidedSelection,spokenLine,typicalSpend} from "@/lib/sales-guide"
 import {available,fold,isMelinka,orderCatalog,priceOrder,santiagoDay,units,type DraftLine} from "@/lib/sales-field"
 import {localDraft,sameLogin,type Draft,type Login} from "@/lib/sales-storage"
 import {useField} from "./sales-field-provider"
@@ -30,7 +30,9 @@ function Pitch({ideas,base,opening,all}:{ideas:Selection;base:Order;opening:Orde
   const start=ideas.slice(0,opening.rows.length-base.rows.length)
   const extra=ideas.slice(start.length)
   const initial=opening.gross!-(base.gross??0)
-  const previous=last>price&&start.length===1
+  const previous=Math.round(last)>price
+  const name=first.product.name.toLocaleLowerCase("es-CL")
+  const prompt=first.label==="Recuperar"?"¿Cómo te fue con "+name+"? ":first.label==="Reponer"?"¿Te queda "+name+"? ":""
   const speech=(item:Selection[number])=>spokenLine(item,
     ideas.some(i=>i!==item&&i.product.name===item.product.name))
   const stage=extra.length?opening:base
@@ -40,9 +42,10 @@ function Pitch({ideas,base,opening,all}:{ideas:Selection;base:Order;opening:Orde
     {all.rows.some(row=>row.rate!==improved.rate)?" en productos que participan":""}.</span>
   return <div className="guide-pitch">
     <strong>Cómo ofrecerlo</strong>
-    <p>“{previous&&<>La última vez pagaste {clp(Math.round(last))} por unidad. Hoy te podría quedar a {clp(price)}. </>}
+    <p>“{prompt}{previous&&<>{prompt?"Antes pagabas":"Por "+name+" pagabas"} {clp(Math.round(last))} c/u. Hoy podría quedar a {clp(price)}. </>}
       ¿Te dejo {start.map(speech).join(" y ")}?
       {!extra.length&&discount} {base.rows.length?(initial>=0?"El pedido subiría":"El pedido bajaría"):"Serían"} {clp(Math.abs(initial))}{opening.saving?" aprox.":""}”</p>
+    {first.label==="Recuperar"&&<small>Si dejó de pedirlo, pregunta si fue por precio, por poca salida o porque aún le queda.</small>}
     {!!extra.length&&<>
       <strong>Para sumar algo más</strong>
       <p>“¿Te sumo {extra.map(speech).join(" y ")}?{discount} El pedido {change>=0?"subiría":"bajaría"} {clp(Math.abs(change))}.”</p>
@@ -56,7 +59,7 @@ function codes(code?:string|null){
 }
 
 export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
-  const {publications,openOrder,refresh}=useField()
+  const {openOrder,refresh}=useField()
   const id=profile.client.client_id
   const seller=source.seller
   const [draft,setDraft]=useState<Draft>()
@@ -67,11 +70,14 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
   const [query,setQuery]=useState("")
   const [passed,pass]=useState<number[]>([])
   const [skip,omit]=useState<number[]>([])
-  const [limit,setLimit]=useState(3)
+  const [mode,setMode]=useState<GuideMode>("plan")
+  const [group,setGroup]=useState("")
+  const [startWith,start]=useState<number>()
+  const historyList=useRef<HTMLDetailsElement>(null)
   const [quantities,setQuantities]=useState<Record<number,number>>({})
   const [smaller,reduce]=useState(false)
   const [notice,notify]=useState("")
-  const [undo,remember]=useState<{draft:Draft;query:string;passed:number[];quantities:Record<number,number>;limit:number}>()
+  const [undo,remember]=useState<{draft:Draft;query:string;passed:number[];quantities:Record<number,number>;group:string;mode:GuideMode;startWith?:number}>()
   useEffect(()=>{
     let active=true
     setIssue("")
@@ -85,10 +91,13 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
 
   const island=isMelinka(source,id,profile.client.city)
   const catalog=useMemo(()=>orderCatalog(source,policy),[source,policy])
-  const ideas=useMemo(()=>draft?guidedSelection({
-    profile,catalog,policy,news:publications,now,query,smaller,quantities,limit,
-    skip:[...skip,...passed,...(draft.skip??[])],lines:draft.lines
-  }):[],[draft,profile,catalog,policy,publications,now,query,smaller,quantities,limit,skip,passed])
+  const {pool,ideas}=useMemo(()=>{
+    const context={profile,catalog,policy,now,query,category:group,mode,startWith,smaller,quantities,limit:3,
+      skip:[...skip,...(draft?.skip??[])],lines:draft?.lines??[]}
+    const pool=guidePool(context)
+    const remaining={...pool,candidates:pool.candidates.filter(item=>!passed.includes(item.product.id))}
+    return {pool,ideas:draft?guidedSelection(context,remaining):[]}
+  },[draft,profile,catalog,policy,now,query,group,mode,startWith,smaller,quantities,skip,passed])
   const spend=typicalSpend(profile)
   const staleStock=!ideas.length&&source.items.length>0&&source.items.every(p=>available(p,now)==null)
   const category=guideQuery(query)
@@ -110,10 +119,13 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
   const overLimit=all.rows.some(r=>r.manager)
   const valid=all.valid&&(!draft.delivery||draft.delivery>=catalog.date)
   const startingDraft=draft
-  function search(text:string){
+  function search(text:string,nextGroup=group,nextMode=mode){
+    start(undefined)
+    if(historyList.current)historyList.current.open=false
+    setGroup(nextGroup)
+    setMode(nextMode)
     setQuery(text)
     pass([])
-    setLimit(3)
     setQuantities({})
     notify("")
     remember(undefined)
@@ -132,9 +144,11 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
       const next=await localDraft(login,seller,id,{...startingDraft,lines:rows})
       if(!sameLogin(login))return
       setDraft(next)
-      remember(adding?{draft:startingDraft,query,passed,quantities,limit}:undefined)
-      setLimit(adding&&ideas.length>adding?ideas.length-adding:3)
+      remember(adding?{draft:startingDraft,query,passed,quantities,group,mode,startWith}:undefined)
+      if(adding)start(undefined)
       if(adding===ideas.length&&adding>0){
+        setGroup("")
+        setMode("plan")
         setQuery("")
         pass([])
         setQuantities({})
@@ -143,7 +157,9 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
         setQuery(undo.query)
         pass(undo.passed)
         setQuantities(undo.quantities)
-        setLimit(undo.limit)
+        start(undo.startWith)
+        setMode(undo.mode)
+        setGroup(undo.group)
       }
       notify(adding?"Guardado en el borrador":"Último cambio deshecho")
     }catch{
@@ -156,9 +172,31 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
   return <div className="guide">
     <input aria-label="Qué busca el cliente" type="search" placeholder="¿Qué busca? Ej. abarrotes, arroz…" value={query}
       onChange={e=>search(e.target.value)} autoComplete="off" disabled={busy}/>
-    <div className="sales-actions">
-      {["",...guideCategories].map(g=><button key={g} aria-pressed={category===g.toLowerCase()}
-        onClick={()=>search(g)} disabled={busy}>{g||"Sugerido"}</button>)}
+    <div className="guide-filters">
+      <select aria-label="Qué ofrecer" value={mode} disabled={busy}
+        onChange={e=>search(query,group,e.target.value as GuideMode)}>
+        <option value="plan">Para este cliente</option>
+        <option value="known">Ya compró ({pool.counts.known})</option>
+        <option value="lost">Recuperar ({pool.counts.lost})</option>
+        <option value="new">Para probar ({pool.counts.new})</option>
+      </select>
+      <select aria-label="Categoría de productos" value={group} disabled={busy}
+        onChange={e=>search("",e.target.value,mode)}>
+        <option value="">Categorías</option>
+        {pool.groups.map(([key,label])=><option key={key} value={key}>{label}</option>)}
+        {group&&!pool.groups.some(([key])=>key===group)&&<option value={group}>{group}</option>}
+      </select>
+    </div>
+    <div className="sales-line guide-context">
+      {pool.known.length?<details className="guide-known" ref={historyList}>
+        <summary>Ver historial ({pool.counts.known}) · {pool.counts.lost} para recuperar</summary>
+        <small>Elige un producto para armar la propuesta desde ahí.</small>
+        <div>{pool.known.map(({product,reason})=><button type="button" key={product.id} disabled={busy}
+          onClick={()=>{search(query,group,"plan");start(product.id)}}>
+          <b>{product.name} · {product.description}</b><small>{reason}</small>
+        </button>)}</div>
+      </details>:<small className="muted">Sin opciones del historial para este filtro</small>}
+      {(query||group||mode!=="plan"||startWith)&&<button disabled={busy} onClick={()=>search("","","plan")}>Ver todo</button>}
     </div>
     {!!lines.length&&<div className="guide-draft">
       <div className="sales-line"><b>Borrador · {lines.length} {lines.length===1?"producto":"productos"} · {base.valid?amount(base.gross):"Revisar"}</b>
@@ -177,11 +215,11 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
     {!ideas.length?<div className="field-notice">
       {staleStock?<><b>Stock por confirmar · Consulta qué le queda</b>
         {profile.habitual.filter(h=>!lines.some(l=>l.id===h.variant_id)&&!skip.includes(h.variant_id)
+          &&(!group||fold(h.product_type||"")===group)
           &&fold([h.product_type,h.product_name,h.variant].join(" ")).includes(category)).slice(0,3)
           .map(h=><p key={h.variant_id}>¿Cómo vas de {h.product_name} {h.variant}?</p>)}
         <small>Actualiza con señal antes de cotizar.</small></>:
-        query?"Sin más coincidencias con precio y stock vigentes.":"Busca otra categoría o revisa la descarga."}
-      {query&&<button onClick={()=>search("")}>Qué más ofrecer</button>}
+        passed.length?"Ya viste las opciones disponibles.":query||group||mode!=="plan"?"Sin más coincidencias con precio y stock suficientes.":"Sin sugerencias con respaldo suficiente. Busca un producto o elige una categoría."}
       <button onClick={refresh}>Actualizar</button>
     </div>:<div className="guide-layout">
       {valid&&<Pitch ideas={ideas} base={base} opening={opening} all={all}/>}
@@ -205,7 +243,7 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
             <div className="guide-controls">
               <button disabled={busy||count<=step} aria-label={"Restar "+title} onClick={()=>adjust(-step)}>−</button>
               <b>{units(count,p.units_per_box)}</b>
-              <button disabled={busy||count+step>Math.min(stock,999999)} aria-label={"Aumentar "+title} onClick={()=>adjust(step)}>+</button>
+              <button disabled={busy||count+step>idea.maximum} aria-label={"Aumentar "+title} onClick={()=>adjust(step)}>+</button>
               <button disabled={busy} onClick={()=>omit([...skip,p.id])}>{previous?"Ya tiene":"Pasar"}</button>
               <button className="btn-primary" aria-label={"Sumar "+title} disabled={busy||!valid}
                 onClick={()=>save([...lines,additions[index]],1)}>+ Sumar</button>
@@ -214,7 +252,9 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
           </article>
         })}
         <div className="sales-actions">
-          <button disabled={busy} onClick={()=>{pass([...passed,...additions.map(a=>a.id)]);setLimit(3)}}>Otras ideas</button>
+          {pool.candidates.some(i=>!passed.includes(i.product.id)&&!additions.some(a=>a.id===i.product.id)
+            &&(i.previous||i.local||i.fallback||lines.some(line=>pool.pairs.get(i.product.id)?.has(line.id))))&&
+            <button disabled={busy} onClick={()=>{pass([...passed,...additions.map(a=>a.id)]);setQuantities({});start(undefined)}}>Otras ideas</button>}
           {(smaller||ideas.some(i=>i.count>i.step))&&<button disabled={busy} onClick={()=>{reduce(!smaller);setQuantities({})}}>{smaller?"Cantidad habitual":"Bajar el monto"}</button>}
         </div>
       </div>
@@ -236,9 +276,10 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
         </>:<p className="order-alert">Revisa stock, precios y fecha de entrega en Pedidos antes de cotizar.</p>}
       </div>
     </div>}
+    {pool.low>0&&<small className="muted">{pool.low} {pool.low===1?"producto del historial quedó fuera":"productos del historial quedaron fuera"} por stock insuficiente en BC. Puedes revisar el catálogo en Pedidos.</small>}
     <div className="sales-actions">
-      {passed.length>0&&<button onClick={()=>{pass([]);setLimit(3)}}>Primeras ideas</button>}
-      {skip.length>0&&<button onClick={()=>{omit(skip.slice(0,-1));pass([]);setLimit(3)}}>Deshacer descarte</button>}
+      {passed.length>0&&<button onClick={()=>{pass([])}}>Primeras ideas</button>}
+      {skip.length>0&&<button onClick={()=>{omit(skip.slice(0,-1));pass([])}}>Deshacer descarte</button>}
     </div>
   </div>
 }

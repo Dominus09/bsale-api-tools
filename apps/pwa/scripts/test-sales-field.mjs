@@ -60,7 +60,7 @@ try {
         client:path.endsWith("/43")?{client_id:43,display_name:"QA Ruta",city:"Quellón"}:{client_id:42,display_name:client.display_name,city:client.city},not_recent:[],recent_purchases:[],
         habitual:[{variant_id:1,purchases:3,product_type:"Bebidas",units:6,last_purchase:date}]})
       if(path.endsWith("/field-catalog"))return Response.json({date,seller:seller.code,price_source:"raw-v2",melinka:[42],items:[
-        {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:25,units_per_box:12,
+        {id:1,bar_code:"0012345678901",name:"Bebida QA",description:"500 ml",category:"Bebidas",available:48,units_per_box:12,
          route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:735,island_price:970,route_net:500,island_net:807},
         {id:5,name:"Complemento QA",description:"500 ml",category:"Bebidas",rotation:"idle",available:100,units_per_box:12,
          route_at:new Date().toISOString(),island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString(),route_price:500,island_price:600,route_net:400,island_net:500},
@@ -143,6 +143,9 @@ try {
   await page.getByText(/Ya tiene una OC hoy/).waitFor()
   const guide=()=>page.locator(".guide")
   await guide().getByText(/Última vez/).waitFor()
+  await guide().getByText(/Ver historial/).click()
+  await guide().locator(".guide-known button").first().click()
+  assert.equal(await guide().locator(".guide-known[open]").count(),0)
   await guide().getByRole("button",{name:"Cotizar",exact:true}).first().click()
   await page.locator(".quote-card > .price-board").getByText("$970",{exact:true}).waitFor()
   await page.getByRole("button",{name:"Cerrar",exact:true}).click()
@@ -391,6 +394,12 @@ try {
   await page.getByText("Qué ofrecer hoy",{exact:true}).waitFor()
   await page.getByText(/Historial parcial/).first().waitFor()
   const category=guide().getByRole("searchbox")
+  const groups=guide().getByLabel("Categoría de productos")
+  await groups.selectOption("abarrotes")
+  assert.equal(await guide().locator("article").count(),3)
+  await guide().getByLabel("Qué ofrecer",{exact:true}).selectOption("known")
+  assert.equal(await guide().locator("article").count(),0)
+  await guide().getByRole("button",{name:"Ver todo",exact:true}).click()
   await category.fill("abarrots")
   await guide().getByText("Cómo ofrecerlo").waitFor()
   assert.equal(await guide().locator("article").count(),3)
