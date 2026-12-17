@@ -1,5 +1,7 @@
 """Separate closed sales from today's order book. No write access to Bsale."""
+from collections import Counter, defaultdict
 from contextlib import closing
+from itertools import combinations
 from datetime import date, timedelta
 
 from fastapi import HTTPException
@@ -145,6 +147,65 @@ def _rotation(cur, day):
     return {r["variant_id"]: r["volume"] for r in cur.fetchall()}
 
 
+def _market_signals(cur, day, code):
+    """Compute anonymous evidence once per seller download, never per profile."""
+    from backend.services.sales_client_tools import CITY, SCOPE, coverage
+    cutoff = day - timedelta(days=30)
+    if not coverage(cur, cutoff, day)["recent_complete"]:
+        return []
+    cur.execute(f"""
+        SELECT lower(trim({CITY})) AS city, v.client_id, v.emission_date, v.bsale_id,
+               array_agg(DISTINCT d.variant_id) AS variants
+        FROM bsale_raw.documents v
+        JOIN bsale.rutero r ON r.company_id=v.company_id AND r.bsale_id=v.client_id
+        JOIN bsale_raw.document_details d ON d.company_id=v.company_id
+            AND d.document_id=v.bsale_id AND d.document_version_hash=v.version_hash
+        WHERE {SCOPE} AND v.document_type_id IN (1,6) AND v.details_complete
+            AND v.emission_date >= %s AND v.emission_date < %s
+            AND r.activo AND lower(trim(r.vendedor))=%s AND d.quantity>0
+            AND d.variant_id IS NOT NULL
+        GROUP BY 1, v.client_id, v.emission_date, v.bsale_id
+    """, (cutoff, day, code))
+    return _aggregate_markets(cur.fetchall())
+
+
+def _aggregate_markets(receipts):
+    markets = defaultdict(list)
+    for row in receipts:
+        if row["city"]:
+            markets[row["city"]].append(row)
+    result = []
+    for city, rows in markets.items():
+        stores = len({row["client_id"] for row in rows})
+        if stores < 5:
+            continue
+        days = defaultdict(set)
+        together = defaultdict(set)
+        for row in rows:
+            client = row["client_id"]
+            variants = row["variants"]
+            for variant in variants:
+                days[variant, client].add(row["emission_date"])
+            # Very large wholesale receipts are poor evidence of product affinity.
+            if len(variants) <= 60:
+                for pair in combinations(sorted(variants), 2):
+                    together[pair].add(client)
+        buyers = Counter(variant for variant, client in days)
+        repeat = Counter(variant for (variant, client), dates in days.items() if len(dates)>1)
+        for variant, count in buyers.items():
+            if count >= 3:
+                result.append(dict(city=city, variant=variant, buyers=count,
+                                   repeat=repeat[variant], stores=stores))
+        for (left, right), clients in together.items():
+            if len(clients) < 3:
+                continue
+            for anchor, other in ((left,right), (right,left)):
+                if len(clients)*2 >= buyers[anchor]:
+                    result.append(dict(city=city, anchor=anchor, variant=other,
+                                       together=len(clients), buyers=buyers[anchor]))
+    return result
+
+
 def field_catalog(user):
     """One read-only BC snapshot. Include island prices only for assigned island routes."""
     from backend.services.sales_client_tools import CITY
@@ -201,4 +262,12 @@ def field_catalog(user):
             stock = product["available"]
             if sold is not None and stock and stock > 0 and stock >= sold * 3:
                 product["rotation"] = "idle" if sold == 0 else "slow"
-        return {"seller": code, "date": day, "melinka": island, "items": items, "price_source": "raw-v2"}
+        cur.execute("SAVEPOINT market")
+        try:
+            market = _market_signals(cur, day, code)
+        except PgError:
+            cur.execute("ROLLBACK TO SAVEPOINT market")
+            market = []
+        cur.execute("RELEASE SAVEPOINT market")
+        return {"seller": code, "date": day, "melinka": island, "items": items,
+                "price_source": "raw-v2", "market": market}

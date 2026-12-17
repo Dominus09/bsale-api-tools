@@ -69,6 +69,9 @@ try {
         ...[0,48,3,12].map((available,i)=>({id:20+i,bar_code:"00000123450"+i,name:"Aceite QA "+i,description:"Vegetal 900 cc (SEC 12)",
           category:"Abarrotes",available,units_per_box:12,route_at:new Date().toISOString(),route_price:2000,route_net:1500,
           api_fetched_at:new Date(Date.now()-(i===3?7200001:0)).toISOString()})),
+        ...["Arroz","Fideos","Salsa"].map((name,i)=>({id:60+i,name,description:"QA",category:"Abarrotes",
+          available:40,units_per_box:10,bar_code:"780000021456"+i,island_price:1000,island_net:840,
+          island_at:new Date().toISOString(),api_fetched_at:new Date().toISOString()})),
         ...Array.from({length:12},(_,i)=>({id:100+i,name:"Error QA "+i,photo:"https://cat.quillotana.cl/products/fail"+i+".webp",available:1})),
         {id:90,name:"Sin foto QA",photo:"https://cat.quillotana.cl/products/missing.webp",available:1},
         {id:2,name:"Foto oculta QA",photo:"https://cat.quillotana.cl/products/987654.webp",available:1},
@@ -138,7 +141,13 @@ try {
   const y=await page.evaluate(()=>scrollY)
   await ficha.click()
   await page.getByText(/Ya tiene una OC hoy/).waitFor()
-  await page.getByText(/Última compra del formato/).waitFor()
+  const guide=()=>page.locator(".guide")
+  await guide().getByText(/Última vez/).waitFor()
+  await guide().getByRole("button",{name:"Cotizar",exact:true}).first().click()
+  await page.locator(".quote-card > .price-board").getByText("$970",{exact:true}).waitFor()
+  await page.getByRole("button",{name:"Cerrar",exact:true}).click()
+  await guide().getByRole("button").filter({hasText:"Bebida QA"}).first().click()
+  assert.equal(await page.evaluate(()=>window.copied),"0012345678901")
   await page.getByRole("button",{name:/Volver/}).click()
   await ficha.waitFor()
   assert.ok(Math.abs(await page.evaluate(()=>scrollY)-y)<2)
@@ -380,8 +389,24 @@ try {
   await page.locator('.sales-drawer a[href="#agenda"]').click()
   await page.getByRole("button",{name:"Ficha",exact:true}).click()
   await page.getByText("Qué ofrecer hoy",{exact:true}).waitFor()
-  await page.locator(".sales-profile .order-tip").getByText(/Sin ventas en BC/).waitFor()
-  await page.getByText("Parcial",{exact:true}).waitFor()
+  await page.getByText(/Historial parcial/).first().waitFor()
+  const category=guide().getByRole("searchbox")
+  await category.fill("abarrots")
+  await guide().getByText("Cómo ofrecerlo").waitFor()
+  assert.equal(await guide().locator("article").count(),3)
+  await fit([320,390,768,834,1180])
+  await guide().getByRole("button",{name:/Sumar Arroz/}).click()
+  await guide().getByText(/Borrador · 3 productos/).waitFor()
+  await guide().getByText("Ver para digitar en Bsale").click()
+  await guide().getByText("214560",{exact:true}).waitFor()
+  assert.equal(await guide().locator("article").count(),2)
+  await guide().getByRole("button",{name:"Deshacer",exact:true}).click()
+  await guide().getByText(/Borrador · 2 productos/).waitFor()
+  await guide().getByRole("button",{name:"Sumar los 3 productos"}).click()
+  await guide().getByText(/Borrador · 5 productos/).waitFor()
+  await guide().getByRole("button",{name:"Deshacer",exact:true}).click()
+  await guide().getByText(/Borrador · 2 productos/).waitFor()
+  console.log("PASS offline multi-product guide, category typo, shared draft, barcode and undo")
   assert.equal(await page.getByRole("textbox").count(),0)
   await fit([320,768,375])
   await page.getByRole("button",{name:"Productos",exact:true}).click()
@@ -412,13 +437,7 @@ try {
   assert.equal(await quantity("Cajas generales").inputValue(),"")
   await page.getByRole("button",{name:"Cerrar",exact:true}).click()
   console.log("PASS offline simulation with independent approval per line")
-  await page.locator(".offer-grid").getByRole("button",{name:"Cotizar",exact:true}).click()
-  await priceBoard().getByText("$970",{exact:true}).waitFor()
-  await page.getByRole("button",{name:"Cerrar",exact:true}).click()
-  const mix=page.getByRole("button").filter({hasText:"Reposición"})
-  await mix.getByText(/970/).waitFor()
-  await mix.click()
-  assert.equal(await page.evaluate(()=>window.copied),"0012345678901")
+  assert.equal(await category.inputValue(),"abarrots")
   await page.locator("summary").filter({hasText:"Estrategia QA"}).click()
   await page.locator(".sales-profile > section > details[open]").getByText("Condición comercial QA",{exact:true}).waitFor()
   await page.getByRole("button",{name:/Volver/}).click()

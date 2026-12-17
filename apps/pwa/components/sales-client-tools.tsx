@@ -1,4 +1,5 @@
 "use client"
+import {SalesGuide} from "./sales-guide"
 import {DiscountTools,ProductQuote} from "./sales-discounts"
 import {buildAddressSearchUrl,buildGoogleMapsNavigation} from "@/lib/navigation"
 import {SalesIcon} from "./sales-navigation"
@@ -7,7 +8,7 @@ import {whatsapp,ProductPhoto} from "./sales-dashboard"
 import {useEffect,useLayoutEffect,useRef,useState} from "react"
 import {useField} from "./sales-field-provider"
 import {formatRutDisplay} from "@/lib/format-rut"
-import {opportunities,netTrend,localPortfolio,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
+import {netTrend,localPortfolio,santiagoDay,fold} from "@/lib/sales-field"
 import {StockBadge} from "./sales-stock"
 import {useSalesProfile} from "./use-sales-profile"
 import {getSalesPortfolio,type SalesPortfolio,type SalesProductHistory} from "@/lib/api"
@@ -37,7 +38,7 @@ export function useProfileNavigation(){
 }
 
 export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;ordered?:boolean}){
-  const {pack,choose,openOrder,publications,agenda}=useField()
+  const {pack,login,choose,openOrder,publications,agenda}=useField()
   const [selected,pick]=useState<number|null>(null)
   const [tab,change]=useState("Resumen")
   const [gross,setGross]=useState(false)
@@ -51,7 +52,6 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
   },[])
   const day=santiagoDay(new Date(now))
   const island=!!pack?.catalog.melinka.includes(id)||fold(profile?.client.city||"")==="melinka"
-  const mix=profile&&pack&&profile.client.client_id===id?suggestedMix(profile,pack.catalog,publications,now):[]
   const actions=publications?.date===day?publications.strategies.filter(s=>s.starts_on<=day&&day<=s.ends_on):[]
   function products(rows:SalesProductHistory[]){
     return rows.length?rows.map(p=>{
@@ -91,16 +91,6 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
   const partial=coverage.closed<coverage.expected
   const trendLabel=trend?trend.percent.toLocaleString("es-CL",{signDisplay:"exceptZero",maximumFractionDigits:1})+"%":
     coverage.comparison_complete&&coverage.recent_complete?"Sin base":"Parcial"
-  const tip=pack&&catalog&&!ordered?opportunities(pack.catalog,publications,profile,island,[],mix.map(r=>r.product.id),now)[0]:null
-  const offer=mix[0]
-  const restore=offer&&coverage.recent_complete&&profile.not_recent.some(h=>h.variant_id===offer.product.id)
-  const advice=ordered?"Ya tiene una OC hoy. Revisa el pedido en Bsale antes de ofrecer más productos.":
-    !coverage.recent_complete?"Confirma la última compra antes de ofrecer reposición.":
-    days==null?"Consulta qué productos trabaja el local y revisa el catálogo.":
-    restore?"Pregunta por "+offer.product.name+". Lleva 30 días o más sin comprar este formato.":
-    trend&&trend.percent<0?"El neto bajó. Pregunta qué le quedó en stock antes de reponer.":
-    days>=30?"Retoma el contacto y confirma qué le falta en el local.":
-    offer?"Pregunta cuánto le queda de "+offer.product.name+" y revisen si necesita reponer.":"Revisa los productos habituales antes de cotizar."
   const total=gross?stats.gross_30d:stats.net_30d
   return <div className="sales-profile">
     {selected!=null&&active&&<ProductQuote key={[id,active.id,active.revision,day].join(":")} profile={profile} ordered={ordered}
@@ -123,7 +113,23 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
       {["Resumen","Productos","Documentos","Gestiones"].map(k=>
         <button key={k} aria-pressed={tab===k} onClick={()=>change(k)}>{k}</button>)}
     </div>
+    <div hidden={tab!=="Resumen"} className="guide-summary">
+      {profile.client.observations&&<p className="field-notice">{profile.client.observations}</p>}
+      <section className="card sales-offer">
+        <div className="offer-heading"><h2>Qué ofrecer hoy</h2>
+          {active&&<DiscountTools key={[id,active.id,active.revision,day,stats.last_purchase].join(":")} action={active} day={day} profile={profile} ordered={ordered}/>}
+        </div>
+        {ordered&&<p className="field-notice">Ya tiene una OC hoy. Revisa el pedido en Bsale antes de ofrecer más productos.</p>}
+        {profile.history?.[0]?.note&&<small className="muted">Última gestión · {profile.history[0].note}</small>}
+        {partial&&<small className="order-alert">Historial parcial · {coverage.closed}/{coverage.expected} días de BC</small>}
+        {pack&&catalog&&login?<SalesGuide key={JSON.stringify([login.key,pack.catalog.seller,id,day])}
+          profile={profile} source={pack.catalog} login={login} policy={active?.policy??null} now={now} quote={pick}/>:
+          <p className="muted">Actualiza el catálogo y la cartera para ver las sugerencias.</p>}
+      </section>
+    </div>
     {tab==="Resumen"&&<>
+      <details className="card guide-history">
+        <summary>Última compra · {days==null?"Sin registro":days===1?"Ayer":"Hace "+days+" días"} · {money(stats.last_net)} neto</summary>
       <section className="card profile-pulse">
         <div className="profile-kpis">
           <div><small>Última compra</small><b>{days==null?"Sin registro":days===1?"Ayer":"Hace "+days+" días"}</b><small>{stats.last_purchase?fmt(stats.last_purchase):"En 180 días"}</small></div>
@@ -132,39 +138,6 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
           <div><small>Variación neta</small><b className={!trend||!trend.percent?"":trend.percent>0?"sales-ok":"sales-amber"}>{trendLabel}</b><small>30 días vs. 30 previos</small></div>
         </div>
         <small className="profile-source">BC · Hasta ayer{partial?" · Historial parcial, "+coverage.closed+"/"+coverage.expected+" días":""}</small>
-      </section>
-      {profile.client.observations&&<p className="field-notice">{profile.client.observations}</p>}
-      <section className="card sales-offer">
-        <div className="offer-heading"><h2>Qué ofrecer hoy</h2>
-          {active&&<DiscountTools key={[id,active.id,active.revision,day,stats.last_purchase].join(":")} action={active} day={day} profile={profile} ordered={ordered}/>}
-        </div>
-        <p>{advice}</p>
-        {tip&&<article className="order-tip">
-          <ProductPhoto url={tip.p.photo}/>
-          <small className="order-reason">Para ampliar el pedido</small>
-          <strong>{tip.p.name} {tip.p.description}</strong>
-          <small>{tip.reason}</small>
-          {tip.note&&<p>{tip.note}</p>}
-          <div className="sales-line"><StockBadge stock={tip.stock} box={tip.p.units_per_box}>{money(tip.value)} por un.</StockBadge>
-            <button onClick={()=>openOrder(id,tip.p.id)}>Ver en pedido</button>
-          </div>
-        </article>}
-        {mix.length?<small className="muted">{island?"Melinka":"Ruta Facturas"} · Bruto por unidad · Stock de referencia BC</small>:
-          <small className="muted">Sin sugerencias con historial, precio y stock recientes. Revisa Productos o actualiza el catálogo.</small>}
-        <div className="offer-grid">
-          {mix.map(({product:p,reason,stock,gross})=>{
-            const history=profile.habitual.find(h=>h.variant_id===p.id)??profile.not_recent.find(h=>h.variant_id===p.id)
-            return <article key={p.id}>
-            <CopyProduct code={p.bar_code}>
-              <ProductPhoto url={p.photo}/>
-              <small className="offer-reason">{reason}</small>
-              <strong>{p.name}</strong>{" "}{p.description}
-              {history&&<small className="muted">Última compra del formato · {fmt(history.last_purchase)}</small>}
-              <StockBadge stock={stock} box={p.units_per_box}><span className="offer-price"><b>{money(gross)}</b></span></StockBadge>
-            </CopyProduct>
-            {active&&<button className="offer-quote" onClick={()=>pick(p.id)}>Cotizar</button>}
-          </article>})}
-        </div>
       </section>
       <section className="card profile-finance">
         <div className="sales-line"><strong>Últimos 30 días</strong>
@@ -179,6 +152,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
           <small className="muted">Bodega Central · Desde {fmt(profile.history_from)} · {coverage.closed}/{coverage.expected} días disponibles. Incluye compras con otros vendedores.</small>
         </details>
       </section>
+      </details>
       {actions.length>0&&<section className="card"><h2>Estrategias vigentes</h2>
         {actions.map(a=><details key={a.id} className="sales-detail">
           <summary>{a.highlighted?"★ ":""}{a.title}<small>Hasta el {fmt(a.ends_on)}</small></summary>

@@ -429,3 +429,35 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .order-cap.granted{border-color:#56d5a4;background:#12352e;color:#9bf3d1}
 .order-cap.granted small:last-child{color:#cfede3}
 .seller .order-cap button{margin-top:4px;font-size:.84rem}
+
+/* Client profile: keep the conversation and its draft together on tablets. */
+.seller:has(.guide-summary){max-width:1080px}
+.seller .guide-summary[hidden]{display:none}
+.seller .guide{margin-top:10px}
+.guide .sales-line:empty,.guide .sales-actions:empty{display:none}
+.guide .sales-actions{margin:9px 0}
+.guide-layout{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);align-items:start}
+.guide-pitch,.guide-total,.guide-draft{border:1px solid var(--border);border-radius:14px;padding:12px 14px;background:#1c2028}
+.guide-pitch{background:linear-gradient(120deg,#40212e,#291c28);border-color:#704054}
+.guide-pitch strong,.guide-label{color:#ffafc0;font-size:.86rem}
+.guide-pitch p+strong{display:block;border-top:1px solid #ffffff25;padding-top:10px;margin-top:10px}
+.seller .guide-pitch p{font-size:.98rem;line-height:1.46}
+.guide-products article{border-bottom:1px solid var(--border);padding:6px 0 12px}
+.guide-products article:first-child{padding-top:0}
+.guide-products article .stock-detail{margin:0}
+.guide-products article small{line-height:1.45}
+.guide-products .sales-line,.guide-total .sales-line,.guide-draft .sales-line{flex-wrap:wrap;font-size:.87rem}
+.guide-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
+.seller .guide-controls button{font-size:.83rem;padding:7px 10px;min-width:44px}
+.guide-controls b{font-size:.83rem}
+.seller .guide-controls .guide-link{border:none;color:#ffacba;background:transparent}
+.guide-total h3{font-size:1rem;margin:0 0 9px}
+.seller .guide-total .btn-primary{width:100%;margin-top:12px}
+.guide-total small+.sales-line{margin-top:10px}
+.seller .guide-history summary{font-weight:650}
+.guide-history .card{box-shadow:none;margin-top:12px}
+@media(min-width:760px){
+  .guide-layout{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);grid-template-rows:auto auto 1fr;gap:14px 20px}
+  .guide-products{grid-column:1;grid-row:1/4}
+  .guide-pitch,.guide-total{grid-column:2}
+}

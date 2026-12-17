@@ -146,16 +146,35 @@ def profile(user,client_id):
             ORDER BY v.emission_date DESC,v.bsale_id DESC LIMIT 10""",(client_id,start,day))
         recent=[dict(r) for r in cur.fetchall()]
         # Stable SKU identity; catalog labels enrich actual purchase lines. No payload exposed.
-        cur.execute(f"""WITH lines AS (
-            SELECT dd.variant_id,MAX(dd.payload->>'variantDescription') AS history_label,MAX(dd.payload->>'variantCode') AS history_code,
-                COUNT(DISTINCT v.bsale_id) AS purchases,COALESCE(SUM(dd.quantity),0) AS units,
-                MAX(v.emission_date) AS last_purchase
+        cur.execute(f"""WITH purchases AS (
+            SELECT dd.variant_id, v.emission_date, v.bsale_id,
+                   MAX(dd.payload->>'variantDescription') AS history_label,
+                   MAX(dd.payload->>'variantCode') AS history_code,
+                   SUM(dd.quantity) AS quantity,
+                   CASE WHEN bool_and(COALESCE(dd.payload->>'totalAmount','') ~ '^[0-9]+([.][0-9]+)?$')
+                        THEN SUM(CASE WHEN dd.payload->>'totalAmount' ~ '^[0-9]+([.][0-9]+)?$'
+                                      THEN (dd.payload->>'totalAmount')::numeric END) / SUM(dd.quantity)
+                   END AS paid
             FROM bsale_raw.documents v
             JOIN bsale_raw.document_details dd ON dd.company_id=v.company_id AND dd.document_id=v.bsale_id
                 AND dd.document_version_hash=v.version_hash
             WHERE v.client_id=%s AND {SCOPE} AND v.details_complete AND v.document_type_id IN (1,6)
                 AND v.emission_date >= %s AND v.emission_date < %s AND dd.variant_id IS NOT NULL AND dd.quantity>0
-            GROUP BY dd.variant_id
+            GROUP BY dd.variant_id,v.emission_date,v.bsale_id
+        ), intervals AS (
+            SELECT *, emission_date - lag(emission_date) OVER (
+                PARTITION BY variant_id ORDER BY emission_date,bsale_id
+            ) AS gap FROM purchases
+        ), lines AS (
+            SELECT variant_id, MAX(history_label) AS history_label, MAX(history_code) AS history_code,
+                   COUNT(*) AS purchases, SUM(quantity) AS units, MAX(emission_date) AS last_purchase,
+                   (array_agg(quantity ORDER BY emission_date DESC,bsale_id DESC))[1] AS last_units,
+                   (array_agg(paid ORDER BY emission_date DESC,bsale_id DESC))[1] AS last_paid,
+                   percentile_disc(0.5) WITHIN GROUP (ORDER BY quantity) AS typical_units,
+                   CASE WHEN count(*) FILTER (WHERE gap>0)>=2
+                        THEN percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) FILTER (WHERE gap>0)
+                   END AS interval_days
+            FROM intervals GROUP BY variant_id
         ), enriched AS (
             SELECT l.*,p.name AS product_name,pt.name AS product_type,
                 COALESCE(NULLIF(bv.description,''),l.history_label) AS variant,
@@ -165,8 +184,14 @@ def profile(user,client_id):
             LEFT JOIN bsale.products p ON p.company_id=3 AND p.bsale_id=bv.product_id
             LEFT JOIN bsale.product_types pt ON pt.company_id=3 AND pt.bsale_id=p.product_type_id
         )
-        SELECT * FROM enriched ORDER BY purchases DESC,units DESC,variant_id LIMIT 30""",(client_id,start,day))
+        SELECT * FROM enriched ORDER BY purchases DESC,units DESC,variant_id""",(client_id,start,day))
         products=[dict(r) for r in cur.fetchall()]
+        # The guide also needs less frequent purchases outside the top ten.
+        signals = [{key: row[key] for key in (
+            "variant_id", "last_purchase", "purchases", "last_paid", "last_units",
+            "typical_units", "interval_days"
+        )} for row in products]
+        products = products[:30]
         if products:
             cur.execute("SELECT to_regclass('bsale.catalog_view') IS NOT NULL AS ready")
             if cur.fetchone()["ready"]:
@@ -203,7 +228,7 @@ def profile(user,client_id):
                 WHERE company_id=3 AND seller_code=%s AND client_bsale_id=%s
                 ORDER BY recorded_at DESC LIMIT 20""",(code,client_id,code,client_id))
             history=cur.fetchall()
-        return {"history":history,"coverage":cov,"client":dict(item),"stats":stats,"recent_purchases":recent,"habitual":habitual,
+        return {"buying_signals":signals,"history":history,"coverage":cov,"client":dict(item),"stats":stats,"recent_purchases":recent,"habitual":habitual,
                 "not_recent":discontinued,"date":day,"history_from":start,"source":SOURCE}
 
 
