@@ -4,7 +4,8 @@ import {useEffect,useState} from "react"
 import {useField} from "./sales-field-provider"
 import {CopyProduct} from "./sales-barcode"
 import {ProductPhoto} from "./sales-dashboard"
-import {available,santiagoDay,salesWeek,units} from "@/lib/sales-field"
+import {available,santiagoDay,salesWeek} from "@/lib/sales-field"
+import {StockBadge} from "./sales-stock"
 
 const dateLabel=(d:string)=>d.split("-").reverse().join("/")
 export function Publications({focus=false}:{focus?:boolean}){
@@ -29,7 +30,11 @@ export function Publications({focus=false}:{focus?:boolean}){
           const p=pack?.catalog.items.find(x=>x.id===item.id)
           const stock=p?available(p,now):null
           return <article key={item.id} style={{borderTop:"1px solid var(--border)",padding:"12px 0"}}>
-            <CopyProduct code={p?.bar_code||item.bar_code}><ProductPhoto url={p?.photo}/><strong>{p?.name||item.name||"Variante "+item.id}</strong><p>{p?.description||item.description}</p><small>{item.reason}</small><p>{stock==null?"Stock por confirmar":units(stock,p?.units_per_box)+" BC"} · Consulta precio en Catálogo</p></CopyProduct>
+            <CopyProduct code={p?.bar_code||item.bar_code}>
+              <ProductPhoto url={p?.photo}/><strong>{p?.name||item.name||"Variante "+item.id}</strong>
+              <p>{p?.description||item.description}</p><small>{item.reason}</small>
+              <StockBadge stock={stock} box={p?.units_per_box}>Consulta precio en Catálogo</StockBadge>
+            </CopyProduct>
           </article>
         })}
       </>:<>

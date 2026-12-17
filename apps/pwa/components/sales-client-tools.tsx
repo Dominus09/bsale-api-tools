@@ -7,7 +7,8 @@ import {whatsapp,ProductPhoto} from "./sales-dashboard"
 import {useEffect,useLayoutEffect,useRef,useState} from "react"
 import {useField} from "./sales-field-provider"
 import {formatRutDisplay} from "@/lib/format-rut"
-import {opportunities,netTrend,localPortfolio,units,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
+import {opportunities,netTrend,localPortfolio,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
+import {StockBadge} from "./sales-stock"
 import {useSalesProfile} from "./use-sales-profile"
 import {getSalesPortfolio,type SalesPortfolio,type SalesProductHistory} from "@/lib/api"
 
@@ -62,7 +63,10 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
       <ProductPhoto url={p.photo}/><small className="muted">{p.product_type||"Tipo no disponible"}</small>
       <strong>{p.product_name||p.variant||"Producto sin nombre registrado"}</strong>{" "}{p.variant}
       <small title={p.sku||""} className="muted">{p.purchases} {p.purchases===1?"compra":"compras"} · {Number(p.units).toLocaleString("es-CL")} un. · {fmt(p.last_purchase)}</small>
-      <small>{p.units_per_box?p.units_per_box+" un./caja · ":""}{cached||p.available==null?"Stock por confirmar":units(p.available,p.units_per_box)+" BC"}{grossPrice!=null?(island?" · Melinka":" · Ruta Facturas")+" bruto "+money(grossPrice):" · Precio por confirmar"}</small>
+      <StockBadge stock={cached?null:p.available??null} box={p.units_per_box}>
+        {p.units_per_box?p.units_per_box+" un./caja":null}
+      </StockBadge>
+      <small>{grossPrice!=null?(island?"Melinka":"Ruta Facturas")+" bruto "+money(grossPrice):"Precio por confirmar"}</small>
       </CopyProduct>
       {entry&&active&&<button onClick={()=>pick(entry.id)}>Cotizar</button>}
     </article>}):<p className="muted">No hay productos que cumplan este criterio en el historial consultado.</p>
@@ -141,7 +145,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
           <strong>{tip.p.name} {tip.p.description}</strong>
           <small>{tip.reason}</small>
           {tip.note&&<p>{tip.note}</p>}
-          <div className="sales-line"><span>{money(tip.value)} por un. · {units(tip.stock,tip.p.units_per_box)} BC</span>
+          <div className="sales-line"><StockBadge stock={tip.stock} box={tip.p.units_per_box}>{money(tip.value)} por un.</StockBadge>
             <button onClick={()=>openOrder(id,tip.p.id)}>Ver en pedido</button>
           </div>
         </article>}
@@ -156,7 +160,7 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
               <small className="offer-reason">{reason}</small>
               <strong>{p.name}</strong>{" "}{p.description}
               {history&&<small className="muted">Última compra del formato · {fmt(history.last_purchase)}</small>}
-              <small className="offer-price"><b>{money(gross)}</b> · {units(stock,p.units_per_box)} BC</small>
+              <StockBadge stock={stock} box={p.units_per_box}><span className="offer-price"><b>{money(gross)}</b></span></StockBadge>
             </CopyProduct>
             {active&&<button className="offer-quote" onClick={()=>pick(p.id)}>Cotizar</button>}
           </article>})}

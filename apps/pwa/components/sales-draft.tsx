@@ -1,7 +1,8 @@
 "use client"
 import {useEffect,useMemo,useRef,useState} from "react"
 import {getFieldCatalog,getSalesPublications,type FieldCatalog,type FieldProduct,type SalesPortfolioClient,type SellerOrders,type SalesPublications} from "@/lib/api"
-import {available,bonusOpportunity,buyingRhythm,caseOffers,clientSearch,currentPrice,fold,isMelinka,opportunities,orderCatalog,priceOrder,santiagoDay,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
+import {available,bonusOpportunity,buyingRhythm,caseOffers,clientSearch,currentPrice,isMelinka,opportunities,orderCatalog,priceOrder,productIndex,productMatches,santiagoDay,stockStatus,suggestedMix,units,type DraftLine} from "@/lib/sales-field"
+import {StockBadge} from "./sales-stock"
 import {formatRutDisplay} from "@/lib/format-rut"
 import {SalesIcon} from "./sales-navigation"
 import {simulate} from "@/lib/discounts"
@@ -75,7 +76,7 @@ function EditLine({row,lines,catalog,island,now,policy,busy,replace,close}:{
       {box>0&&<label>Cajas de {box}<input type="number" name="boxes" min="0" max="999999" step="1" inputMode="numeric" value={cases} onChange={e=>setCases(e.target.value)}/></label>}
       <label>Unidades sueltas<input type="number" name="units" min="0" max="999999" step="1" inputMode="numeric" value={loose} onChange={e=>setLoose(e.target.value)}/></label>
     </div>
-    <small>{row.stock==null?"Stock por confirmar":units(row.stock,box)+" disponibles en BC"}</small>
+    <StockBadge stock={row.stock} box={box} count={valid?count:0}/>
     <label className="order-check"><input type="checkbox" name="exclude" checked={excluded} onChange={e=>exclude(e.target.checked)}/>Excluir de los tramos y descuentos</label>
     <div className="order-estimate" aria-live="polite">
       {!valid?<small className="order-alert">Ingresa una cantidad entera de 1 a 999.999 unidades.</small>:
@@ -256,11 +257,11 @@ function Editor(props:EditorProps){
     [d.payment||"Pago por acordar",d.delivery?dateLabel(d.delivery):"Fecha por acordar"].join(" · ")
   const memo=summary(order,customer,d,catalog.date)
   const url=whatsapp(customer.phone)
-  const index=useMemo(()=>catalog.items.map(p=>({p,key:fold([p.name,p.description,p.bar_code,p.code,p.category].join(" "))})),[catalog.items])
-  const terms=fold(q).split(/\s+/)
-  const results=!showProducts?[]:selected?catalog.items.filter(p=>p.id===selected):q.trim()?
-    index.filter(({key})=>terms.every(t=>key.includes(t))).map(x=>x.p):
-    catalog.items.filter(p=>(available(p,now)??0)>0&&currentPrice(p,island,false,now))
+  const index=useMemo(()=>productIndex(catalog.items),[catalog.items])
+  const results=useMemo(()=>!showProducts?[]:selected?catalog.items.filter(p=>p.id===selected):q.trim()?
+    productMatches(index,q,island,false,now).map(x=>x.item):
+    catalog.items.filter(p=>(available(p,now)??0)>0&&currentPrice(p,island,false,now)),
+    [showProducts,selected,catalog.items,index,q,island,now])
   const current=rows.find(r=>r.id===editing)
   const pitchAmount=tip&&tip.count>1?(tip.count===tip.p.units_per_box?"una caja":units(tip.count,tip.p.units_per_box)):"una unidad"
   const extra=tip&&!locked?priceOrder([...d.lines,{id:tip.p.id,count:tip.count}],catalog,island,now,policy,simulate):null
@@ -320,25 +321,26 @@ function Editor(props:EditorProps){
     if(!await verify())return
     await save({...d,stage,date:day,snapshot:stamp,proposal:memo})
   }
-  const addControls=(p:FieldProduct)=>{
-    const left=(available(p,now)??0)-(d.lines.find(l=>l.id===p.id)?.count??0)
-    const size=p.units_per_box??0
-    const value=currentPrice(p,island,false,now)
-    return <div className="sales-actions">
-      <button disabled={busy||!value||left<1} onClick={()=>add(p,1)}>+ 1 un.</button>
-      {size>1&&Number.isSafeInteger(size)&&<button disabled={busy||!value||left<size} onClick={()=>add(p,size)}>+ Caja × {size}</button>}
-    </div>
-  }
   function displayProduct(p:FieldProduct,reason?:string){
     const stock=available(p,now)
     const value=currentPrice(p,island,false,now)
+    const size=p.units_per_box??0
+    const hasCase=size>1&&Number.isSafeInteger(size)
+    const count=d.lines.find(l=>l.id===p.id)?.count??0
+    const {remaining}=stockStatus(stock,size,count)
     return <article key={p.id} className="order-item">
       <ProductPhoto url={p.photo}/>
       {reason&&<small className="order-reason">{reason}</small>}
       <strong>{title(p)}</strong>
-      <small className="muted">{p.bar_code||p.code} · {stock==null?"Stock por confirmar":stock<=0?"Sin stock":units(stock,p.units_per_box)+" BC"}</small>
-      <b>{money(value)}</b> por un. {value!=null&&!!p.units_per_box&&p.units_per_box>1&&" · "+clp(value*p.units_per_box)+" por caja"}
-      {addControls(p)}
+      <StockBadge stock={stock} box={size} count={count}>
+        {count>0&&<span>{units(count,size)} en pedido</span>}
+        {(p.bar_code||p.code)&&<span className="stock-code">{p.bar_code||p.code}</span>}
+      </StockBadge>
+      {value==null?<b>Precio por confirmar</b>:<><b>{clp(value)}</b> por un.{hasCase&&" · "+clp(value*size)+" por caja"}</>}
+      {(remaining>0||count>0)&&value!=null&&<div className="sales-actions">
+        <button disabled={busy||remaining<1} onClick={()=>add(p,1)}>+ 1 un.</button>
+        {hasCase&&<button disabled={busy||remaining<size} onClick={()=>add(p,size)}>+ Caja × {size}</button>}
+      </div>}
     </article>
   }
   function goToReview(){
@@ -425,7 +427,8 @@ function Editor(props:EditorProps){
               {r.eligible>0&&r.rate>0&&r.count>r.eligible&&<small>{r.count-r.eligible} un. sueltas a precio de lista</small>}
               {inferred.includes(r)&&<small className="order-alert">Comodín · Caja según SEC y estrategia. Confirma el envase y las unidades.</small>}
               {r.manager&&<small className="order-alert">Se aplicó el tope del vendedor. Un descuento mayor requiere gerencia.</small>}
-              {r.warning&&<small className="order-alert">{r.warning}</small>}
+              {!locked&&r.p&&<StockBadge stock={r.stock} box={size} count={r.count}/>}
+              {r.warning&&(locked||!r.gross)&&<small className="order-alert">{r.warning}</small>}
               {!locked&&<div className="sales-actions">
                 <button disabled={busy||r.count<=1} aria-label={"Restar unidad "+r.id} onClick={()=>replace(d.lines.map(l=>l.id===r.id?{...l,count:l.count-1}:l))}>−</button>
                 <button disabled={busy||!r.p} aria-label={"Editar cantidad "+r.id} onClick={()=>{edit(r.id);quantity.current?.showModal()}}>{r.count} un. ✎</button>
@@ -496,7 +499,7 @@ function Editor(props:EditorProps){
           </div>
           <small className="order-reason">{tip.reason}</small>
           {tip.note&&<p>{tip.note}</p>}
-          <small className="muted">{units(tip.stock,tip.p.units_per_box)} en BC · Lista {clp(tip.value)} c/u</small>
+          <StockBadge stock={tip.stock} box={tip.p.units_per_box}>Lista {clp(tip.value)} c/u</StockBadge>
           {extra?.valid&&extra.gross!=null&&order.gross!=null&&
             <p>“¿Probamos con {pitchAmount} de {tip.p.name}? {extra.saving>order.saving&&<>Ahorras <b>{clp(extra.saving-order.saving)}</b> más y el </>}{extra.saving<=order.saving&&"El "}pedido quedaría en <b>{clp(extra.gross)}</b>.”</p>}
           <div className="sales-actions">

@@ -2,9 +2,10 @@
 import {useEffect,useMemo,useRef,useState,type ReactNode} from "react"
 import type {FieldCatalog,FieldProduct,SalesClientProfile} from "@/lib/api"
 import {quoteAmounts,quoteTerms,type Counts,type DiscountPolicy,type LineKind} from "@/lib/discounts"
-import {available,bonusFormat,currentPrice,fold,productLine,santiagoDay,suggestedQuantity,units,type suggestedMix} from "@/lib/sales-field"
+import {available,bonusFormat,currentPrice,fold,productIndex,productMatches,productLine,santiagoDay,suggestedQuantity,type suggestedMix} from "@/lib/sales-field"
 import {ProductPhoto,clp} from "./sales-dashboard"
 import {CopyProduct} from "./sales-barcode"
+import {StockBadge} from "./sales-stock"
 
 type Base={catalog:FieldCatalog;island:boolean;net:boolean;now:number}
 type Mix=ReturnType<typeof suggestedMix>
@@ -12,17 +13,9 @@ type Search=Base&{suggestions:Mix;selected?:number;pick:(id:number)=>void}
 
 export function QuoteSearch({catalog,suggestions,island,net,now,selected,pick}:Search){
   const [q,setQ]=useState("")
-  const index=useMemo(()=>catalog.items.map(item=>({
-    item,text:fold([item.name,item.description,item.category,item.code,item.bar_code].join(" "))
-  })),[catalog.items])
+  const index=useMemo(()=>productIndex(catalog.items),[catalog.items])
   const term=fold(q)
-  const words=term.split(/\s+/)
-  const rows=term?index.filter(r=>words.every(w=>r.text.includes(w))).map(({item})=>{
-    const stock=available(item,now)
-    const amount=currentPrice(item,island,net,now)
-    const exact=term===fold(item.bar_code||"")||term===fold(item.code||"")
-    return {item,stock,amount,priority:exact?2:amount!=null&&(stock??0)>0?1:0}
-  }).sort((a,b)=>b.priority-a.priority):[]
+  const rows=productMatches(index,term,island,net,now)
   function choose(id:number){pick(id);setQ("")}
   const more=suggestions.filter(r=>r.product.id!==selected)
   return <div className="quote-search">
@@ -37,7 +30,7 @@ export function QuoteSearch({catalog,suggestions,island,net,now,selected,pick}:S
       {rows.slice(0,8).map(({item,stock,amount})=><button key={item.id} onClick={()=>choose(item.id)}>
         <ProductPhoto url={item.photo}/><strong>{item.name}</strong> {item.description}
         <small className="muted">{item.category} · {item.bar_code||item.code||item.id}</small>
-        <small>{amount==null?"Precio por confirmar":clp(amount)} · {stock==null?"Stock por confirmar":stock<=0?"Agotado":units(stock,item.units_per_box)+" BC"}</small>
+        <StockBadge stock={stock} box={item.units_per_box}><b>{amount==null?"Precio por confirmar":clp(amount)}</b></StockBadge>
       </button>)}
     </div>:more.length>0&&<details className="quote-matches" key={selected}>
       <summary>Más sugerencias para este cliente · {more.length}</summary>
@@ -143,7 +136,7 @@ export function QuoteCard({suggestions,catalog,item,reason,profile,ordered,p,kin
       {reason&&<small className="offer-reason">{reason}</small>}
       <small className="muted">{item.category} · {item.bar_code||item.code||item.id}</small>
       <strong>{item.name}</strong> {item.description}
-      <small className={ready?"sales-ok":"sales-amber"}>{stock==null?"Stock BC por confirmar":stock<=0?"Sin stock en BC":units(stock,size)+" en BC · Referencial"}</small>
+      <StockBadge stock={stock} box={size}>Referencial</StockBadge>
     </CopyProduct>
     {ordered?<small className="sales-amber">Ya tiene un pedido hoy. Revisa su OC antes de sumar productos.</small>:
       profile&&!profile.coverage.recent_complete&&<small className="sales-amber">Historial parcial · Confirma qué le queda antes de reponer.</small>}
