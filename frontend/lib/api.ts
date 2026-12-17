@@ -5211,6 +5211,7 @@ export interface ProductsMasterPage {
 }
 
 export interface GetProductsMasterParams {
+  company_id?: number
   product_type?: string
   photo_status?: ProductPhotoFilter
   stock_status?: ProductStockFilter
@@ -5246,8 +5247,8 @@ export interface ProductsMasterLogisticsStats {
   completeness_pct: number
 }
 
-export async function getProductsMasterLogisticsStats(): Promise<ProductsMasterLogisticsStats> {
-  const res = await fetch(`${API_URL}/products-master/logistics-stats`, {
+export async function getProductsMasterLogisticsStats(companyId?: number): Promise<ProductsMasterLogisticsStats> {
+  const res = await fetch(`${API_URL}/products-master/logistics-stats${companyId ? "?company_id="+companyId : ""}`, {
     headers: getAuthHeaders(),
   })
   if (!res.ok) {
@@ -5277,6 +5278,7 @@ export async function getProductsMaster(
   signal?: AbortSignal,
 ): Promise<ProductsMasterPage> {
   const qs = new URLSearchParams()
+  if (params?.company_id) qs.set("company_id", String(params.company_id))
   if (params?.without_supplier) {
     qs.set("without_supplier", "true")
   }
@@ -5311,6 +5313,9 @@ export async function getProductsMaster(
     throw new Error(typeof error?.detail === "string" ? error.detail : "Error al cargar productos maestros")
   }
   const data = await res.json()
+  if (params?.company_id && data?.company_id !== params.company_id) {
+    throw new Error("No se pudo verificar la empresa del maestro. Actualiza la API antes de continuar.")
+  }
   if (data && Array.isArray(data.items)) {
     return {
       items: data.items,
@@ -5324,8 +5329,8 @@ export async function getProductsMaster(
   return { items: [], total: 0, limit, offset }
 }
 
-export async function getProductMasterTypes(signal?: AbortSignal): Promise<string[]> {
-  const res = await fetch(`${API_URL}/products-master/types`, { headers: getAuthHeaders(), signal, cache: "no-store" })
+export async function getProductMasterTypes(signal?: AbortSignal, companyId?: number): Promise<string[]> {
+  const res = await fetch(`${API_URL}/products-master/types${companyId ? "?company_id="+companyId : ""}`, { headers: getAuthHeaders(), signal, cache: "no-store" })
   if (!res.ok) throw new Error("No se pudieron cargar los tipos de producto")
   const data = await res.json()
   return Array.isArray(data.items) ? data.items : []

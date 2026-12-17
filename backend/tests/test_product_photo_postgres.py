@@ -401,3 +401,51 @@ def test_raw_partial_coverage_without_legacy_fallback(services, monkeypatch):
                 DELETE FROM bsale.companies WHERE company_id=5;
             """)
             conn.commit()
+
+
+def test_selected_company_master_stock_filters_and_totals(services, monkeypatch):
+    monkeypatch.setattr(pm, "get_connection", services)
+    user = {"id": 42, "company_ids": [3]}
+    with closing(services()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO bsale.products_master(id,barcode,product_name,variant_name,sku,product_type)
+            VALUES(901,'0123456789012','Example QA','750 ml','ABC','TEST A'),
+                  (902,'123456789012','Example QA','750 ml','ABC','TEST B');
+            INSERT INTO bsale.product_master_variants VALUES
+                (901,3,'AUTO_EXACT',601,'0123456789012'),
+                (902,1,'AUTO_EXACT',602,'123456789012'),
+                (902,3,'MISSING',NULL,'123456789012'),
+                (901,2,'MANUAL',603,'0123456789012');
+            INSERT INTO bsale_raw.variants(company_id,bsale_id,bar_code)
+            VALUES(3,601,'0123456789012'),(1,602,'123456789012'),(2,603,'0123456789012');
+            INSERT INTO bsale_raw.stocks(company_id,variant_id,office_id,quantity_available,quantity_reserved)
+            VALUES(3,601,1,4,0),(3,601,2,7,0),(1,602,1,80,0),(2,603,1,55,0);
+        """)
+    try:
+        def page(company_id, offset=0, stock=True):
+            return pm._list_master_page(None,False,None,"Example QA",False,1,offset,
+                include_stock=stock,stock_status="with" if stock else "all",
+                company_id=company_id,stock_company_ids=[company_id])
+        for company,barcode,units in [(1,"123456789012",80),(2,"0123456789012",55),(3,"0123456789012",11)]:
+            result=page(company)
+            assert result["company_id"]==company and result["total"]==1
+            assert result["items"][0]["barcode"]==barcode
+            assert result["items"][0]["stock_consolidated"]==units
+            assert result["stock_inventory"]["company_ids_with_data"]==[company]
+            assert page(company,1)["total"]==1
+            assert page(company,stock=False)["items"][0]["barcode"]==barcode
+        assert "TEST A" in pm.list_product_master_types(user,3)["items"]
+        assert "TEST B" not in pm.list_product_master_types(user,3)["items"]
+        assert pm.products_master_logistics_stats(1,{"company_ids":[1]})["total"]==1
+        assert admin.pallet_stats(1)["total"]==1
+        with pytest.raises(HTTPException) as denied:
+            pm.list_products_master_management(company_id=1,user=user)
+        assert denied.value.status_code==403
+    finally:
+        with closing(services()) as conn, conn, conn.cursor() as cur:
+            cur.execute("""
+                DELETE FROM bsale_raw.stocks WHERE variant_id IN (601,602,603);
+                DELETE FROM bsale_raw.variants WHERE bsale_id IN (601,602,603);
+                DELETE FROM bsale.product_master_variants WHERE product_master_id IN (901,902);
+                DELETE FROM bsale.products_master WHERE id IN (901,902);
+            """)

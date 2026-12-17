@@ -73,8 +73,12 @@ def logistics_completeness_pct(
     return round(score * 100.0, 1)
 
 
-def fetch_logistics_stats(cur: Any) -> dict[str, Any]:
-    cur.execute(_LOGISTICS_STATS_SQL)
+def fetch_logistics_stats(cur: Any, company_id: int | None = None) -> dict[str, Any]:
+    from backend.services.product_master_company import MEMBERSHIP
+    if company_id is None:
+        cur.execute(_LOGISTICS_STATS_SQL)
+    else:
+        cur.execute(_LOGISTICS_STATS_SQL + " AND " + MEMBERSHIP, (company_id,))
     row = cur.fetchone()
     if not row:
         return {}

@@ -67,7 +67,8 @@ def _pallet_row(row) -> dict:
             "load_weight_kg": round(float(boxes * weight), 4) if boxes and weight and weight > 0 else None}
 
 
-def pallet_stats() -> dict:
+def pallet_stats(company_id: int | None = None) -> dict:
+    from backend.services.product_master_company import MEMBERSHIP
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -76,7 +77,8 @@ def pallet_stats() -> dict:
             cur.execute("""
                 SELECT COUNT(*)::bigint, COUNT(*) FILTER (WHERE boxes_per_pallet > 0)::bigint
                 FROM bsale.products_master WHERE is_active = TRUE
-            """)
+            """ + (" AND " + MEMBERSHIP if company_id is not None else ""),
+                        (company_id,) if company_id is not None else ())
             total, covered = cur.fetchone()
             return {"schema_ready": True, "total": int(total), "with_boxes_per_pallet": int(covered)}
     finally:

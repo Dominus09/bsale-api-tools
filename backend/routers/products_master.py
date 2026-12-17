@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.db import get_connection
+from backend.services.product_master_company import MEMBERSHIP, check_company
 from backend.auth.multiapp import require_erp_app
 from backend.auth.permissions import require_management_access
 from backend.services import catalog_photo_inventory as photo_inventory
@@ -232,12 +233,13 @@ def _apply_patch(
 
 
 @router.get("/products-master/logistics-stats")
-def products_master_logistics_stats() -> Dict[str, Any]:
+def products_master_logistics_stats(company_id: Optional[int] = None, user: dict = Depends(require_erp_app)) -> Dict[str, Any]:
     """KPIs del maestro logístico para dashboard Distribuidora."""
+    check_company(user, company_id)
     conn = get_connection()
     try:
         cur = conn.cursor()
-        stats = fetch_logistics_stats(cur)
+        stats = fetch_logistics_stats(cur, company_id)
         cur.close()
     finally:
         conn.close()
@@ -253,18 +255,24 @@ def list_products_master(
     logistics_incomplete: bool = Query(False),
     limit: int = Query(_DEFAULT_PAGE_SIZE, ge=1, le=_MAX_PAGE_SIZE),
     offset: int = Query(0, ge=0),
+    company_id: Optional[int] = None,
+    user: dict = Depends(require_erp_app),
 ) -> Dict[str, Any]:
+    check_company(user, company_id)
     return _list_master_page(supplier_id, without_supplier, product_type, search,
-                             logistics_incomplete, limit, offset)
+                             logistics_incomplete, limit, offset, company_id=company_id)
 
 
 def _list_master_page(supplier_id, without_supplier, product_type, search,
                       logistics_incomplete, limit, offset, *,
                       inventory=None, photo_status="all", include_stock=False,
-                      stock_status="all", stock_company_ids=None) -> Dict[str, Any]:
+                      stock_status="all", stock_company_ids=None, company_id=None) -> Dict[str, Any]:
     where_sql, params = _products_master_where(
         supplier_id, without_supplier, product_type, search, logistics_incomplete
     )
+    if company_id is not None:
+        where_sql += (" AND " if where_sql else " WHERE ") + MEMBERSHIP
+        params.append(company_id)
     if photo_status != "all":
         if inventory is None:
             raise HTTPException(503, "No se pudo verificar el inventario de fotografías. Intenta nuevamente.")
@@ -284,11 +292,13 @@ def _list_master_page(supplier_id, without_supplier, product_type, search,
         cte = ""
         select = _PM_SELECT
         if include_stock:
-            stock_meta = master_stock.stock_coverage(cur, stock_company_ids)
+            stock_meta = master_stock.stock_coverage(cur, stock_company_ids, company_id)
             if stock_status != "all" and not stock_meta["available"]:
                 raise HTTPException(503, "No hay datos de stock sincronizados para filtrar.")
             base += master_stock.STOCK_JOIN
-            cte = master_stock.STOCK_CTE
+            cte = master_stock.stock_cte(company_id)
+            if company_id is not None:
+                params.insert(0, company_id)
             select += master_stock.STOCK_SELECT
             clause = master_stock.stock_filter_sql(stock_status)
             if clause:
@@ -331,14 +341,16 @@ def _list_master_page(supplier_id, without_supplier, product_type, search,
         "limit": limit,
         "offset": offset,
     }
+    if company_id is not None:
+        response["company_id"] = company_id
     if stock_meta is not None:
         response["stock_inventory"] = stock_meta
     return response
 
 
 @router.get("/products-master/types")
-def list_product_master_types(user: dict = Depends(require_erp_app)) -> Dict[str, Any]:
-    """All real product types; independent of pagination and photo availability."""
+def list_product_master_types(user: dict = Depends(require_erp_app), company_id: Optional[int] = None) -> Dict[str, Any]:
+    check_company(user, company_id)
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -346,8 +358,8 @@ def list_product_master_types(user: dict = Depends(require_erp_app)) -> Dict[str
                 SELECT DISTINCT BTRIM(product_type) AS product_type
                 FROM bsale.products_master
                 WHERE NULLIF(BTRIM(product_type), '') IS NOT NULL
-                ORDER BY product_type
-            """)
+            """ + (" AND " + MEMBERSHIP if company_id is not None else "") +
+                        " ORDER BY product_type", (company_id,) if company_id is not None else ())
             return {"items": [r[0] for r in cur.fetchall()]}
     finally:
         conn.close()
@@ -366,8 +378,10 @@ def list_products_master_management(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     user: dict = Depends(require_management_access),
+    company_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Management-only photo inventory; legacy list consumers never call GitHub."""
+    check_company(user, company_id)
     started = perf_counter()
     inventory = None
     try:
@@ -380,6 +394,8 @@ def list_products_master_management(
     photos_done = perf_counter()
     wants_stock = include_stock or stock_status != "all"
     kwargs = {"inventory": inventory, "photo_status": photo_status}
+    if company_id is not None:
+        kwargs["company_id"] = company_id
     if wants_stock:
         kwargs.update(include_stock=True, stock_status=stock_status,
                       stock_company_ids=user.get("company_ids"))
@@ -398,7 +414,7 @@ def list_products_master_management(
         # Stock source or permissions must not break ordinary logistics work.
         result = _list_master_page(supplier_id, without_supplier, product_type, search,
                                    logistics_incomplete, limit, offset,
-                                   inventory=inventory, photo_status=photo_status)
+                                   inventory=inventory, photo_status=photo_status, company_id=company_id)
         result["stock_inventory"] = {"available": False, "companies_total": None,
                                      "companies_with_data": None, "latest_sync_at": None,
                                      "source": "bsale_raw.stocks.quantity_available",

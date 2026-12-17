@@ -10,7 +10,7 @@ from fastapi import HTTPException
 # An inventory record belongs to precisely one company/variant/office. The
 # existing stock sync reconciles this composite key. Group BEFORE joining the
 # master to avoid fan-out from companies, branches, or product mappings.
-STOCK_CTE = """
+_CTE = """
 WITH company_barcode_stock AS MATERIALIZED (
     SELECT BTRIM(v.bar_code) AS stock_barcode,
            s.company_id,
@@ -23,6 +23,7 @@ WITH company_barcode_stock AS MATERIALIZED (
     JOIN bsale.companies c ON c.company_id = s.company_id AND c.active = TRUE
     JOIN bsale_raw.variants v ON v.company_id = s.company_id AND v.bsale_id = s.variant_id
     WHERE v.state = 0 AND v.missing_since IS NULL AND NULLIF(BTRIM(v.bar_code), '') IS NOT NULL
+    {company_filter}
     GROUP BY BTRIM(v.bar_code), s.company_id
 ), consolidated_stock AS MATERIALIZED (
     SELECT stock_barcode,
@@ -35,6 +36,11 @@ WITH company_barcode_stock AS MATERIALIZED (
     GROUP BY stock_barcode
 )
 """
+def stock_cte(company_id: int | None) -> str:
+    return _CTE.format(company_filter="AND s.company_id = %s" if company_id is not None else "")
+
+
+STOCK_CTE = stock_cte(None)
 STOCK_JOIN = """
 LEFT JOIN consolidated_stock st
   ON st.stock_barcode = BTRIM(products_master.barcode)
@@ -54,11 +60,15 @@ def stock_filter_sql(status: str) -> str | None:
     }[status]
 
 
-def stock_coverage(cur, company_ids: list[int] | None) -> dict:
+def stock_coverage(cur, company_ids: list[int] | None, company_id: int | None = None) -> dict:
     # Auth scope originates in require_management_access/require_erp_app.
     # A restricted manager must not receive group-wide stock or its counts.
     cur.execute("SELECT company_id FROM bsale.companies WHERE active = TRUE ORDER BY company_id")
     active_ids = [int(r[0]) for r in cur.fetchall()]
+    if company_id is not None:
+        if company_id not in active_ids:
+            raise HTTPException(403, "Empresa inactiva o inexistente.")
+        active_ids = [company_id]
     if company_ids is not None and not set(active_ids).issubset(set(company_ids)):
         raise HTTPException(403, "El stock consolidado requiere acceso a todas las empresas activas.")
     cur.execute("""
@@ -67,10 +77,10 @@ def stock_coverage(cur, company_ids: list[int] | None) -> dict:
                MAX(s.api_fetched_at) AS last_stock_sync
         FROM bsale.companies c
         LEFT JOIN bsale_raw.stocks s ON s.company_id = c.company_id
-        WHERE c.active = TRUE
+        WHERE c.active = TRUE AND c.company_id = ANY(%s)
         GROUP BY c.company_id
         ORDER BY c.company_id
-    """)
+    """, (active_ids,))
     rows = cur.fetchall()
     known = [r for r in rows if r[1] > 0]
     timestamps = [r[2] for r in known if r[2] is not None]

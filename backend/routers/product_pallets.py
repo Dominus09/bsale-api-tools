@@ -27,9 +27,11 @@ def list_pallet_data(ids: str = Query(..., max_length=1500), user: dict = Depend
 
 
 @router.get("/pallets/stats")
-def get_pallet_stats(user: dict = Depends(require_management_access)):
+def get_pallet_stats(user: dict = Depends(require_management_access), company_id: int | None = None):
+    from backend.services.product_master_company import check_company
+    check_company(user, company_id)
     admin.actor_id(user)
-    return admin.pallet_stats()
+    return admin.pallet_stats(company_id) if company_id is not None else admin.pallet_stats()
 
 
 @router.patch("/id/{row_id}/pallet")

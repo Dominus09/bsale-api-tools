@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import {
+  getStoredCompanyId, getStoredCompanyName,
   getProductsMaster,
   getProductMasterTypes,
   type ProductPhotoFilter,
@@ -138,6 +139,26 @@ function InlineNumberInput({
 }
 
 export default function MaestroLogisticoPage() {
+  const [company, setCompany] = useState<{id: number; name: string} | null>(null)
+  useEffect(() => {
+    function readSelection() {
+      const id = getStoredCompanyId()
+      if (!id) {
+        setCompany(null)
+        window.location.replace("/company-selector?from=maestro")
+        return
+      }
+      setCompany({id, name: getStoredCompanyName() || "Empresa " + id})
+    }
+    readSelection()
+    window.addEventListener("storage", readSelection)
+    return () => window.removeEventListener("storage", readSelection)
+  }, [])
+  if (!company) return <p>Verificando empresa…</p>
+  return <CompanyMaster key={company.id} companyId={company.id} companyName={company.name} />
+}
+
+function CompanyMaster({companyId, companyName}: {companyId: number; companyName: string}) {
   const [commercial,switchTab]=useState(false)
   const {staff}=useAuthMe()
   const [rows, setRows] = useState<ProductMasterRow[]>([])
@@ -197,7 +218,7 @@ export default function MaestroLogisticoPage() {
   useEffect(() => {
     if (!photoAccess) return
     const controller = new AbortController()
-    void getPalletStats(controller.signal).then(data => { if (!controller.signal.aborted) setPalletCoverage(data) }).catch(() => undefined)
+    void getPalletStats(controller.signal, companyId).then(data => { if (!controller.signal.aborted) setPalletCoverage(data) }).catch(() => undefined)
     return () => controller.abort()
   }, [photoAccess, palletRevision])
   async function savePallet(row: ProductMasterRow, raw: string) {
@@ -270,7 +291,7 @@ export default function MaestroLogisticoPage() {
 
   useEffect(() => {
     const controller = new AbortController()
-    void getProductMasterTypes(controller.signal).then(types => {
+    void getProductMasterTypes(controller.signal, companyId).then(types => {
       if (!controller.signal.aborted) setProductTypes(types)
     }).catch(e => { if (!controller.signal.aborted) setTypesError(e instanceof Error ? e.message : "Tipos no disponibles") })
       .finally(() => { if (!controller.signal.aborted) setTypesLoading(false) })
@@ -278,7 +299,7 @@ export default function MaestroLogisticoPage() {
   }, [])
 
   const filterQueryParams = useMemo((): GetProductsMasterParams => {
-    const p: GetProductsMasterParams = {}
+    const p: GetProductsMasterParams = {company_id: companyId}
     if (debouncedSearch) p.search = debouncedSearch
     if (filterType !== FILTER_ALL_TYPES) p.product_type = filterType.slice(5)
     if (photoAccess) { p.management_page = true; p.photo_status = filterPhoto; p.include_stock = true; p.stock_status = filterStock }
@@ -336,7 +357,7 @@ export default function MaestroLogisticoPage() {
       setStatsLoading(true)
       setStatsError("")
       try {
-        const s = await getProductsMasterLogisticsStats()
+        const s = await getProductsMasterLogisticsStats(companyId)
         if (!cancelled) setStats(s)
       } catch {
         if (!cancelled) {
@@ -475,20 +496,25 @@ export default function MaestroLogisticoPage() {
 
   const pageFrom = total === 0 ? 0 : page * pageSize + 1
   const pageTo = Math.min((page + 1) * pageSize, total)
-  const tabs=staff?.is_owner&&<div className="flex gap-2"><Button variant={commercial?"outline":"default"} onClick={()=>{switchTab(false);setListRevision(n=>n+1)}}>Logística</Button><Button variant={commercial?"default":"outline"} onClick={()=>switchTab(true)}>Clasificación comercial</Button></div>
-  if(commercial&&staff?.is_owner)return <div className="space-y-4">{tabs}<Rules master/></div>
+  const tabs=companyId===3&&staff?.is_owner&&<div className="flex gap-2"><Button variant={commercial?"outline":"default"} onClick={()=>{switchTab(false);setListRevision(n=>n+1)}}>Logística</Button><Button variant={commercial?"default":"outline"} onClick={()=>switchTab(true)}>Clasificación comercial</Button></div>
+  if(companyId===3&&commercial&&staff?.is_owner)return <div className="space-y-4">{tabs}<Rules master/></div>
   const canPrev = !error && page > 0 && !loading
   const canNext = !error && !loading && (page + 1) * pageSize < total
   const selectDisabled = suppliersLoading || !!suppliersError || suppliers.length === 0
 
   return (
     <div className="space-y-6">
-      {tabs}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge variant="secondary">Empresa {companyId} · {companyName}</Badge>
+          <Button type="button" variant="outline" size="sm" onClick={() => window.location.assign("/company-selector?from=maestro")}>Cambiar empresa</Button>
+        </div>
+        {tabs}
+      </div>
       <div>
         <h1 className="text-[28px] font-semibold leading-8 tracking-[-0.02em] text-lq-ink sm:text-[32px] sm:leading-9 font-semibold">Maestro logístico productos</h1>
         <p className="text-sm text-muted-foreground">
-          Datos de cubicación y proveedor por código de barras. Los nombres y CxC se actualizan
-          desde Bsale; peso y dimensiones solo se editan aquí.
+          Los productos y el stock corresponden a la empresa seleccionada. Las fichas logísticas se comparten por código de barras.
         </p>
       </div>
 
@@ -602,9 +628,9 @@ export default function MaestroLogisticoPage() {
               </Select>
             </div> : null}
             {photoAccess ? <div className="flex min-w-[180px] flex-1 flex-col gap-1.5 sm:max-w-[220px]">
-              <Label className="text-xs text-muted-foreground">Stock consolidado</Label>
+              <Label className="text-xs text-muted-foreground">Stock de la empresa</Label>
               <Select value={filterStock} onValueChange={v => { setPage(0); setFilterStock(v as ProductStockFilter) }}>
-                <SelectTrigger aria-label="Filtrar stock consolidado" className="h-9 w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="Filtrar stock de la empresa" className="h-9 w-full"><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="all">Todos</SelectItem><SelectItem value="with">Con stock</SelectItem><SelectItem value="without">Saldo cero o negativo</SelectItem><SelectItem value="unknown">Sin datos de stock</SelectItem></SelectContent>
               </Select>
             </div> : null}
@@ -631,10 +657,12 @@ export default function MaestroLogisticoPage() {
             <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => setListRevision(v => v + 1)}>Volver a consultar</Button>
           </div> : null}
           {photoAccess ? <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
-            <div><span className="font-medium">Stock V2 · todas las oficinas, incluidas auxiliares</span><p className="mt-0.5 text-muted-foreground">{loading ? "Consultando existencias…" : stockInventory?.available ? `${stockInventory.companies_with_data} de ${stockInventory.companies_total} empresas con datos (ID ${stockInventory.company_ids_with_data?.join(", ") || "—"}) · Última consulta registrada: ${formatSyncAt(stockInventory.latest_sync_at)}` : stockInventory?.reason || "Stock no verificado."}</p><p className="text-muted-foreground">Suma de unidades disponibles de Bsale por código de barras, según la última sincronización; incluye saldos negativos y oficinas auxiliares.</p>{stockInventory?.available && stockInventory.companies_with_data !== stockInventory.companies_total ? <p className="mt-1 text-amber-600 dark:text-amber-300">Cobertura parcial: faltan datos de una o más empresas; el saldo puede estar incompleto.</p> : null}</div>
+            <div><span className="font-medium">Stock de {companyName} · Todas sus oficinas, incluidas las auxiliares</span>
+              <p className="mt-0.5 text-muted-foreground">{loading ? "Consultando existencias…" : stockInventory?.available ? "Última actualización · " + formatSyncAt(stockInventory.latest_sync_at) : stockInventory?.reason || "Sin datos de stock para esta empresa."}</p>
+            </div>
           </div> : null}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">Resultados paginados en servidor · filtros sobre todo el maestro</p>
+            <p className="text-xs text-muted-foreground">Filtros aplicados a todos los productos de la empresa</p>
             <div className="flex items-center gap-2"><Label className="text-xs">Filas por página</Label><Select value={String(pageSize)} onValueChange={v => { setPage(0); setPageSize(Number(v)) }}><SelectTrigger aria-label="Filas por página" className="h-9 w-24"><SelectValue /></SelectTrigger><SelectContent>{[25, 50, 100].map(n => <SelectItem key={n} value={String(n)}>{n}</SelectItem>)}</SelectContent></Select></div>
           </div>
           {photoAccess ? <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/20 p-3 text-sm"><strong>Cobertura de pallet</strong><span className="text-muted-foreground">{palletCoverage?.with_boxes_per_pallet != null ? `${palletCoverage.with_boxes_per_pallet.toLocaleString("es-CL")} de ${palletCoverage.total?.toLocaleString("es-CL")} productos activos` : "Sin datos verificados / migración pendiente"}</span>{palletReady && !palletWrites ? <span className="text-xs text-muted-foreground">Edición deshabilitada</span> : null}</div> : null}
@@ -645,7 +673,7 @@ export default function MaestroLogisticoPage() {
                 <tr className="border-b border-border text-left text-sm font-medium text-muted-foreground">
                   <th className="pb-3 pr-3">Producto</th>
                   <th className="pb-3 pr-3">Código barra</th>
-                  {photoAccess ? <th className="pb-3 pr-3">Stock V2 (un.)</th> : null}
+                  {photoAccess ? <th className="pb-3 pr-3">Stock (un.)</th> : null}
                   <th className="pb-3 pr-3">CxC</th>
                   {photoAccess ? <th className="pb-3 pr-3">Cajas / pallet</th> : null}
                   <th className="pb-3 pr-3">Peso caja (kg)</th>
