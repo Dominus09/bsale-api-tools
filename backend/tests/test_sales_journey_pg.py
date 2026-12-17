@@ -740,6 +740,14 @@ def test_contact_verification_and_review(service):
     assert error.value.status_code == 403
     ticket = uuid4()
     result = contacts.update(seller, 102, ticket, edit)
+    from backend.services import sales_client_tools
+    listing = contacts.management_clients(owner)
+    entry = next(r for r in listing["items"] if r["id"]==102)
+    assert entry["verified"] and entry["phone"]==values["phone"]
+    detail = sales_client_tools.profile(owner,102,management=True)
+    assert detail["client"]["contact"]["phone"]==entry["phone"]
+    with pytest.raises(HTTPException):
+        sales_client_tools.profile(owner,999999,management=True)
     assert result["pending"] and result["data"]["verified"]
     assert contacts.update(seller, 102, ticket, edit) == result
     with pytest.raises(HTTPException) as error:
@@ -771,6 +779,10 @@ def test_commercial_dashboard_cut_and_distinct_customers():
             row(10, 14, 80, 250), row(10, 16, 80, 900), row(14, 9, 80, 200)]
     day = dashboard(rows, now, False)
     assert day["totals"] == dict(orders=2, net=400, customers=1)
+    # An OC reissued after its original date must not hide today's chart.
+    late = (*rows[3][:6],now)
+    view = dashboard(rows[:2]+[late],now,False)
+    assert view["trend"][-1] == 400 and not view["previous"]
     assert day["previous"][-1] == 250 and day["excluded"] == 1
     assert dashboard(rows, now, True)["trend"] == [200, 200, 200, 600]
     assert dashboard([row(17, 10, 80, None)], now, False)["totals"]["net"] is None
@@ -797,3 +809,28 @@ def test_separate_actions():
     row = dict(id=321,name="Lager QA",category="Cervezas",description="330 cc",units_per_box=24)
     assert _group(row,policy) == ("volume",24)
     assert _group(dict(row,id=322),policy) == ("boxes",24)
+
+
+def test_split_legacy_is_atomic(service):
+    from backend.services import sales_publications as pub
+    from psycopg2.extras import Json
+    owner={"id":1}
+    rules=dict(boxes=list(range(1,11)), bottles=list(range(1,11)), flour=[1], bonus=[1]*9,
+               bonus_label="Extra QA",bonus_cap=1,pack_cap=8,seller_cap=8,
+               volume_label="QA",volume_min=5,volume_rate=7,volume_enabled=True,
+               recovery_enabled=False,recovery_days=40,recovery_rate=2)
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("CREATE TABLE IF NOT EXISTS bsale_raw.stocks(company_id int,office_id int,variant_id int,quantity_available int,api_fetched_at timestamptz)")
+        cur.execute("UPDATE bsale.variants SET units_per_box=12 WHERE bsale_id=201")
+        cur.execute("""INSERT INTO sales.strategies(title, description,flyer,starts_on,ends_on,seller_codes,
+                    highlighted,status,actor_user_id,policy)
+                    VALUES('QA','QA','','2031-01-01','2031-01-02','{}',false,'published',1,%s)
+                    RETURNING id""",(Json(rules),))
+        ident=cur.fetchone()[0]
+    change=pub.Split(revision=1,title="General",description="QA",action=dict(variant=201,minimum=5,rate=7))
+    result=pub.split_strategy(owner,ident,change)
+    assert not result["table"]["policy"]["volume_enabled"]
+    assert result["action"]["action"]["variant"]==201
+    assert result["action"]["id"]!=ident
+    with pytest.raises(HTTPException):
+        pub.split_strategy(owner,ident,change)

@@ -87,6 +87,8 @@ def test_order_identity_and_owner_controls(monkeypatch):
     app.dependency_overrides[r.require_management_access]=lambda:{"id":5}
     monkeypatch.setattr(r,"is_owner",lambda user:user["id"]==1)
     base="/distribuidora/sales-management/"
+    assert client.get(base+"portfolio").status_code==403
+    assert client.get(base+"portfolio/101").status_code==403
     assert client.get(base+"orders").status_code==403
     assert client.get(base+"plan/vendedor_1").status_code==403
     report.assert_not_called()

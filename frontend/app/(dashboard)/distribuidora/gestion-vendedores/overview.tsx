@@ -14,9 +14,15 @@ async function read<T,>(path:string,signal:AbortSignal):Promise<T>{
   if(!r.ok)throw Error()
   return r.json()
 }
-function Chart({data,week}:{data:Report;week:boolean}){
+function Chart({data,week,sellers}:{data:Report;week:boolean;sellers:Seller[]}){
   const {trend,previous}=data
-  if(!trend.length||data.totals.net==null)return <p>Faltan horas de emisión o montos netos para graficar.</p>
+  if(!trend.length||data.totals.net==null){
+    const byNet=data.totals.net!=null
+    const max=Math.max(1,...data.items.map(r=>byNet?r.net??0:r.orders))
+    return <div className="space-y-3"><p className="text-xs">Faltan horas o montos fiables para mostrar la curva.</p>
+      {data.items.map(row=><div key={row.code}><div className="flex justify-between"><span>{sellers.find(s=>s.code===row.code)?.name||row.code}</span><strong>{byNet?money(row.net):row.orders+" OC"}</strong></div>
+      <div className="mt-1 h-3 rounded bg-rose-600" style={{width:100*(byNet?row.net??0:row.orders)/max+"%"}}/></div>)}</div>
+  }
   const start=week?0:Math.max(0,trend.findIndex((v,i)=>v||previous[i])-1)
   const max=Math.max(1,...trend,...previous)
   const x=(i:number)=>54+365*(i-start)/Math.max(1,trend.length-1-start)
@@ -26,7 +32,7 @@ function Chart({data,week}:{data:Report;week:boolean}){
   const change=old?(data.totals.net/old-1)*100:null
   return <>
     <div className="flex gap-4 text-xs"><b className="text-rose-600">━ {week?"Esta semana":"Hoy"}</b>{!!previous.length&&<span>┄ {week?"Semana anterior":"Hace 7 días"}</span>}</div>
-    <svg viewBox="0 0 440 205" role="img" aria-label="Neto acumulado en millones de pesos" className="w-full text-muted-foreground">
+    <svg viewBox="0 0 440 205" role="img" aria-label="Neto acumulado en millones de pesos" className="block w-full shrink-0 text-muted-foreground" style={{aspectRatio:"440 / 205"}}>
       {[0,.25,.5,.75,1].map(t=><g key={t}><path d={"M54 "+y(max*t)+"H419"} stroke="currentColor" opacity=".15"/><text x="48" y={y(max*t)+4} fontSize="11" textAnchor="end" fill="currentColor">{(max*t/1e6).toLocaleString("es-CL",{maximumFractionDigits:2})}</text></g>)}
       <polygon points={"54,176 "+points(trend)+" "+x(trend.length-1)+",176"} fill="#be123c" opacity=".07"/>
       {!!previous.length&&<polyline points={points(previous)} fill="none" stroke="#94a3b8" strokeWidth="2" strokeDasharray="5 5"/>}
@@ -71,7 +77,7 @@ export function Overview({sellers,open}:{sellers:Seller[];open:(v:string)=>void}
       {[["Neto en pedidos",money(t.net)],["Clientes únicos con OC",t.customers],["Órdenes de compra",t.orders],["Neto por pedido",t.orders?money(t.net==null?null:t.net/t.orders):"—"]].map(([label,value],i)=><div key={label}><div className="text-xs text-muted-foreground">{label}</div><b className={"block mt-2 text-lg lg:text-2xl tabular-nums "+(!i?"text-rose-600":"")}>{value}</b></div>)}
     </Card>
     <div className="grid gap-4 lg:grid-cols-2">
-      <Card className="p-5 gap-3"><h2 className="font-semibold">Neto acumulado · millones de pesos</h2><Chart data={data} week={week}/></Card>
+      <Card className="p-5 gap-3"><h2 className="font-semibold">{data.trend.length&&t.net!=null?"Neto acumulado · millones de pesos":t.net!=null?"Neto por vendedor":"Órdenes de compra"}</h2><Chart data={data} week={week} sellers={sellers}/></Card>
       <Card className="p-5 gap-3"><div className="flex items-center flex-wrap justify-between"><h2 className="font-semibold">Ranking de vendedores</h2><div>{(["net","customers","orders"] as const).map((k,i)=><button key={k} className={tab(metric===k)} onClick={()=>rank(k)}>{["Neto","Clientes","OC"][i]}</button>)}</div></div>
         {rows.map((r,i)=><button className="text-left py-2" key={r.code} aria-expanded={detail===r.code} onClick={()=>show(detail===r.code?"":r.code)}>
           <span className="flex justify-between gap-2"><strong>{i+1}. {sellers.find(s=>s.code===r.code)?.name||r.code}</strong><b>{metric==="net"?money(r.net):r[metric]}</b></span>
@@ -84,7 +90,7 @@ export function Overview({sellers,open}:{sellers:Seller[];open:(v:string)=>void}
     <p className="text-xs text-muted-foreground">Pedidos sincronizados, sujetos a cambios. {data.excluded} OC sin atribución al equipo. {!data.complete&&"Faltan horas de emisión para comparar."}</p>
     </>:<p role="status">{error?"No se pudieron consultar las órdenes. Revisa la API y actualiza.":"Consultando órdenes…"}</p>}
     <Card className="grid gap-2 p-3 sm:grid-cols-3">
-      {[[counts.discounts+" descuentos","Revisar solicitudes","Pendientes"],[counts.contacts+" contactos","Actualizar en Bsale","Cartera"],[done+" de "+planned+" gestiones","Ver ruta de hoy","Equipo y rutas"]].map(([title,label,dest])=><button key={dest} className="text-left rounded-lg p-3 hover:bg-muted" onClick={()=>open(dest)}><strong>{title}</strong><div className="text-xs text-muted-foreground">{label} →</div></button>)}
+      {[[counts.discounts+" descuentos","Revisar solicitudes","Pendientes"],[counts.contacts+" contactos","Actualizar en Bsale","Cambios"],[done+" de "+planned+" gestiones","Ver ruta de hoy","Equipo y rutas"]].map(([title,label,dest])=><button key={dest} className="text-left rounded-lg p-3 hover:bg-muted" onClick={()=>open(dest)}><strong>{title}</strong><div className="text-xs text-muted-foreground">{label} →</div></button>)}
     </Card>
   </div>
 }

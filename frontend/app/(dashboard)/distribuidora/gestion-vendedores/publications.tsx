@@ -66,6 +66,8 @@ function Products({pick,disabled,selected=[]}:{pick:(p:Product)=>void;disabled:b
 type Mode="Tabla general"|"Acción por producto"|"Metas del equipo"|"Avisos y flyers"
 export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:string;sellers:{code:string;name:string}[]}){
   const [mode,choose]=useState<Mode>("Tabla general")
+  const [editing,show]=useState(false)
+  const [original,split]=useState<Strategy>()
   const [rows,setRows]=useState<Strategy[]>([])
   const [form,setForm]=useState<Strategy>(()=>blank(day))
   const [error,setError]=useState("")
@@ -84,39 +86,84 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
   const title=action?("Acción · "+action.label).slice(0,120):form.title
   const description=action?("Desde "+action.minimum+" cajas de "+action.label+" ("+action.box+" un. por caja), "+action.rate+"% en cajas completas. "+(action.rate>8?"Requiere factura y autorización de gerencia.":"Sujeto a revisión de la OC.")+" Se aplica el mejor descuento sin sumar porcentajes."):form.description
   function edit(m:Mode,s?:Strategy){
+    show(true);split(undefined)
     choose(m);setForm(s||blank(day));setError("")
   }
   async function save(){
+    if(original&&action){
+      if(!confirm("¿Separar la tabla y la acción en dos publicaciones con los mismos vendedores, fechas y estado?"))return
+      setBusy(true);setError("")
+      try{
+        const result=await request<{table:Strategy;action:Strategy}>("/strategies/"+original.id+"/split",{
+          revision:original.revision,title:form.title,description:form.description,
+          action:{variant:action.variant,minimum:action.minimum,rate:action.rate}
+        },"POST")
+        setRows(old=>[result.table,result.action,...old.filter(x=>x.id!==original.id)])
+        show(false);split(undefined);setError("Listo. La tabla y la acción ya se pueden editar por separado.")
+      }catch(e){setError(e instanceof Error?e.message:"No se pudo separar.")}
+      finally{setBusy(false)}
+      return
+    }
     if(legacy&&!confirm("La acción anterior dejará de aplicarse al guardar esta tabla. Revisa el título y las condiciones. Luego publica la acción por separado. ¿Continuar?"))return
     setBusy(true);setError("")
     try{
       const {id,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision}=form
       const result=await request<Strategy>("/strategies"+(id?"/"+id:""),{title,description,flyer,starts_on,ends_on,seller_codes,highlighted,status,revision,policy:form.policy?clean(form.policy):null,action:action?{variant:action.variant,minimum:action.minimum,rate:action.rate}:null},id?"PUT":"POST")
       setRows(old=>[result,...old.filter(s=>s.id!==result.id)])
-      setForm(result)
+      setForm(result);show(false)
       setError("Estrategia guardada.")
     }catch(e){setError(e instanceof Error?e.message:"No se pudo guardar.")}
     finally{setBusy(false)}
   }
   const type=(s:Strategy)=>s.policy?"Tabla general":s.action?"Acción por producto":"Avisos y flyers"
+  const visible=rows.filter(s=>type(s)===mode)
+  const team=(s:Strategy)=>s.seller_codes.length?sellers.filter(v=>s.seller_codes.includes(v.code)).map(v=>v.name).join(", "):"Todo el equipo"
+  const dayText=(date:string)=>date.split("-").reverse().join("/")
   return <div className="space-y-4 text-sm">
-    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{(["Tabla general","Acción por producto","Metas del equipo","Avisos y flyers"] as Mode[]).map((m,i)=>
-      <button key={m} disabled={busy} aria-pressed={mode===m} className={"rounded-xl border p-3 text-left "+(mode===m?"border-rose-600 bg-rose-500/5":"bg-card")} onClick={()=>{if(m!==mode)edit(m)}}><strong>{m}</strong><p className="text-xs text-muted-foreground">{["Descuento por cantidad","Un formato y una condición","Objetivos por vendedor","Comunicación al equipo"][i]}</p></button>)}</div>
+    {!editing&&<div className="grid grid-cols-2 gap-2 lg:grid-cols-4">{(["Tabla general","Acción por producto","Metas del equipo","Avisos y flyers"] as Mode[]).map((m,i)=>
+      <button key={m} disabled={busy} aria-pressed={mode===m} className={"rounded-xl border p-3 text-left "+(mode===m?"border-rose-600 bg-rose-500/5":"bg-card")} onClick={()=>{choose(m);setError("")}}><strong>{m}</strong><p className="text-xs text-muted-foreground">{["Descuento por cantidad","Un formato y una condición","Objetivos por vendedor","Comunicación al equipo"][i]}</p></button>)}</div>}
     {mode==="Metas del equipo"?plans:<>
-    <div className="flex gap-2 flex-wrap items-center"><Button variant="outline" disabled={busy} onClick={()=>{edit(mode);void reload()}}>Actualizar</Button><Button disabled={busy} onClick={()=>edit(mode)}>Nueva publicación</Button>
-    <span className="text-muted-foreground">{mode==="Acción por producto"?"Una acción por vendedor y fecha. Requiere una tabla vigente con tope de 8%.":mode==="Tabla general"?"Para partir de una tabla existente, selecciona Duplicar.":""}</span></div>
-    <div className="space-y-2">{rows.filter(s=>type(s)===mode).map(s=><article key={s.id} className="flex flex-wrap gap-3 items-center rounded-lg border bg-card p-3">
-      <div className="flex-1"><strong>{s.title}</strong><p>{s.starts_on} al {s.ends_on} · {s.status==="published"?(s.ends_on<day?"Finalizada":s.starts_on>day?"Programada":"Vigente"):s.status==="draft"?"Borrador":"Suspendida"}</p>
-      {s.policy?.volume_enabled&&<b className="text-amber-600">Revisar tabla anterior · Incluye {s.policy.volume_label} al {s.policy.volume_rate}%</b>}</div>
-      <Button variant="outline" disabled={busy} onClick={()=>edit(mode,{...s,id:undefined,revision:0,status:"draft",policy:s.policy?clean(s.policy):null})}>Duplicar</Button>
-      <Button variant="outline" disabled={busy} onClick={()=>edit(mode,s)}>Editar</Button>
-    </article>)}</div>
-    {loaded&&<div className="grid gap-4 lg:grid-cols-[3fr_2fr]"><Card className="p-5 min-w-0"><form onSubmit={e=>{e.preventDefault();void save()}}><fieldset disabled={busy} className="grid gap-3 md:grid-cols-2 min-w-0">
+    {!editing?<><div className="flex gap-2 flex-wrap items-center">
+      <h2 className="text-lg font-semibold mr-auto">{mode}</h2>
+      <Button variant="outline" disabled={busy} onClick={()=>void reload()}>Actualizar</Button>
+      <Button disabled={busy||!loaded} onClick={()=>edit(mode)}>{mode==="Tabla general"?"Importar tabla":mode==="Acción por producto"?"+ Crear acción":"+ Nuevo aviso"}</Button>
+    </div>
+    {mode==="Acción por producto"&&<p>Una acción por vendedor y fecha. Requiere tabla vigente con tope de 8%.</p>}
+    {loaded&&!visible.length&&<p className="rounded-xl border p-6 text-muted-foreground">Todavía no hay publicaciones en esta sección.</p>}
+    {visible.map(s=><article key={s.id} className="space-y-3 rounded-xl border bg-card p-5">
+      <div className="flex items-center gap-3 flex-wrap"><h3 className="font-semibold text-base mr-auto">{s.title}</h3>
+        <span className="rounded-md bg-muted px-2 py-1">{s.status==="published"?(s.ends_on<day?"Finalizada":s.starts_on>day?"Programada":"Vigente"):s.status==="draft"?"Borrador":"Suspendida"}</span>
+      </div>
+      <p className="text-muted-foreground">{team(s)} · {dayText(s.starts_on)} al {dayText(s.ends_on)}</p>
+      {s.action?<p className="font-semibold">{s.action.rate}% desde {s.action.minimum} cajas de {s.action.box} un. {s.action.rate>8?" · Requiere gerencia":""}</p>:s.policy?
+        <details><summary className="cursor-pointer">Ver descuentos · Hasta {s.policy.seller_cap}% por vendedor</summary>
+        <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-3">{(["boxes","bottles","flour"] as const).map((k,i)=><div key={k}><b>{["Cajas","Licores y vinos","Harinas"][i]}</b>{s.policy?.[k].map((n,j)=><p className="border-b py-2" key={j}>Desde {n} {["cajas","un.","sacos"][i]} → <b>{j+1}%</b></p>)}</div>)}</div>
+        </details>:<p>{s.description}</p>}
+      {s.policy?.volume_enabled&&<div className="space-y-2 rounded-lg bg-amber-500/10 p-3">
+        <b>Esta tabla también incluye una acción</b>
+        <p>{s.policy.volume_label} · {s.policy.volume_rate}% desde {s.policy.volume_min} cajas</p>
+        <Button disabled={busy} onClick={()=>{edit("Acción por producto",{...s,title:"Tabla general",description:"Descuentos por cantidad según los tramos publicados.",policy:null});split(s)}}>Separar acción de la tabla</Button>
+      </div>}
+      <div className="flex gap-2 flex-wrap"><Button variant="outline" disabled={busy} onClick={()=>edit(mode,s)}>{s.policy?.volume_enabled?"Editar solo la tabla":"Editar"}</Button>
+      <Button variant="outline" disabled={busy} onClick={()=>edit(mode,{...s,id:undefined,revision:0,status:"draft",policy:s.policy?clean(s.policy):null})}>Duplicar como borrador</Button></div>
+    </article>)}</>:<div className="flex flex-wrap gap-3 items-center"><Button variant="outline" disabled={busy} onClick={()=>{show(false);split(undefined);setError("")}}>← Volver</Button><h2 className="text-lg font-semibold">{original?"Separar acción de la tabla":mode}</h2></div>}
+    {editing&&loaded&&<div className="grid gap-4 lg:grid-cols-[3fr_2fr]"><Card className="p-5 min-w-0"><form onSubmit={e=>{e.preventDefault();void save()}}><fieldset disabled={busy} className="grid gap-3 md:grid-cols-2 min-w-0">
+      {original?.policy&&<div className="md:col-span-2 space-y-3">
+        <b>1. Revisa la tabla que se conservará</b>
+        <p>Se mantienen los tramos, fechas, vendedores y estado. Elige textos que describan solo los descuentos generales.</p>
+        <details><summary className="cursor-pointer">Ver texto original</summary>{original.title} · {original.description}</details>
+        <label className="block">Nombre de la tabla<input className={field} required maxLength={120} value={form.title} onChange={e=>patch({title:e.target.value})}/></label>
+        <label className="block">Mensaje al vendedor<textarea className={field} required maxLength={3000} value={form.description} onChange={e=>patch({description:e.target.value})}/></label>
+        {original.flyer&&<p>El flyer se conservará en la tabla general.</p>}
+        <b className="block">2. Busca el formato exacto de la acción</b>
+        <p>Antes · {original.policy.volume_label} · {original.policy.volume_rate}% desde {original.policy.volume_min} cajas</p>
+        {original.policy.volume_rate>10&&<p className="text-amber-600">La tasa anterior supera el límite. Define una nueva tasa de hasta 10% o vuelve sin guardar.</p>}
+      </div>}
       {mode==="Acción por producto"?<>
         <div className="md:col-span-2"><h2 className="font-semibold mb-2">¿Qué producto quieres impulsar?</h2>
         <Products disabled={busy} pick={p=>{
           if(!p.units_per_box){setError("Este formato no tiene unidades por caja.");return}
-          setError("");patch({action:{variant:p.id,label:format(p),box:p.units_per_box,minimum:action?.minimum||1,rate:action?.rate||1}})
+          setError("");patch({action:{variant:p.id,label:format(p),box:p.units_per_box,minimum:action?.minimum||original?.policy?.volume_min||1,rate:action?.rate||original?.policy?.volume_rate||1}})
         }}/>
         {action&&<strong>{action.label} · Caja de {action.box}</strong>}</div>
         {action&&<><label>Desde cuántas cajas<input className={field} type="number" min={1} max={99999} required value={action.minimum||""} onChange={e=>patch({action:{...action,minimum:Number(e.target.value)}})}/></label>
@@ -137,6 +184,7 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
       <label className="md:col-span-2">Título<input className={field} required maxLength={120} value={form.title} onChange={e=>patch({title:e.target.value})}/></label>
       <label className="md:col-span-2">Descripción y condiciones<textarea className={field} required maxLength={3000} rows={4} value={form.description} onChange={e=>patch({description:e.target.value})}/></label>
       </>}
+      {!original&&<>
       <label>Inicio<input className={field} type="date" required value={form.starts_on} onChange={e=>patch({starts_on:e.target.value})}/></label>
       <label>Término<input className={field} type="date" required min={form.starts_on} value={form.ends_on} onChange={e=>patch({ends_on:e.target.value})}/></label>
       <label className="md:col-span-2">Flyer<input className={field} type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={async e=>{const f=e.target.files?.[0];if(!f)return;setBusy(true);try{patch({flyer:await compress(f)})}catch(err){setError(err instanceof Error?err.message:"Flyer inválido")}finally{setBusy(false)}}}/></label>
@@ -144,11 +192,13 @@ export function StrategyEditor({day,sellers,plans}:{plans:React.ReactNode;day:st
       <fieldset className="md:col-span-2"><legend>Vendedores · ninguno seleccionado = todos</legend><div className="flex flex-wrap gap-3">{sellers.map(s=><label key={s.code} className="flex items-center gap-1"><input type="checkbox" checked={form.seller_codes.includes(s.code)} onChange={e=>patch({seller_codes:e.target.checked?[...form.seller_codes,s.code]:form.seller_codes.filter(c=>c!==s.code)})}/>{s.name}</label>)}</div></fieldset>
       <label>Estado<select className={field} value={form.status} onChange={e=>patch({status:e.target.value as Strategy["status"]})}><option value="draft">Borrador</option><option value="published">Publicada</option><option value="suspended">Suspendida</option></select></label>
       <label className="flex items-center gap-2"><input type="checkbox" checked={form.highlighted} onChange={e=>patch({highlighted:e.target.checked})}/>Destacada</label>
-      <Button className="md:col-span-2" type="submit" disabled={busy||(mode==="Tabla general"&&!form.policy)||(mode==="Acción por producto"&&!action)}>Guardar {form.status==="draft"?"borrador":form.status==="published"?"y publicar":"y suspender"}</Button>
+      </>}
+      <Button className="md:col-span-2" type="submit" disabled={busy||(mode==="Tabla general"&&!form.policy)||(mode==="Acción por producto"&&!action)}>{original?"Confirmar separación":<>Guardar {form.status==="draft"?"borrador":form.status==="published"?"y publicar":"y suspender"}</>}</Button>
     </fieldset></form></Card>
-    <Card className="p-5 self-start"><strong>Así lo verá el vendedor</strong><div className="rounded-xl bg-zinc-900 p-5 text-white space-y-3">
+    <Card className="p-5 self-start"><strong>{original?"Resultado de la separación":"Así lo verá el vendedor"}</strong>
+      {original&&<div className="rounded-lg border p-4"><b>{form.title}</b><p>{form.description}</p><p>{original.policy?.boxes.length} tramos de cajas · Sin acción incluida</p></div>}<div className="rounded-xl bg-zinc-900 p-5 text-white space-y-3">
       <small>{form.seller_codes.length?sellers.filter(s=>form.seller_codes.includes(s.code)).map(s=>s.name).join(", "):"Todo el equipo"} · {form.starts_on} al {form.ends_on}</small>
-      <h3 className="text-lg font-bold text-rose-200">{title||mode}</h3><p className="whitespace-pre-wrap">{description||"Completa los datos para revisar el mensaje."}</p></div>
+      <h3 className="text-lg font-bold text-rose-200">{original&&!action?"Selecciona el producto":title||mode}</h3><p className="whitespace-pre-wrap">{original&&!action?"La acción quedará en una publicación aparte.":description||"Completa los datos para revisar el mensaje."}</p></div>
       {action&&<p className={action.rate>8?"text-amber-600":"text-emerald-600"}>{action.rate>10?"Máximo permitido 10%.":action.rate>8?"Gerencia debe aprobar cada pedido con factura.":"Dentro del límite del vendedor."}</p>}
     </Card></div>}
     </>}

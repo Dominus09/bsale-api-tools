@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import {Overview} from "./overview"
 import {DiscountRequests} from "./discount-requests"
-import {ContactInbox} from "./contact-inbox"
+import {Portfolio} from "./portfolio"
 import {StrategyEditor,FocusEditor} from "./publications"
 import { CalendarDays, RefreshCw, Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -221,7 +221,7 @@ export default function SalesManagement(){
   return <div className="mx-auto max-w-6xl space-y-5 pb-8">
     <header className="flex flex-wrap items-start justify-between gap-3"><div><p className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground"><Users className="size-4"/> Ventas en Ruta · Bodega Central</p><h1 className="text-2xl font-semibold">Gestión de vendedores</h1><p className="text-sm text-muted-foreground">{state?.date} · Bodega Central</p></div><Button variant="outline" size="sm" disabled={loading||!!saving} onClick={()=>void load()}><RefreshCw className={"mr-2 size-4 "+(loading?"animate-spin":"")}/>Actualizar</Button></header>
     {state?.can_assign&&<nav className="flex overflow-x-auto gap-5 border-b" aria-label="Gestión comercial">
-      {["Resumen","Equipo y rutas","Cartera","Pendientes","Estrategias","Foco semanal","Configuración"].map(t=><button key={t} aria-current={tab===t?"page":undefined} disabled={!!saving} className={"whitespace-nowrap text-sm font-medium pb-3 border-b-2 "+(tab===t?"border-rose-700 text-rose-600":"border-transparent text-muted-foreground")} onClick={()=>open(t)}>{t}</button>)}
+      {["Resumen","Equipo y rutas","Cartera","Pendientes","Estrategias","Foco semanal","Configuración"].map(t=><button key={t} aria-current={(tab===t||tab==="Cambios"&&t==="Cartera")?"page":undefined} disabled={!!saving} className={"whitespace-nowrap text-sm font-medium pb-3 border-b-2 "+((tab===t||tab==="Cambios"&&t==="Cartera")?"border-rose-700 text-rose-600":"border-transparent text-muted-foreground")} onClick={()=>open(t)}>{t}</button>)}
     </nav>}
     {error?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>:null}
     {loading&&!state?<p className="text-sm text-muted-foreground">Consultando…</p>:null}
@@ -230,12 +230,11 @@ export default function SalesManagement(){
     {(!state.can_assign||tab==="Equipo y rutas")&&<div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>}
-    {state.can_assign&&tab==="Cartera"&&<ContactInbox/>}
+    {state.can_assign&&(tab==="Cartera"||tab==="Cambios")&&<Portfolio key={tab} inbox={tab==="Cambios"} sellers={state.items}>{!loading&&<QuellonPanel date={state.date}/>}</Portfolio>}
     {state.can_assign&&tab==="Pendientes"&&<DiscountRequests/>}
     {state.can_assign&&tab==="Estrategias"&&<StrategyEditor plans={<PlanEditor sellers={state.items}/>} day={state.date} sellers={state.items}/>}
     {state.can_assign&&tab==="Foco semanal"&&<FocusEditor day={state.date}/>}
     {state.can_assign&&tab==="Equipo y rutas"&&<OrderPanel sellers={state.items}/>}
-    {state.can_assign&&tab==="Cartera"&&!loading&&<QuellonPanel date={state.date}/>}
     {state.can_assign&&tab==="Configuración"&&<>
     <div className="rounded-xl border bg-muted/20 p-4 text-sm text-muted-foreground">Usa el rutero existente de Bodega Central (empresa 3). Solo OWNER puede vincular cuentas activas con perfil Vendedor, PWA, empresa 3 y oficina 1. No asignes una cartera por coincidencia de nombre. Las marcas de atención son declaraciones simples; no equivalen a ventas Bsale. No utilizar ambas aplicaciones en paralelo.</div>
     <div className="grid gap-4 lg:grid-cols-2">

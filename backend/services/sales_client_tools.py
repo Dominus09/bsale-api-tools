@@ -64,14 +64,22 @@ DOCS = f"""SELECT v.bsale_id AS doc_id,v.client_id,v.emission_date,v.document_ty
 
 
 @contextmanager
-def client_scope(user):
+def client_scope(user, *, management_client=None):
     try:
         with closing(j.get_connection()) as conn, conn.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '6s'")
-            j._scope(cur,j.uid(user),seller=True)
+            j._scope(cur,j.uid(user),seller=management_client is None)
             j._require_ready(cur)
-            link=j._seller_link(cur,j.uid(user))
+            if management_client is None:
+                link=j._seller_link(cur,j.uid(user))
+            else:
+                cur.execute("""SELECT v.codigo FROM bsale.rutero r JOIN bsale.vendedores_app v
+                    ON lower(trim(r.vendedor))=v.codigo AND v.activo AND v.tipo_usuario='vendedor'
+                    WHERE r.company_id=3 AND r.activo AND r.bsale_id=%s""",(management_client,))
+                link=cur.fetchone()
+                if not link:
+                    raise HTTPException(404,"Cliente fuera de la cartera activa.")
             if not link:
                 raise HTTPException(403,"Cuenta sin vendedor vinculado.")
             cur.execute("SELECT to_regclass('bsale_raw.documents') IS NOT NULL")
@@ -151,8 +159,8 @@ def _buying_signals(products):
     return signals
 
 
-def profile(user,client_id):
-    with client_scope(user) as (conn,code,day),conn.cursor(cursor_factory=RealDictCursor) as cur:
+def profile(user,client_id,*,management=False):
+    with client_scope(user,management_client=client_id if management else None) as (conn,code,day),conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(f"""SELECT r.bsale_id AS client_id,{NAME} AS display_name,{CITY} AS city,
                     r.phone,r.observaciones AS observations FROM bsale.rutero r
                     WHERE r.company_id=3 AND r.activo IS TRUE AND LOWER(BTRIM(r.vendedor))=%s AND r.bsale_id=%s""",
@@ -160,6 +168,12 @@ def profile(user,client_id):
         item=cur.fetchone()
         if not item:
             raise HTTPException(404,"Cliente no pertenece a tu cartera activa.")
+        if management:
+            from backend.services.sales_contacts import READ, contact
+            cur.execute(READ+" AND r.bsale_id=%s",(code,client_id))
+            entry = contact(cur.fetchone())
+            item.update(contact=entry["data"],updated=entry["updated"],pending=entry["pending"],
+                        rut=entry["rut"],seller=entry["seller"])
         start=day-timedelta(days=HISTORY_DAYS)
         cutoff=day-timedelta(days=RECOVERY_DAYS)
         cur.execute(f"""WITH docs AS ({DOCS}) SELECT {STATS} FROM docs WHERE client_id=%s""",

@@ -187,3 +187,35 @@ def processed(user, ticket):
         if not result:
             raise HTTPException(409, "Actualiza la bandeja antes de confirmar.")
         return result
+
+
+def management_clients(user):
+    """Compact list only. Purchase lines and notes load on opening a record."""
+    from backend.services.sales_client_tools import SCOPE, NET, coverage
+    from datetime import timedelta
+    day = j.today()
+    with session(user, False) as (db, _, _):
+        db.execute("SET LOCAL statement_timeout='8s'")
+        db.execute("SELECT codigo FROM bsale.vendedores_app WHERE activo AND tipo_usuario='vendedor'")
+        codes = [s["codigo"] for s in db.fetchall()]
+        db.execute(READ.replace("lower(trim(r.vendedor))=%s", "lower(trim(r.vendedor))=ANY(%s)")+
+                   " ORDER BY name,id", (codes,))
+        items = []
+        for record in db.fetchall():
+            row = contact(record)
+            data = row["data"]
+            items.append(dict(id=row["id"], name=row["name"], city=row["city"], rut=row["rut"],
+                              seller=row["seller"], phone=data["phone"], verified=data["verified"],
+                              geo=data["lat"] is not None, pending=row["pending"]))
+        db.execute(f"""SELECT v.client_id, max(v.emission_date) FILTER (WHERE v.document_type_id<>9) AS last,
+            CASE WHEN bool_and({NET} IS NOT NULL) THEN
+            sum(CASE WHEN v.document_type_id=9 THEN -1 ELSE 1 END * {NET}) END AS net
+            FROM bsale_raw.documents v WHERE {SCOPE}
+            AND v.emission_date >= %s AND v.emission_date < %s GROUP BY v.client_id""",
+            (day-timedelta(days=180),day))
+        stats = {r["client_id"]:r for r in db.fetchall()}
+        for row in items:
+            info = stats.get(row["id"], {})
+            last = info.get("last")
+            row.update(last=last, days=(day-last).days if last else None, net=info.get("net"))
+        return dict(items=items,coverage=coverage(db,day-timedelta(days=180),day))
