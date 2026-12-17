@@ -222,6 +222,7 @@ function Editor(props:EditorProps){
   const catalog=useMemo(()=>orderCatalog(source,policy),[source,policy])
   const island=isMelinka(catalog,customer.client_id,customer.city)
   const order=useMemo(()=>priceOrder(d.lines,catalog,island,now,policy,simulate),[d.lines,catalog,island,now,policy])
+  const capped=order.result?.lines.filter(line=>line.manager)??[]
   const inferred=order.rows.filter(r=>r.kind==="bonus"&&source.items.find(p=>p.id===r.id)?.units_per_box==null)
   const stamp=fingerprint(order,source,island,publications)
   const approved=reviewed===stamp
@@ -426,7 +427,6 @@ function Editor(props:EditorProps){
               </div>
               {r.eligible>0&&r.rate>0&&r.count>r.eligible&&<small>{r.count-r.eligible} un. sueltas a precio de lista</small>}
               {inferred.includes(r)&&<small className="order-alert">Comodín · Caja según SEC y estrategia. Confirma el envase y las unidades.</small>}
-              {r.manager&&<small className="order-alert">Se aplicó el tope del vendedor. Un descuento mayor requiere gerencia.</small>}
               {!locked&&r.p&&<StockBadge stock={r.stock} box={size} count={r.count}/>}
               {r.warning&&(locked||!r.gross)&&<small className="order-alert">{r.warning}</small>}
               {!locked&&<div className="sales-actions">
@@ -445,6 +445,11 @@ function Editor(props:EditorProps){
               </div>}
             </article>
           })}
+          {capped.length>0&&<aside className="order-cap" aria-label="Tope del vendedor">
+            <strong>Tope del vendedor · {capped[0].authorized}% aplicado</strong>
+            {capped.map(line=><small key={line.kind}>{line.label} · Tramo del {line.rate}%</small>)}
+            <small>Para aplicar el tramo superior se requiere factura y autorización de gerencia.</small>
+          </aside>}
           {!locked&&!!rows.length&&<>
             {!policy&&<small className="muted">Precios de lista. Sin estrategia calculable vigente.</small>}
             {policy&&<details><summary>Ver cálculo de descuentos</summary>

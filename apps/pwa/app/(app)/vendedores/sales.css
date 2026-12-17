@@ -264,6 +264,9 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .order-workspace .order-head h2{margin:2px 0}
 .order-reason,.order-simulator summary{color:#ffabbc;font-weight:650}
 .order-alert{color:#ffd192}
+.order-cap{display:grid;gap:4px;margin:6px 0 12px;padding:10px 12px;border-left:3px solid #e4ae60;border-radius:4px 10px 10px 4px;background:#30271f;color:#ffe1af;line-height:1.4}
+.order-cap strong{font-size:.9rem}
+.order-cap small:last-child{color:#e3d8cb}
 .order-results{overflow:auto;max-height:29dvh;margin-top:9px;padding-right:4px;scrollbar-width:thin}
 .order-results h3{font-size:.83rem;text-transform:uppercase;letter-spacing:.045em;margin:12px 0;color:#ffc2cc}
 .order-starter .sales-line{display:grid;grid-template-columns:minmax(0,1fr) fit-content(44%);align-items:start;gap:12px;padding:8px 0;margin:0;border-bottom:1px solid #343844}

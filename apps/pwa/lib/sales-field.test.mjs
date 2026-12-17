@@ -142,6 +142,17 @@ test('Mix de ruta respeta historial, vigencia, vendedor, precio y stock BC',()=>
 import {simulate,emptyCounts} from './discounts.ts'
 const rules={boxes:[2,4,7,10],bottles:[3,6,9,12],flour:[2,6],bonus:[1,2,3],volume_enabled:true,volume_min:5,volume_rate:8,volume_label:"QA",seller_cap:2,pack_cap:3}
 const quote=(counts,p=rules)=>simulate(p,{...emptyCounts,...counts})
+test("El tope se lee de la matriz y no altera las maletas ni el formato de volumen autorizado",()=>{
+ const ladder=Array.from({length:10},(_,i)=>i+1)
+ const policy={...rules,boxes:ladder,bottles:ladder,bonus:Array(9).fill(1),seller_cap:8,pack_cap:8,volume_min:84,volume_rate:12}
+ const terms=(counts,p=policy)=>quote(counts,p).lines.map(l=>[l.kind,l.rate,l.authorized,l.manager])
+ assert.deepEqual(terms({boxes:7}, {...policy,seller_cap:6}),[["boxes",7,6,true]])
+ for(const n of [7,8,9,10]){
+   assert.deepEqual(terms({boxes:n,bottles:n}),["boxes","bottles"].map(kind=>[kind,n,Math.min(n,8),n>8]))
+ }
+ assert.deepEqual(terms({boxes:8,bonus:1}),[["boxes",9,8,true]])
+ assert.deepEqual(terms({boxes:1,packs:1,volume:84}),[["boxes",10,8,true],["packs",8,8,false],["volume",12,12,false]])
+})
 test("El volumen especial suma al tramo general sin transferir la autorización",()=>{
  const result=quote({boxes:5,volume:5})
  assert.equal(result.total,10)
