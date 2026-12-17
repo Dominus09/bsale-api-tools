@@ -316,7 +316,7 @@ def refresh_all_mappings(cur: Any, *, active_snapshot: bool = False) -> dict[str
     masters = [(int(r[0]), r[1]) for r in cur.fetchall()]
     if active_snapshot:
         cur.execute("""SELECT company_id, bsale_id, product_id, barcode
-                       FROM pg_temp.daily_variants WHERE barcode IS NOT NULL""")
+                       FROM pg_temp.daily_variants WHERE barcode IS NOT NULL AND NOT orphan""")
     else:
         cur.execute("""SELECT company_id, bsale_id, product_id, bar_code
                        FROM bsale.variants WHERE NULLIF(BTRIM(bar_code), '') IS NOT NULL""")
@@ -330,6 +330,9 @@ def refresh_all_mappings(cur: Any, *, active_snapshot: bool = False) -> dict[str
     if active_snapshot:
         # A disabled company is outside the daily snapshot. Preserve its links.
         companies = {v.company_id for v in variants}
+        cur.execute("SELECT DISTINCT barcode FROM pg_temp.daily_variants WHERE orphan")
+        blocked = {r[0] for r in cur.fetchall()}
+        masters = [row for row in masters if normalize_barcode(row[1]) not in blocked]
         existing = [row for row in existing if row.company_id in companies]
     decisions, manual_skipped = compute_mappings(masters, variants, existing)
     persist_mappings(cur, decisions)

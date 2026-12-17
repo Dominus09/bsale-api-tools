@@ -63,6 +63,7 @@ def test_daily_master_postgres(monkeypatch):
             (3,6,1,'f','005','473 ml',NULL),
             (3,7,1,'g','006','(SEC 12)',NULL),
             (3,8,1,'h','007','(SEC 12)',NULL),
+            (3,9,999,'i','008','(SEC 12)',NULL),
             (1,1,1,'x','006','(SEC 24)',NULL);
         INSERT INTO bsale.products_master(barcode,units_per_box,supplier_id,weight_box_kg,boxes_per_pallet)
         VALUES('002',6,55,8.5,40),('004',NULL,NULL,NULL,NULL);
@@ -71,7 +72,7 @@ def test_daily_master_postgres(monkeypatch):
         cur.execute("""INSERT INTO bsale.product_master_variants
             (product_master_id,company_id,variant_id,product_id,barcode,mapping_status,mapping_source)
             VALUES(1,3,99,1,'002','MANUAL','MANUAL')""")
-    snapshots={3:[1,2,3,4,5,6,7],1:[1]}
+    snapshots={3:[1,2,3,4,5,6,7,9],1:[1]}
     def phase(company,**kwargs):
         return {"ok":True,"_master_ids":snapshots[company.company_id]}
     monkeypatch.setattr(job,"load_companies_strict",lambda factory:[SimpleNamespace(company_id=i) for i in snapshots])
@@ -80,6 +81,7 @@ def test_daily_master_postgres(monkeypatch):
     assert stats["status"]=="success",stats
     result=stats["global_steps"]["logistics_master"]
     assert result["sec_filled"]==1 and result["master_added"]==4 and result["ambiguous_barcodes"]==1
+    assert result["missing_product"]==1 and result["missing_product_sample"]==[(3,9)]
     assert "_master_ids" not in str(stats)
     assert daily_master.reconcile(connect,snapshots)["master_added"]==0
     with closing(connect()) as conn, conn, conn.cursor() as cur:

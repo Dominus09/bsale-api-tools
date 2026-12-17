@@ -9,12 +9,12 @@ _STAGE = r"""
 CREATE TEMP TABLE daily_variants ON COMMIT DROP AS
 WITH variants AS (
     SELECT v.company_id, v.bsale_id, v.product_id, v.code, v.description,
-        NULLIF(BTRIM(v.bar_code),'') AS barcode, p.name, t.name AS category,
+        NULLIF(BTRIM(v.bar_code),'') AS barcode, p.name, p.bsale_id IS NULL AS orphan, t.name AS category,
         NULLIF(v.units_per_box,0) AS source_sec, token.lo, token.hi,
         count(*) OVER (PARTITION BY v.company_id,BTRIM(v.bar_code)) AS copies
     FROM unnest(%s::bigint[],%s::bigint[]) AS ids(company_id,variant_id)
     JOIN bsale.variants v ON v.company_id=ids.company_id AND v.bsale_id=ids.variant_id
-    JOIN bsale.products p ON p.company_id=v.company_id AND p.bsale_id=v.product_id
+    LEFT JOIN bsale.products p ON p.company_id=v.company_id AND p.bsale_id=v.product_id
     LEFT JOIN bsale.product_types t ON t.company_id=p.company_id AND t.bsale_id=p.product_type_id
     LEFT JOIN LATERAL (
         SELECT min(m[1]::int) lo, max(m[1]::int) hi
@@ -23,7 +23,7 @@ WITH variants AS (
     ) token ON true
 ), checked AS (
     SELECT variants.*,
-        bool_or(copies>1) OVER (PARTITION BY barcode) AS ambiguous,
+        bool_or(copies>1 OR orphan) OVER (PARTITION BY barcode) AS ambiguous,
         min(least(lo,source_sec)) OVER (PARTITION BY barcode) AS low_sec,
         max(greatest(hi,source_sec)) OVER (PARTITION BY barcode) AS high_sec
     FROM variants
@@ -38,7 +38,7 @@ _FILL = """
 UPDATE bsale.variants v SET units_per_box=d.lo
 FROM daily_variants d
 WHERE v.company_id=d.company_id AND v.bsale_id=d.bsale_id
-    AND coalesce(v.units_per_box,0)=0 AND d.lo IS NOT NULL AND d.lo=d.hi
+    AND NOT d.orphan AND coalesce(v.units_per_box,0)=0 AND d.lo IS NOT NULL AND d.lo=d.hi
     AND (d.barcode IS NULL OR (NOT d.ambiguous AND NOT d.conflict))
 """
 
@@ -69,7 +69,7 @@ ON CONFLICT (barcode) DO UPDATE SET
 
 _AUDIT = """
 SELECT count(*),count(*) FILTER(WHERE d.barcode IS NULL),
-    count(DISTINCT d.barcode) FILTER(WHERE d.ambiguous),
+    count(DISTINCT d.barcode) FILTER(WHERE d.copies>1),
     count(DISTINCT d.barcode) FILTER(WHERE d.conflict),
     count(DISTINCT d.barcode) FILTER(WHERE previous_id IS NULL AND pm.id IS NOT NULL),
     count(DISTINCT d.barcode) FILTER(WHERE pm.id IS NULL AND NOT d.ambiguous),
@@ -92,9 +92,15 @@ def reconcile(connection_factory, snapshots):
         # Same lock as route_rules.manage and 079.
         cur.execute("SELECT pg_advisory_xact_lock(5079,1)")
         cur.execute(_STAGE, (list(companies), list(variants)))
-        cur.execute("SELECT count(*) FROM pg_temp.daily_variants")
-        if cur.fetchone()[0] != len(pairs):
-            raise ValueError("Faltan variantes o productos en la copia local.")
+        cur.execute("""SELECT count(*),count(*) FILTER(WHERE orphan),
+                       count(DISTINCT company_id) FILTER(WHERE NOT orphan AND barcode IS NOT NULL)
+                       FROM pg_temp.daily_variants""")
+        staged, orphans, represented = cur.fetchone()
+        if staged != len(pairs) or represented != len(snapshots):
+            raise ValueError("Faltan variantes o una empresa sin datos válidos en la copia local.")
+        cur.execute("""SELECT company_id,bsale_id FROM pg_temp.daily_variants
+                       WHERE orphan ORDER BY company_id,bsale_id LIMIT 10""")
+        sample = cur.fetchall()
         cur.execute(_FILL)
         filled = cur.rowcount
         cur.execute(_PUBLISH)
@@ -104,6 +110,6 @@ def reconcile(connection_factory, snapshots):
         if missing or total != len(pairs):
             raise ValueError(f"Revisión del maestro fallida. Códigos sin ficha: {missing}")
         links = refresh_all_mappings(cur, active_snapshot=True)
-    return dict(ok=True, variants=total, missing_barcode=blank, ambiguous_barcodes=duplicates,
+    return dict(ok=True, variants=total, missing_product=orphans, missing_product_sample=sample, missing_barcode=blank, ambiguous_barcodes=duplicates,
                 sec_conflicts=conflicts, sec_filled=filled, missing_sec=no_sec,
                 master_added=added, master_synced=written, missing_master=missing, mappings=links)

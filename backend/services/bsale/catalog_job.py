@@ -171,7 +171,9 @@ def run_sync(
             except Exception as exc:
                 res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             stats["global_steps"][name] = res
-            logger.info("[BSALE_SYNC] step=%s result=%s", name, res)
+            review = any(res.get(k) for k in ("missing_product", "missing_barcode", "ambiguous_barcodes", "sec_conflicts"))
+            log = logger.warning if review or not res.get("ok") else logger.info
+            log("[BSALE_SYNC] step=%s result=%s", name, res)
             if not res.get("ok"):
                 errors.append(f"{name}: {res.get('error')}")
 
