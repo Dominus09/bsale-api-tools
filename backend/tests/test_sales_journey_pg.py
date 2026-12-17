@@ -49,7 +49,7 @@ def database():
                 CREATE TABLE bsale.rutero(company_id bigint,bsale_id bigint,first_name text,last_name text,
                     nombre_fantasia text,company text,address text,city text,municipality text,phone text,observaciones text,
                     lat double precision,lon double precision,tipo_atencion text,dia_atencion text,dia_extra text,
-                    vendedor text,activo boolean,orden_manual integer,orden_ruta integer,
+                    vendedor text,activo boolean,orden_manual integer,orden_ruta integer,rut_clean varchar,
                     PRIMARY KEY(company_id,bsale_id));
                 INSERT INTO bsale.rutero(company_id,bsale_id,nombre_fantasia,address,city,lat,lon,tipo_atencion,dia_atencion,dia_extra,vendedor,activo,orden_manual,orden_ruta) VALUES
                     (3,101,'First','Address A','Quellon',-43.1,-73.6,'terreno','Martes',NULL,'vendedor_1',true,2,1),
@@ -59,6 +59,9 @@ def database():
                     (1,101,'Other company',NULL,NULL,NULL,NULL,'terreno','martes',NULL,'vendedor_1',true,1,1),
                     (3,105,'Inactive client',NULL,NULL,NULL,NULL,'terreno','martes',NULL,'vendedor_1',false,1,1),
                     (3,106,'Unscheduled phone',NULL,NULL,NULL,NULL,'telefonico','telefonico',NULL,'vendedor_1',true,1,1);
+                UPDATE bsale.rutero SET rut_clean='12.345.670-k' WHERE company_id=3 AND bsale_id=101;
+                UPDATE bsale.rutero SET rut_clean='76543210-3' WHERE bsale_id=102;
+                UPDATE bsale.rutero SET rut_clean='99999999-9' WHERE bsale_id IN (104,105) OR company_id=1;
                 CREATE TABLE bsale.rutas_dia(id bigint PRIMARY KEY,vendedor text,fecha date,hora_inicio timestamptz,hora_fin timestamptz,estado text);
                 CREATE TABLE bsale.visitas(id bigint PRIMARY KEY,ruta_id bigint,estado text);
                 INSERT INTO bsale.rutas_dia VALUES(1,'vendedor_1','2026-12-01',NULL,NULL,'en_progreso'),
@@ -223,6 +226,14 @@ def test_simple_attention_and_client_tools(service,monkeypatch):
     assert [x["client_id"] for x in crm.portfolio(seller,"inactive")["items"]]==[101]
     assert {x["client_id"] for x in crm.portfolio(seller,"no_history")["items"]}=={103,106}
     assert [x["client_id"] for x in crm.portfolio(seller,"all","102")["items"]]==[102]
+    for q in ("12.345.670-K", "12345670k", "12 345 670 - k", "12345670", "12.345"):
+        matched=crm.portfolio(seller,"all",q)["items"]
+        assert [(x["client_id"],x["rut"]) for x in matched]==[(101,"12345670K")]
+    assert [x["client_id"] for x in crm.portfolio(seller,"all","76.543.210-3")["items"]]==[102]
+    assert not crm.portfolio(seller,"all","99.999.999-9")["items"]
+    assert not crm.portfolio(seller,"inactive","765432103")["items"]
+    assert not crm.portfolio(seller,"all","123456701")["items"]
+    assert next(x for x in portfolio["items"] if x["client_id"]==103)["rut"] is None
     profile=crm.profile(seller,101)
     assert profile["stats"]["last_purchase"]==date(2026,10,1)
     assert profile["stats"]["purchases_180d"]==2

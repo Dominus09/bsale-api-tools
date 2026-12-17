@@ -235,15 +235,24 @@
 }
 
 /* One sales workspace, with the product shelf beside the proposal on tablets. */
+/* Let the page, not an overflow:hidden body, anchor the sticky order total. */
+html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .app-shell:has(.order-workspace),.seller:has(.order-workspace){max-width:1320px}
 .order-workspace{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .order-workspace,.order-layout,.order-main,.order-guidance,.order-clients{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
 .order-workspace .sales-line{flex-wrap:wrap}
 .order-workspace .field-copy,.order-workspace .order-head .sales-line{flex-wrap:nowrap}
 .order-workspace .field-copy{margin:0}
-.order-clients{margin-top:12px;gap:6px;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));max-height:53dvh;overflow:auto}
-.seller .order-clients button{text-align:left;line-height:1.45;height:100%;padding:12px}
+.seller .order-start h2{margin:0 0 12px}
+.order-clients{margin-top:10px;gap:6px;grid-template-columns:repeat(auto-fill,minmax(min(100%,245px),1fr));max-height:56dvh;overflow:auto}
+.seller .order-clients button{text-align:left;line-height:1.5;height:100%;padding:10px 12px}
+.order-client-name{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+.order-client-name small{color:#bdc4d2;flex-shrink:0}
+.order-clients button:has(.sales-ok){border-color:#397460}
+.order-session .order-switch,.order-session .order-next{display:none}
 .order-head button,.order-tip button{flex-shrink:0}
+.order-head small{line-height:1.45}
+.order-workspace .order-head h2{margin:2px 0}
 .order-reason,.order-simulator summary{color:#ffabbc;font-weight:650}
 .order-alert{color:#ffd192}
 .order-results{overflow:auto;max-height:29dvh;margin-top:9px;padding-right:4px;scrollbar-width:thin}
@@ -261,9 +270,10 @@
 .seller .order-item .sales-actions button:last-child{background:#35232d;border-color:#804358;color:#ffd5dc}
 .order-check{display:flex;gap:10px;align-items:center;line-height:1.4;font-size:.85rem;margin:8px 0}
 .seller .order-check input{width:21px;height:21px;flex-shrink:0;accent-color:#c4293c}
-.order-bottom{background:#211f29;box-shadow:0 -6px 16px #05050933;border:1px solid #4c3f4c;font-size:.9rem}
+.order-bottom{background:#211f29;box-shadow:0 -6px 16px #05050933;border:1px solid #4c3f4c;font-size:.9rem;margin-top:12px}
 .order-bottom strong{font-size:1.18rem}
 .order-bottom .sales-actions button{flex:1}
+.order-bottom .order-sent:disabled{display:none}
 .order-bottom small{color:#c4c6d0}
 .order-workspace .order-find>.sales-line{margin-top:0}
 .seller .order-find>.sales-line button,.seller .order-undo button{background:none;color:#ffb3c0}
@@ -303,35 +313,65 @@
 .case-summary>.sales-line{margin:6px 0}
 .case-summary strong{font-size:1.04rem}
 @media(max-width:759px){
-  .order-main,.order-guidance{display:contents}
-  .order-find{order:-3}
-  .case-offer{order:-2}
-  .order-tip{order:-1}
-  .order-workspace .order-head .sales-line{flex-wrap:wrap}
+  .order-workspace,.order-main,.seller:has(.order-session){gap:8px}
+  .order-layout.show-guidance>.order-main,.order-layout:not(.show-guidance)>.order-guidance{display:none}
+  .order-session .order-switch{display:flex;padding:3px;background:#191c24;border-radius:14px;margin-bottom:8px}
+  .seller .order-switch button{flex:1;display:flex;gap:6px;align-items:center;justify-content:center;padding:6px 3px;background:none;color:#bdc4d2;border-color:transparent;font-size:.84rem}
+  .order-switch svg{width:18px;height:18px;flex:none}
+  .seller .order-switch button[aria-pressed=true]{background:#492431;border-color:#874155;color:#ffe7ec}
+  .order-session .order-next{display:flex;align-items:center;justify-content:space-between;gap:6px;color:#a3f9d3;background:#12342e;border:1px solid #317561;text-align:left;font-size:.85rem}
+  .order-next b{white-space:nowrap;flex:none}
+  .seller .order-head,.seller .order-find,.seller .order-review{padding:10px 12px}
+  .order-workspace .order-head .sales-line{align-items:start;margin:0}
+  .order-head>.sales-actions{flex-wrap:nowrap;flex-direction:row-reverse;justify-content:space-between;margin:6px 0 0;border-top:1px solid #ffffff17;padding-top:6px}
+  .order-workspace .order-head button{background:transparent;color:#ffb3c0;padding:6px 8px;min-width:82px;font-size:.81rem}
+  .order-workspace .order-find{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .order-find>.sales-line{order:1;margin:0}
+  .order-find>.sales-line h2{display:none}
+  .seller .order-find>.sales-line button{font-size:.79rem;padding:6px}
+  .seller .order-find>input{flex:1;width:auto}
+  .order-find>.order-results,.order-find>button{order:2;width:100%;margin:0}
+  .order-review>.sales-line:first-child{margin:0 0 8px}
+  .order-review>.sales-line:first-child h2{font-size:1.05rem;margin:0}
+  .seller .order-row>.sales-actions button{padding:6px 7px}
   .order-totals>div:first-child{display:none}
-  .order-bottom>.sales-actions{margin-bottom:0}
   .order-bottom .order-totals strong{font-size:1.15rem}
   .seller .order-bottom{padding:10px}
+  .order-bottom:has(>.sales-actions):not(:has(.order-sent:enabled)){display:grid;grid-template-columns:1fr minmax(100px,34%);gap:4px 10px;align-items:center}
+  .order-bottom>.order-undo,.order-bottom>small{grid-column:1/-1}
+  .order-bottom>.sales-actions{margin:0}
+  .order-bottom>small{order:1}
+  .order-bottom .order-totals small{font-size:.73rem}
+  .order-bottom .order-totals{gap:4px}
+  .seller .order-bottom>.sales-actions button{padding-inline:5px}
+}
+@media(max-width:374px){
+  .order-switch svg{display:none}
+  .seller .order-switch button{font-size:.8rem}
+  .seller .order-row>.sales-actions{gap:3px}
+  .seller .order-row>.sales-actions button{padding:6px 4px;font-size:.78rem}
+  .seller :is(.order-start,.order-find) input::placeholder{font-size:.85rem}
 }
 @media(min-height:680px){
-  .order-layout .order-bottom{position:sticky;bottom:max(5px,env(safe-area-inset-bottom));z-index:2;box-shadow:0 -8px 22px #07080e77}
-  .order-layout :is(button,input,summary){scroll-margin-bottom:190px}
+  .order-session .order-bottom{position:sticky;bottom:max(5px,env(safe-area-inset-bottom));z-index:2;box-shadow:0 -8px 22px #07080e77}
+  .order-session :is(button,input,summary){scroll-margin-top:90px;scroll-margin-bottom:190px}
 }
 .order-customer>section{max-width:760px;margin:0 auto;line-height:1.5}
 .seller .order-customer{background:#f5f6f8;color:#20232c;color-scheme:light}
 .order-customer>section{background:white;border-radius:18px;padding:clamp(12px,3vw,28px)}
 .seller .order-customer .sales-ok{color:#106348;font-weight:700}
-.seller .order-customer .order-item{border-color:#e5e6e9;padding:13px 0;margin:0}
+.seller .order-customer .order-item{display:grid;grid-template-columns:auto minmax(0,1fr);border-color:#e5e6e9;padding:13px 0;margin:0}
+.seller .order-customer .order-item>:not(img){grid-column:2}
 .seller .order-customer .order-item small,.seller .order-customer .order-item span{color:#434b5c}
-.seller .order-customer .order-item img{margin-left:8px!important}
+.seller .order-customer .order-item img{grid-column:1;grid-row:1/4;margin-right:10px!important}
 .seller .order-customer .order-item .sales-line{margin:3px 0 0}
 .seller .order-customer h2:last-of-type{border-top:2px solid #242731}
-.order-customer>section>.sales-line:first-child{margin-bottom:18px;color:#a31d38;letter-spacing:.09em}
+.order-customer>section>.sales-line:first-child{position:sticky;top:0;padding:6px 0;margin:0;color:#a31d38;background:white;letter-spacing:.07em;border-bottom:1px solid #e5e6e9}
 .order-customer h2{padding:10px 0}
 @media(min-width:760px){
   .order-layout:not(.is-locked){grid-template-columns:minmax(0,1.45fr) minmax(305px,1fr)}
   .order-results{max-height:min(42dvh,430px)}
-  .order-guidance{position:sticky;top:10px}
+  .order-guidance{position:sticky;top:calc(80px + env(safe-area-inset-top));max-height:calc(100dvh - 245px - env(safe-area-inset-top) - env(safe-area-inset-bottom));overflow-y:auto;scrollbar-width:thin}
   .order-bottom{grid-column:1/-1;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto;gap:4px 22px}
   .order-bottom>.sales-actions{grid-column:2;grid-row:1/3;flex-wrap:nowrap}
   .order-bottom>.sales-actions button{min-width:120px;min-height:48px}
@@ -347,7 +387,10 @@
   .order-head>.sales-actions{flex:1 1 32%;justify-content:flex-end}
   .order-head>.order-alert{order:3;width:100%}
   .order-start{max-width:1080px;width:100%;margin:auto}
-  .order-layout.is-locked{max-width:800px;margin:auto;width:100%}
+  .order-layout.is-locked,.order-layout.is-locked~.order-bottom{max-width:800px;margin-inline:auto;width:100%}
+}
+@media(min-width:760px) and (max-height:899px){
+  .order-guidance{position:static;max-height:none;overflow:visible}
 }
 @media print{
   body:has(.order-customer[open]) *{visibility:hidden}

@@ -213,7 +213,7 @@ export default function VendedoresPage() {
   const tiles=sections.slice(1).filter(([id])=>id!=="negotiate")
   return <FieldProvider buyers={buyers} login={login} day={data} online={online&&!copy}><div className="seller">
     {view!=="home"&&<div className="sales-context"><SalesIcon id={view}/>{sections.find(x=>x[0]===view)?.[1]}<button onClick={onBack}>← Inicio</button></div>}
-    {(!online||copy)&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
+    {(!online||copy)&&view!=="orders"&&view!=="negotiate"&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
     {storageError&&<div className="field-notice">No se pudo preparar el almacenamiento. Verifica el espacio del equipo.</div>}
     {data?.seller&&queue.length>0&&<details className="field-notice"><summary>{queue.length} gestiones pendientes de confirmación</summary>
       {queue.map(v=><div key={v.journey+"-"+v.client}>{v.date} · Cliente {v.client} · {v.status==="done"?"Realizada":"No realizada"} · {localTime(v.at)}

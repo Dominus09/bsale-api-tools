@@ -6,6 +6,7 @@ Purchase history follows the customer (not the historical invoice seller).
 """
 from contextlib import closing, contextmanager
 from datetime import timedelta
+import re
 from fastapi import HTTPException
 from psycopg2 import Error as PgError
 from psycopg2.extras import RealDictCursor
@@ -83,6 +84,10 @@ def portfolio(user,mode="all",q="",offset=0,sort="oldest"):
         start=day-timedelta(days=HISTORY_DAYS)
         cutoff=day-timedelta(days=RECOVERY_DAYS)
         search="%"+q.strip()+"%"
+        # Keep names and Bsale IDs searchable as written. Only RUT-like input
+        # may match an identifier, including a prefix without its check digit.
+        digits=re.sub(r"[.\s-]", "", q).upper()
+        rut_prefix=digits+"%" if re.fullmatch(r"[0-9]{1,8}[0-9K]?", digits) else None
         conditions={"all":"TRUE","inactive":"last_purchase <= %s","no_history":"last_purchase IS NULL","no_geo":"no_geo","no_phone":"no_phone"}
         order={"oldest":"last_purchase ASC NULLS LAST","value":"net_history DESC NULLS LAST",
                "city":"city ASC NULLS LAST","drop":"decline DESC NULLS LAST"}
@@ -91,21 +96,23 @@ def portfolio(user,mode="all",q="",offset=0,sort="oldest"):
         if mode not in conditions:
             raise HTTPException(422,"Filtro no válido.")
         cur.execute(f"""
-            WITH portfolio AS (
+            WITH assigned AS (
                 SELECT r.bsale_id AS client_id,{NAME} AS display_name,{CITY} AS city,r.phone,
+                    NULLIF(UPPER(regexp_replace(r.rut_clean,'[.[:space:]-]','','g')),'') AS rut,
                     NOT (COALESCE(r.lat BETWEEN -56 AND -17,false) AND COALESCE(r.lon BETWEEN -76 AND -66,false)) AS no_geo,
                     COALESCE(length(regexp_replace(r.phone,'[^0-9]','','g'))<7,true) AS no_phone
                 FROM bsale.rutero r WHERE r.company_id=3 AND r.activo IS TRUE
                     AND LOWER(BTRIM(r.vendedor))=%s
-                    AND (COALESCE({NAME},'') ILIKE %s OR COALESCE({CITY},'') ILIKE %s
-                         OR r.bsale_id::text ILIKE %s)
+            ), portfolio AS (
+                SELECT * FROM assigned WHERE display_name ILIKE %s OR city ILIKE %s
+                    OR client_id::text ILIKE %s OR rut LIKE %s
             ), docs AS ({DOCS}), data AS (
                 SELECT p.*, {STATS} FROM portfolio p LEFT JOIN docs d USING(client_id)
-                GROUP BY p.client_id,p.display_name,p.city,p.phone,p.no_geo,p.no_phone
+                GROUP BY p.client_id,p.display_name,p.city,p.phone,p.rut,p.no_geo,p.no_phone
             )
             SELECT * FROM data WHERE {conditions[mode]}
             ORDER BY {order[sort]},display_name,client_id LIMIT 101 OFFSET %s
-        """,(code,search,search,search,cutoff,cutoff-timedelta(days=30),cutoff,start,day,*([cutoff] if mode=="inactive" else []),offset))
+        """,(code,search,search,search,rut_prefix,cutoff,cutoff-timedelta(days=30),cutoff,start,day,*([cutoff] if mode=="inactive" else []),offset))
         rows=[dict(r) for r in cur.fetchall()]
         for row in rows:
             last=row["last_purchase"]

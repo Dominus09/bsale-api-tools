@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {available,price,santiagoDay,units,decide,localPortfolio,fold} from './sales-field.ts'
+import {available,price,santiagoDay,units,decide,localPortfolio,fold,clientSearch} from './sales-field.ts'
 const p={route_price:710,island_price:970,route_net:596,island_net:null,available:0,api_fetched_at:"2026-12-15T12:00:00Z"}
 test('Lista por cliente sin sustitución de precio faltante',()=>{
  assert.equal(price(p,true,true),null)
@@ -34,6 +34,28 @@ test('Recuperación local respeta cobertura, tildes y días',()=>{
  assert.equal(fold(' QUELLÓN '),'quellon')
  assert.deepEqual(localPortfolio(data,'inactive','quellon',0,'oldest').items.map(c=>c.days_without_purchase),[90,31])
  assert.throws(()=>localPortfolio(data,'all','',0,'drop'))
+})
+
+test('RUT en la cartera descargada conserva locales, códigos, tildes y filtros',()=>{
+ const items=[
+   {client_id:71,display_name:'Almacén A',city:'Quellón',rut:'12345670K',no_phone:false},
+   {client_id:72,display_name:'Almacén B',city:'Castro',rut:'12.345.670-k',no_phone:true},
+   {client_id:73,display_name:'C',rut:'765432103'},
+   {client_id:74,display_name:'D',rut:null},
+   {client_id:75,display_name:'Copia anterior'}
+ ]
+ const find=(q,mode='all')=>localPortfolio({items},mode,q,0,'oldest').items.map(c=>c.client_id)
+ for(const q of ['12.345.670-K','12345670-k','12 345 670 k','12345670','12.34']){
+   assert.deepEqual(find(q),[71,72])
+ }
+ assert.deepEqual(find('12345670k','no_phone'),[72])
+ assert.deepEqual(find('76.543.210-3'),[73])
+ for(const q of ['12.345.670-1','.-','otro12345670k'])assert.deepEqual(find(q),[])
+ assert.deepEqual(find('quellon'),[71])
+ assert.deepEqual(find('almacen b'),[72])
+ assert.deepEqual(find('74'),[74])
+ assert.deepEqual(find('anterior'),[75])
+ assert.ok(clientSearch('76')({client_id:76})>clientSearch('76')(items[2]))
 })
 
 import {draftSummary} from './sales-field.ts'

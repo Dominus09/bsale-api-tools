@@ -6,6 +6,7 @@ import {CopyProduct} from "./sales-barcode"
 import {whatsapp,ProductPhoto} from "./sales-dashboard"
 import {useEffect,useLayoutEffect,useRef,useState} from "react"
 import {useField} from "./sales-field-provider"
+import {formatRutDisplay} from "@/lib/format-rut"
 import {opportunities,netTrend,localPortfolio,units,suggestedMix,santiagoDay,fold} from "@/lib/sales-field"
 import {useSalesProfile} from "./use-sales-profile"
 import {getSalesPortfolio,type SalesPortfolio,type SalesProductHistory} from "@/lib/api"
@@ -232,14 +233,15 @@ export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers
         <option value="city">Sector</option><option value="drop">Mayor caída · 30 días</option>
       </select>
       <form onSubmit={e=>{e.preventDefault();setSearch(q.trim());setOffset(0);setRevision(v=>v+1)}} style={{display:"flex",gap:8}}>
-        <input style={{...field,flex:1}} value={q} maxLength={100} onChange={e=>setQ(e.target.value)} placeholder="Nombre o comuna" aria-label="Buscar cliente"/><button className="btn" type="submit">Buscar</button>
+        <input style={{...field,flex:1}} value={q} maxLength={100} onChange={e=>setQ(e.target.value)} placeholder="RUT, nombre o comuna" aria-label="Buscar cliente"/><button className="btn" type="submit">Buscar</button>
       </form>
       <p className="muted">Bodega Central · Últimos 180 días. {data&&<>Conciliados {data.coverage.closed} de {data.coverage.expected} días cerrados. Hasta ayer.</>}</p>
       {error?<><p role="alert">{error}</p><button className="btn" onClick={()=>setRevision(v=>v+1)}>Reintentar</button></>:null}
       {!data&&!error?<p>Consultando clientes…</p>:null}
       {data?<>{data.coverage.closed<data.coverage.expected&&<div role="status" className="banner">Carga parcial. Confirma la última compra antes de contactar al cliente.</div>}{!data.items.length?<p className="muted">No hay clientes en este filtro.</p>:null}
       {data.items.map(c=><article key={c.client_id} style={{border:"1px solid var(--border)",borderRadius:12,padding:12,background:"var(--surface-2)"}}>
-        <strong>{c.display_name}</strong><p className="muted">{c.city||"Sin comuna"} · {c.days_without_purchase==null?"Sin registro en 180 días":c.days_without_purchase+" días desde última registrada"}</p>
+        <strong>{c.display_name}</strong>{c.rut&&<small className="muted">RUT {formatRutDisplay(c.rut)}</small>}
+        <p className="muted">{c.city||"Sin comuna"} · {c.days_without_purchase==null?"Sin registro en 180 días":c.days_without_purchase+" días desde última registrada"}</p>
         {data.coverage.closed===data.coverage.expected&&c.days_without_purchase!=null&&<small className="sales-ok">{c.days_without_purchase>=90?"Recuperar":c.days_without_purchase>=60?"Inactivo":c.days_without_purchase>=30?"En riesgo":c.days_without_purchase>=15?"Seguimiento":"Activo"}</small>}
         {(c.no_geo||c.no_phone)&&<p className="muted">{[c.no_geo?"Sin georreferencia":"",c.no_phone?"Sin teléfono":""].filter(Boolean).join(" · ")}</p>}
         {c.last_purchase&&<div className="meta-row"><span>Última venta · {fmt(c.last_purchase)}</span><strong>{money(c.last_net)}</strong></div>}

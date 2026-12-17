@@ -38,7 +38,9 @@ export function FieldProvider({login,day,online,children,buyers}:{buyers?:Readon
       message("Preparando catálogo y cartera…")
       try{
         let next=usable
-        if(!next||rev||Date.now()-next.at>300000){
+        // Refresh a pre-RUT copy on first connection, even inside the 5 min TTL.
+        // Offline the old copy and its drafts remain usable by name or code.
+        if(!next||rev||Date.now()-next.at>300000||next.portfolio.items.some(c=>c.rut===undefined)){
           const [catalog,portfolio]=await Promise.all([getFieldCatalog(signal),getSalesPortfolio("all","",0,signal)])
           if(catalog.seller!==seller||catalog.date!==date||portfolio.date!==date||!catalog.items.length)throw Error()
           while(portfolio.has_more){
@@ -88,8 +90,8 @@ export function FieldProvider({login,day,online,children,buyers}:{buyers?:Readon
     const key="publications:"+seller
     async function load(){
       const copy=await read<SalesPublications>(login!,key).catch(()=>null)
-      if(valid()&&copy?.seller===seller)setPublications(current=>
-        current?.seller===seller&&current.date===date?current:copy)
+      if(valid()&&copy&&copy.seller===seller)setPublications(current=>
+        current&&current.seller===seller&&current.date===date?current:copy)
       if(!online)return
       try{
         const data=await getSalesPublications(ctrl.signal)
@@ -109,7 +111,7 @@ export function FieldProvider({login,day,online,children,buyers}:{buyers?:Readon
   const current=pack?.catalog.seller===seller&&pack?.catalog.date===date?pack:null
   return <Field.Provider value={{buyers,login,agenda:day,pack:current,status,publications:publications?.seller===seller?publications:null,client,product,openOrder,choose:n=>{choose(n);pick(undefined)},refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
 }
-export function Preparation(){
+export function Preparation({offline=false}:{offline?:boolean}){
   const {status,refresh,pack}=useField()
-  return <div className="sales-line field-copy"><small>{status}{pack&&" · "+new Date(pack.at).toLocaleTimeString("es-CL",{hour:"2-digit",minute:"2-digit"})}</small><button onClick={refresh} aria-label="Actualizar descarga">↻</button></div>
+  return <div className="sales-line field-copy"><small className={offline?"order-alert":undefined}>{offline&&"Sin conexión · "}{status}{pack&&" · "+new Date(pack.at).toLocaleTimeString("es-CL",{hour:"2-digit",minute:"2-digit"})}</small><button onClick={refresh} aria-label="Actualizar descarga">↻</button></div>
 }
