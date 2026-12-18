@@ -3,6 +3,7 @@ import {useContext,useEffect,useRef,useState} from "react"
 import type {SalesContact,ContactData} from "@/lib/api"
 import {validPhone,pastedPhone} from "@/lib/contact-phone"
 import {ContactContext} from "./use-sales-contacts"
+import {formatRutDisplay} from "@/lib/format-rut"
 import {fold} from "@/lib/sales-field"
 
 function Phone({label,value,change,error,fail}:{label:string;value:string;change:(s:string)=>void;error:string;fail:(s:string)=>void}){
@@ -50,6 +51,16 @@ function Picker({point,select}:{point:Point|null;select:(p:Point)=>void}){
   return <><div ref={box} style={{height:260}}/>{error&&<small>Mapa no disponible. Usa el GPS.</small>}</>
 }
 
+function ContactIdentity({row}:{row:SalesContact}){
+  const registered=row.registered_name?.trim().replace(/\s+/g," ")
+  const distinct=registered&&fold(registered)!==fold(row.name.replace(/\s+/g," "))
+  const rut=formatRutDisplay(row.rut)
+  return <>
+    {distinct&&<small className="registered-name">{registered}</small>}
+    <small className="contact-id"><span>{rut?"RUT "+rut:"Sin RUT · ID "+row.id}</span> · {cityLabel(row)}</small>
+  </>
+}
+
 function EditContact({row,close}:{row:SalesContact;close:()=>void}){
   const book=useContext(ContactContext)!
   const [primary,primaryError]=useState("")
@@ -73,7 +84,7 @@ function EditContact({row,close}:{row:SalesContact;close:()=>void}){
     ||data.phone!==row.data.phone&&!data.verified||data.whatsapp!=="none"&&!data[data.whatsapp]
   return <dialog ref={dialog} className="contact-dialog" onCancel={close} aria-label="Editar contacto">
     <div className="sales-line"><h2>{row.name}</h2><button onClick={close}>Cerrar</button></div>
-    <small>{row.city} · {row.rut||row.id}</small>
+    <ContactIdentity row={row}/>
     {row.original&&!row.data.phone&&<small className="order-alert">Revisar registro anterior · {row.original}</small>}
     <Phone error={primary} fail={primaryError} label="Teléfono para pedidos" value={data.phone} change={phone=>update({phone,verified:false})}/>
     {shared&&<small className="order-alert">Este número aparece en otro cliente de tu cartera. Confirma si comparten contacto.</small>}
@@ -168,7 +179,7 @@ export function Completion(){
   const state=mode==="Sin sincronizar"&&!queue.length?"Pendientes":mode
   const area=selected?items.filter(r=>cityKey(r)===selected):items
   const needle=searchable(query)
-  const matches=needle?area.filter(r=>[r.name,r.city,r.rut,r.data.phone&&"56"+r.data.phone,r.data.alternate&&"56"+r.data.alternate,r.id]
+  const matches=needle?area.filter(r=>[r.name,r.registered_name,r.city,r.rut,r.data.phone&&"56"+r.data.phone,r.data.alternate&&"56"+r.data.alternate,r.id]
     .some(value=>searchable(String(value??"")).includes(needle))):area
   const list=matches.filter(filters[state])
   const verified=area.filter(filters.Completos).length
@@ -198,10 +209,10 @@ export function Completion(){
           {Object.keys(filters).filter(k=>k!=="Sin sincronizar"||queue.length).map(k=>
             <option key={k} value={k}>{k} ({matches.filter(filters[k]).length})</option>)}
         </select></label>
-        <input type="search" aria-label="Filtrar contactos" placeholder="Nombre, RUT o teléfono" value={query} onChange={e=>{search(e.target.value);show(30)}}/>
+        <input type="search" aria-label="Filtrar contactos" placeholder="Local, razón social o RUT" value={query} onChange={e=>{search(e.target.value);show(30)}}/>
       </div>
       <div className="contact-list">{list.slice(0,limit).map(r=><article key={r.id}>
-          <div className="contact-summary"><b>{r.name}</b><small>{cities.get(cityKey(r))} · {r.rut||r.id}</small>
+          <div className="contact-summary"><b>{r.name}</b><ContactIdentity row={r}/>
             <p className="contact-number"><span>{r.data.phone?"+56 "+r.data.phone.replace(/^(\d)(\d{4})(\d{4})$/,"$1 $2 $3"):"Sin número válido"}</span>
               {r.data.phone&&<small>{r.data.verified?"✓ Confirmado":"Por confirmar"}</small>}</p>
             <small>{r.data.geo_verified?"✓ Ubicación confirmada":r.data.lat==null?"Sin ubicación":"Ubicación por confirmar"}</small>

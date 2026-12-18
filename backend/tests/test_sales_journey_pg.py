@@ -723,7 +723,10 @@ def test_contact_verification_and_review(service):
     def fetch():
         return next(r for r in contacts.directory(seller)["items"] if r["id"] == 102)
 
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE bsale.rutero SET nombre_fantasia='Phone', company='Comercial QA SpA' WHERE company_id=3 AND bsale_id=102")
     initial = fetch()
+    assert initial["name"] == "Phone" and initial["registered_name"] == "Comercial QA SpA"
     values = dict(initial["data"], seller=initial["seller"], version=initial["version"])
     assert not initial["data"]["geo_verified"]
     report = contacts.inbox(owner)
@@ -754,6 +757,7 @@ def test_contact_verification_and_review(service):
     assert detail["client"]["contact"]["phone"]==entry["phone"]
     with pytest.raises(HTTPException):
         sales_client_tools.profile(owner,999999,management=True)
+    assert result["registered_name"] == initial["registered_name"]
     assert result["pending"] and result["data"]["verified"]
     report = contacts.inbox(owner)
     assert next(c for c in report["items"] if c["id"] == 102)["data"]["geo_verified"]

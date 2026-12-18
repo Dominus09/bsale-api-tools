@@ -503,6 +503,9 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
   .contact-filters label{font-size:.93rem}
 }
 .contact-list small,.contact-dialog small{display:block;color:#bcc6d4}
+.seller .completion .registered-name{color:#e0e5ed;line-height:1.35;margin:2px 0}
+.seller .completion .contact-id{line-height:1.45;margin:2px 0}
+.seller .completion .contact-id span{color:#ffb3c1;font-weight:600;display:inline-block;max-width:100%}
 .contact-detail{margin-top:10px;overflow-wrap:anywhere}
 .contact-detail summary{color:#ffafc0;cursor:pointer}
 .contact-dialog{color:#f6f8fa;background:#171a21;border:1px solid #434850;border-radius:18px;width:min(96vw,540px);padding:16px;max-height:90dvh;overflow:auto;overscroll-behavior:contain}

@@ -1105,7 +1105,7 @@ export function cancelDiscount(ticket:string){
 }
 
 export type ContactData={geo_verified?:boolean;phone:string;alternate:string;verified:boolean;whatsapp:"none"|"phone"|"alternate";lat:number|null;lon:number|null;person:string;schedule:string;note:string}
-export type SalesContact={id:number;version:string;seller:string;name:string;city:string|null;rut:string|null;data:ContactData;original:string;updated:string|null;pending:boolean}
+export type SalesContact={registered_name?:string|null;id:number;version:string;seller:string;name:string;city:string|null;rut:string|null;data:ContactData;original:string;updated:string|null;pending:boolean}
 const contactsPath="/distribuidora/pwa/sales/contacts"
 export function getContacts(signal:AbortSignal){
   return apiFetch<{seller:string;items:SalesContact[]}>(contactsPath,{signal,cache:"no-store"})
