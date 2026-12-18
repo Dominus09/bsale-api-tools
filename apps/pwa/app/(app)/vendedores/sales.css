@@ -491,3 +491,12 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .contact-dialog .phone-entry{display:flex;align-items:center;gap:8px}
 .seller .contact-dialog :is(input:not([type=checkbox]),textarea,select),.seller .completion input{display:block;width:100%;min-width:0;border:1px solid var(--border);border-radius:10px;background:#222630;font-size:16px;color:inherit;padding:10px;min-height:44px;margin:4px 0}
 .contact-dialog>.btn-primary{margin-top:12px;width:100%}
+
+.seller .sales-grid button.verify-module{
+  grid-column:1/-1;align-items:center;flex-direction:row;gap:12px;
+  background:linear-gradient(105deg,#123832,#182329);border:1px solid #397e6d
+}
+.sales-grid .verify-module span:first-of-type{flex:1;min-width:0;white-space:normal}
+.sales-grid .verify-module small{color:#c0e8de}
+.sales-grid .verify-module span:last-child{font-size:1.6rem;color:#85e6c9}
+.seller .sales-grid button.verify-module svg{color:#92efd4;background:#20534a}
