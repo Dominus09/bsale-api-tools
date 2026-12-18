@@ -327,3 +327,9 @@ def recovery_result(client_id: int, body: sales_recovery.Result, response: Respo
 def recovery_management(code: str, response: Response, user: dict = Depends(require_management_access)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_recovery.report(publication_owner(user), code)
+
+
+@router.get("/distribuidora/sales-management/recovery-board")
+def recovery_board(response: Response, user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_recovery.board(publication_owner(user))
