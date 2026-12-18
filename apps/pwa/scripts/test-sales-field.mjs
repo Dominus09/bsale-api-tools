@@ -54,12 +54,13 @@ try {
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
       if(path.endsWith("/contacts")){
         const saved=JSON.parse(localStorage.getItem("savedContact")||"null")
-        return Response.json({seller:seller.code,items:[saved||{id:43,name:"QA Ruta",city:"Quellón",version:"a".repeat(64),seller:seller.code,
+        return Response.json({seller:seller.code,items:[...Array.from({length:32},(_,i)=>({id:500+i,name:"Almacén "+i,city:i===0?null:i%2?"Castro":" CASTRO ",seller:seller.code,
+          data:{phone:"",alternate:"",person:"",whatsapp:"none",verified:false,schedule:"",note:"",lat:null,lon:null}})),saved||{id:43,name:"QA Ruta",city:"Quellón",version:"a".repeat(64),seller:seller.code,
           data:{phone:"",alternate:"",person:"",whatsapp:"none",verified:false,schedule:"",note:"",lat:-43.1,lon:-73.6}}]})
       }
       if(path.includes("/contacts/43/")){
         const {seller,version,...data}=JSON.parse(init.body)
-        const saved={seller,id:43,name:"QA Ruta",version:"b".repeat(64),data,updated:date}
+        const saved={seller,id:43,name:"QA Ruta",city:"Quellón",version:"b".repeat(64),data,updated:date}
         localStorage.setItem("savedContact",JSON.stringify(saved))
         return Response.json(saved)
       }
@@ -268,13 +269,29 @@ try {
   await page.locator(".sales-context button").click()
   await fit([320,390,834,375])
   await page.locator(".sales-grid").getByRole("button",{name:/Verificar clientes/}).click()
-  await page.getByText(/0 de 1 clientes completos/).waitFor()
+  await page.getByText(/0 de 33 clientes completos/).waitFor()
   assert.equal(await page.getByRole("button",{name:"Ver ficha"}).count(),0)
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#contacts"]').click()
   const book=page.locator(".completion")
-  await book.getByText(/0 de 1 clientes completos/).waitFor()
-  await book.getByRole("button",{name:/Sin número/}).click()
+  await book.getByText(/0 de 33 clientes completos/).waitFor()
+  const city=book.getByLabel("Ciudad",{exact:true})
+  const status=book.getByLabel("Estado de verificación")
+  assert.equal(await city.locator("option").count(),4)
+  await city.selectOption("castro")
+  await book.getByText("0 de 31 clientes completos").waitFor()
+  await book.getByText("Ver más clientes").click()
+  assert.equal(await book.locator("article").count(),31)
+  assert.ok(await book.locator(".contact-filters").evaluate(el=>el.getBoundingClientRect().bottom<0))
+  assert.ok(await book.locator(".contact-list").evaluate(el=>el.scrollHeight<=el.clientHeight+1))
+  await book.getByText(/Volver a filtros/).click()
+  await city.selectOption("sin ciudad")
+  assert.equal(await book.locator("article").count(),1)
+  await city.selectOption("quellon")
+  await status.selectOption("Sin número")
+  await book.getByLabel("Filtrar contactos").fill("ruta")
+  assert.equal(await book.locator("article").count(),1)
+  await book.getByLabel("Filtrar contactos").fill("")
   await book.getByRole("button",{name:"Completar contacto"}).click()
   const form=page.locator("dialog.contact-dialog")
   const number=form.locator('input[type="tel"]').first()
@@ -305,9 +322,9 @@ try {
   await fit([375])
   await form.getByText("Guardar contacto").click()
   await book.getByText(/1 cambio local/).waitFor()
-  await book.getByRole("button",{name:/Sin número/}).click()
-  await book.getByText("Sin pendientes en este filtro.").waitFor()
-  await book.getByText(/1 de 1 clientes completos/).waitFor()
+  assert.equal(await city.inputValue(),"quellon")
+  await book.getByText("Sin clientes en este filtro.").waitFor()
+  await book.getByText(/1 de 1 cliente completo/).waitFor()
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#orders"]').click()
   await page.getByRole("button",{name:"Para ofrecer",exact:true}).click()

@@ -136,7 +136,13 @@ function ContactButton({id}:{id:number}){
   </>
 }
 
+const cityLabel=(r:SalesContact)=>r.city?.trim().replace(/\s+/g," ")||"Sin ciudad"
+const cityKey=(r:SalesContact)=>fold(cityLabel(r))
+const searchable=(s:string)=>fold(s).replace(/[. +()-]/g,"")
+
 export function Completion(){
+  const [city,selectCity]=useState("")
+  const top=useRef<HTMLElement>(null)
   const book=useContext(ContactContext)
   const [mode,pick]=useState("Pendientes")
   const [limit,show]=useState(30)
@@ -153,12 +159,26 @@ export function Completion(){
     "Todos":()=>true,
     "Sin sincronizar":r=>queue.some(q=>q.row.id===r.id)
   }
-  const list=mode?items.filter(filters[mode]).filter(r=>fold([r.name,r.city,r.rut,r.data.phone&&"56"+r.data.phone,r.data.alternate&&"56"+r.data.alternate,r.id].join(" ")).replace(/[. +()-]/g,"").includes(fold(query).replace(/[. +()-]/g,""))):[]
-  const verified=items.filter(filters.Completos).length
+  const cities=new Map<string,string>()
+  for(const row of items){
+    const key=cityKey(row)
+    if(!cities.has(key))cities.set(key,cityLabel(row))
+  }
+  const selected=cities.has(city)?city:""
+  const state=mode==="Sin sincronizar"&&!queue.length?"Pendientes":mode
+  const area=selected?items.filter(r=>cityKey(r)===selected):items
+  const needle=searchable(query)
+  const matches=needle?area.filter(r=>[r.name,r.city,r.rut,r.data.phone&&"56"+r.data.phone,r.data.alternate&&"56"+r.data.alternate,r.id]
+    .some(value=>searchable(String(value??"")).includes(needle))):area
+  const list=matches.filter(filters[state])
+  const verified=area.filter(filters.Completos).length
   const outside=queue.filter(q=>!book.byId.has(q.row.id)&&book.blocked.includes(q.row.id))
-  return <section className="card completion">
-    <div className="sales-line"><h2>Teléfono y ubicación</h2><button onClick={book.retry} aria-label="Actualizar contactos">↻</button></div>
-    <p>Confirma el número para pedidos con el cliente y revisa el punto del local en el mapa o con el GPS.</p>
+  return <section ref={top} className="card completion">
+    <div className="contact-progress">
+      <div><b>{verified} de {area.length} {area.length===1?"cliente completo":"clientes completos"}</b>
+        <progress aria-label="Clientes completos" max={area.length||1} value={verified}/></div>
+      <button onClick={book.retry} aria-label="Actualizar contactos">↻</button>
+    </div>
     {message&&<p role="alert">{message}</p>}
     {!items.length&&!message&&<p role="status">Sin contactos disponibles. Pulsa ↻ para actualizar la lista.</p>}
     {queue.length>0&&<small className="order-alert">{queue.length} {queue.length===1?"cambio local":"cambios locales"} sin sincronizar</small>}
@@ -166,23 +186,35 @@ export function Completion(){
       <button onClick={()=>{if(confirm("¿Descartar el cambio local sin enviarlo?"))void book.discard(row.id)}}>Descartar cambio local</button>
     </div>)}
     {!!items.length&&<>
-      <p>{verified} de {items.length} clientes completos</p>
-      <small>{items.filter(r=>!r.data.verified).length} teléfonos pendientes · {items.filter(r=>!r.data.geo_verified).length} ubicaciones pendientes</small>
-      <progress max={items.length} value={verified}/>
-      <div className="contact-filters">{["Pendientes","Completos","Todos","Sin número","Sin ubicación","Revisar número","Revisar ubicación",...(queue.length?["Sin sincronizar"]:[])].map(k=>
-        <button key={k} aria-pressed={mode===k} onClick={()=>{pick(k);show(30)}}>
-          <b>{items.filter(filters[k]).length}</b><span>{k}</span></button>)}</div>
-      {mode&&<>
+      <div className="contact-filters">
+        <label><span aria-hidden="true">{cities.get(selected)||"Todas las ciudades"}</span>
+        <select aria-label="Ciudad" value={selected} onChange={e=>{selectCity(e.target.value);show(30)}}>
+          <option value="">Todas las ciudades</option>
+          {[...cities].sort(([a],[b])=>a.localeCompare(b,"es")).map(([key,label])=>
+            <option value={key} key={key}>{label}</option>)}
+        </select></label>
+        <label><span aria-hidden="true">{state} ({list.length})</span>
+        <select aria-label="Estado de verificación" value={state} onChange={e=>{pick(e.target.value);show(30)}}>
+          {Object.keys(filters).filter(k=>k!=="Sin sincronizar"||queue.length).map(k=>
+            <option key={k} value={k}>{k} ({matches.filter(filters[k]).length})</option>)}
+        </select></label>
         <input type="search" aria-label="Filtrar contactos" placeholder="Nombre, RUT o teléfono" value={query} onChange={e=>{search(e.target.value);show(30)}}/>
-        <div className="contact-list" key={mode+query}>{list.slice(0,limit).map(r=><article key={r.id}>
-          <b>{r.name}</b><small>{r.city} · {r.rut||r.id}</small>
-          <p className="contact-number"><span>{r.data.phone?"+56 "+r.data.phone.replace(/^(\d)(\d{4})(\d{4})$/,"$1 $2 $3"):"Sin número válido"}</span>
-            {r.data.phone&&<small>{r.data.verified?"✓ Confirmado":"Por confirmar"}</small>}</p>
-          <small>{r.data.geo_verified?"✓ Ubicación confirmada":r.data.lat==null?"Sin ubicación":"Ubicación por confirmar"}</small>
+      </div>
+      <div className="contact-list">{list.slice(0,limit).map(r=><article key={r.id}>
+          <div className="contact-summary"><b>{r.name}</b><small>{cities.get(cityKey(r))} · {r.rut||r.id}</small>
+            <p className="contact-number"><span>{r.data.phone?"+56 "+r.data.phone.replace(/^(\d)(\d{4})(\d{4})$/,"$1 $2 $3"):"Sin número válido"}</span>
+              {r.data.phone&&<small>{r.data.verified?"✓ Confirmado":"Por confirmar"}</small>}</p>
+            <small>{r.data.geo_verified?"✓ Ubicación confirmada":r.data.lat==null?"Sin ubicación":"Ubicación por confirmar"}</small>
+          </div>
           <ContactButton id={r.id}/>
-        </article>)}{list.length>limit&&<button onClick={()=>show(limit+30)}>Ver más clientes</button>}{!list.length&&<p>Sin pendientes en este filtro.</p>}</div>
-
-      </>}
+        </article>)}
+        {!list.length&&<><p>{needle?"Sin coincidencias.":"Sin clientes en este filtro."}</p>
+          <button onClick={()=>{search("");selectCity("");pick("Todos");show(30)}}>Mostrar toda la cartera</button></>}
+      </div>
+      {list.length>10&&<div className="sales-actions">
+        {list.length>limit&&<button onClick={()=>show(limit+30)}>Ver más clientes</button>}
+        <button onClick={()=>top.current?.scrollIntoView({block:"start"})}>↑ Volver a filtros</button>
+      </div>}
     </>}
   </section>
 }
