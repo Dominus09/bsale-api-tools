@@ -16,6 +16,7 @@ import {routeProgress,decide,santiagoDay,type Visit} from "@/lib/sales-field"
 import {enqueue,fieldLogin,pendingVisits,read,remove,save,sameLogin,type Login} from "@/lib/sales-storage"
 import { getRouteSummary,type RouteSummary,getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
 import { SalesCallList } from "@/components/sales-calls"
+import {RecoveryList} from "@/components/sales-recovery"
 import { SalesClientTools, SalesProfile, useProfileNavigation } from "@/components/sales-client-tools"
 import { setActiveModuleId } from "@/lib/modules"
 import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
@@ -234,7 +235,7 @@ export default function VendedoresPage() {
     view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:
     view==="orders"||view==="negotiate"?<Orders online={online&&!copy} details={buyers?orders.row?.details:undefined}/>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
     view==="contacts"?<Completion/>:
-    view==="clients"||view==="recover"?<SalesClientTools key={view} buyers={buyers} recover={view==="recover"}/>:
+    view==="recover"?<RecoveryList online={online&&!copy} buyers={buyers}/>:view==="clients"?<SalesClientTools buyers={buyers}/>:
     profile.id!=null?<SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>:<>
     <section className="day-heading">
       <div className="sales-line"><div>

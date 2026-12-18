@@ -655,3 +655,25 @@ test("079 · acción por SKU preautorizada, sueltas a lista, resto sujeto al 8%"
  assert.deepEqual(calc(1536,false,{restriction:"volume"}).rows.map(r=>r.rate),[0,8])
  assert.deepEqual(calc(1536,false,{restriction:"total"}).rows.map(r=>r.rate),[0,1])
 })
+
+import {bands,matches,select,priority,filters} from './sales-recovery.ts'
+test('Recuperar separa tramos, clientes sin historial, datos incompletos y OC',()=>{
+ for(const [days,index] of [[4,1],[6,1],[7,2],[14,2],[15,3],[29,3],[30,4],[44,4],[45,6],[59,6],[60,7],[89,7],[90,8],[191,8]]){
+   assert.equal(matches({days},bands[index]),true)
+   assert.equal(matches({days},bands[5]),days>=45)
+   assert.equal(matches({days},bands[0]),true)
+ }
+ for(const [row,index] of [[{days:null},9],[{days:55,ordered:true},10],[{days:45,uncertain:true},11]]){
+   assert.deepEqual(bands.filter(b=>matches(row,b)),[bands[index]])
+ }
+ assert.equal(matches({days:3},bands[0]),false)
+})
+test('Recuperar distingue intento, respuesta y fecha de seguimiento',()=>{
+ const r={name:'Local QA',city:'Castro',rut:'12345678-5',days:8,cadence:14}
+ const attempt={...r,contact:{status:'not_done',reason:'No responde',follow_up:'2026-12-04'}}
+ const day='2026-12-05'
+ assert.deepEqual(select([r,attempt],'12.345.678','Castro',filters[2],day),[attempt])
+ assert.deepEqual(select([r,attempt],'','',filters[4],day),[attempt])
+ assert.ok(priority(attempt,day)>priority(r,day))
+ assert.ok(priority({...r,cadence:7},day)>priority(r,day))
+})

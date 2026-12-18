@@ -188,11 +188,11 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
     </section>}
   </div>
 }
-export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers?:Set<number>}){
+export function SalesClientTools({buyers}:{buyers?:Set<number>}){
   const {pack}=useField()
   const contacts=useContext(ContactContext)
-  const [sort,order]=useState(recover?"value":"oldest")
-  const [mode,setMode]=useState<"all"|"inactive"|"no_history">(recover?"inactive":"all")
+  const [sort,order]=useState("oldest")
+  const [mode,setMode]=useState<"all"|"inactive"|"no_history">("all")
   const [q,setQ]=useState("")
   const [search,setSearch]=useState("")
   const [offset,setOffset]=useState(0)
@@ -220,7 +220,7 @@ export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers
   return <div style={{display:"grid",gap:12}}>
     <section className="card" style={{display:"grid",gap:10}}>
       <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
-      {([["inactive","30+ días"],["all","Todos"],["no_history","Sin historial"]] as const).map(([k,label])=><button key={k} aria-pressed={mode===k} className={mode===k?"btn btn-primary":"btn"} onClick={()=>{setMode(k);setOffset(0)}}>{label}</button>)}
+      {([["all","Todos"],["no_history","Sin historial"]] as const).map(([k,label])=><button key={k} aria-pressed={mode===k} className={mode===k?"btn btn-primary":"btn"} onClick={()=>{setMode(k);setOffset(0)}}>{label}</button>)}
       </div>
       <select aria-label="Orden de cartera" value={sort} onChange={e=>{order(e.target.value);setOffset(0)}}>
         <option value="oldest">Más días sin compra</option><option value="value">Mayor neto histórico</option>
@@ -236,7 +236,6 @@ export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers
       {data.items.map(c=><article key={c.client_id} style={{border:"1px solid var(--border)",borderRadius:12,padding:12,background:"var(--surface-2)"}}>
         <strong>{c.display_name}</strong>{c.rut&&<small className="muted">RUT {formatRutDisplay(c.rut)}</small>}
         <p className="muted">{c.city||"Sin comuna"} · {c.days_without_purchase==null?"Sin registro en 180 días":c.days_without_purchase+" días desde última registrada"}</p>
-        {data.coverage.closed===data.coverage.expected&&c.days_without_purchase!=null&&<small className="sales-ok">{c.days_without_purchase>=90?"Recuperar":c.days_without_purchase>=60?"Inactivo":c.days_without_purchase>=30?"En riesgo":c.days_without_purchase>=15?"Seguimiento":"Activo"}</small>}
         {c.last_purchase&&<div className="meta-row"><span>Última venta · {fmt(c.last_purchase)}</span><strong>{money(c.last_net)}</strong></div>}
         {c.net_history!=null&&<div className="meta-row"><span>Neto registrado · 180 días</span><strong>{money(c.net_history)}</strong></div>}
         {sort==="drop"&&c.decline!=null&&<p>Variación neta · {money(-c.decline)}</p>}

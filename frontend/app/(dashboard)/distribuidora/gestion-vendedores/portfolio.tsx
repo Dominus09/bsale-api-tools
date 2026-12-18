@@ -36,7 +36,7 @@ function useData<T>(suffix:string){
   return {data,status:error?<p role="alert">{error} <button className={style} onClick={()=>retry(n=>n+1)}>Reintentar</button></p>:<p role="status">Consultando cartera…</p>}
 }
 
-function Detail({id,sellers}:{id:number;sellers:Seller[]}){
+export function Detail({id,sellers}:{id:number;sellers:Seller[]}){
   const {data:p,status}=useData<Profile>("/"+id)
   const [tab,select]=useState("Compras")
   if(!p)return status
