@@ -725,7 +725,13 @@ def test_contact_verification_and_review(service):
 
     initial = fetch()
     values = dict(initial["data"], seller=initial["seller"], version=initial["version"])
-    values.update(phone="912345678", verified=True, person="QA", whatsapp="phone", lat=-42.4, lon=-73.6)
+    assert not initial["data"]["geo_verified"]
+    report = contacts.inbox(owner)
+    assert len(report["items"]) == sum(s["total"] for s in report["sellers"])
+    assert any(c["id"] == 102 and not c["updated"] for c in report["items"])
+    with pytest.raises(ValidationError):
+        contacts.Edit(**dict(values, geo_verified=True, lat=None, lon=None))
+    values.update(phone="912345678", verified=True, geo_verified=True, person="QA", whatsapp="phone", lat=-42.4, lon=-73.6)
     for input_value in ("9123456789", "91234567", "+56912345678", "91234567x", 912345678):
         with pytest.raises(ValidationError):
             contacts.Edit(**dict(values, phone=input_value))
@@ -749,6 +755,9 @@ def test_contact_verification_and_review(service):
     with pytest.raises(HTTPException):
         sales_client_tools.profile(owner,999999,management=True)
     assert result["pending"] and result["data"]["verified"]
+    report = contacts.inbox(owner)
+    assert next(c for c in report["items"] if c["id"] == 102)["data"]["geo_verified"]
+    assert next(s for s in report["sellers"] if s["codigo"] == initial["seller"])["complete"] >= 1
     assert contacts.update(seller, 102, ticket, edit) == result
     with pytest.raises(HTTPException) as error:
         contacts.update(seller, 102, uuid4(), edit)

@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import {Completion} from "@/components/sales-contacts"
 import {ContactContext,useContactBook,contactWhatsapp} from "@/components/use-sales-contacts"
 import {SalesMap} from "@/components/sales-map"
 import {clp,OrderCard,RouteCard,useOrders,whatsapp} from "@/components/sales-dashboard"
@@ -232,6 +233,7 @@ export default function VendedoresPage() {
     {!data?.seller&&view!=="home"?<p>{loading?"Cargando…":error||"Sin agenda disponible."}</p>:
     view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:
     view==="orders"||view==="negotiate"?<Orders online={online&&!copy} details={buyers?orders.row?.details:undefined}/>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
+    view==="contacts"?<Completion/>:
     view==="clients"||view==="recover"?<SalesClientTools key={view} buyers={buyers} recover={view==="recover"}/>:
     profile.id!=null?<SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>:<>
     <section className="day-heading">
@@ -256,7 +258,7 @@ export default function VendedoresPage() {
       </div>
       <Preparation/>
     </>}
-    {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}><SalesIcon id={key}/><span>{title}<small>{help}</small></span></button>)}</div>}
+    {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}><SalesIcon id={key}/><span>{title}<small>{key==="contacts"&&contacts.items.length?contacts.items.filter(r=>!r.data.verified||!r.data.geo_verified).length+" pendientes":help}</small></span></button>)}</div>}
     {view==="agenda"&&data?.seller?<section className="card route-list">
       <div className="sales-actions">{[["all","Todos"],["pending","Pendientes"],["done","Gestionados"],["ordered","Con OC"],...(filter==="pendingOrders"?[["pendingOrders","Pendientes con OC"]]:[]),["risk","30+ días"]].map(([key,title])=><button key={key} disabled={((key==="ordered"||key==="pendingOrders")&&!buyers)||(key==="risk"&&!summary)} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
       {(filter==="ordered"||filter==="pendingOrders")&&!buyers&&<p>Órdenes sin confirmar.</p>}

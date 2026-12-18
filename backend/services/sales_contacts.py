@@ -30,6 +30,7 @@ class Edit(BaseModel):
     alternate: str = Field(pattern=r"^([2-9][0-9]{8})?$")
     whatsapp: str = Field(pattern=r"^(phone|alternate|none)$")
     verified: bool
+    geo_verified: bool = False
     person: str = Field(max_length=100)
     schedule: str = Field(max_length=120)
     note: str = Field(max_length=500)
@@ -44,6 +45,8 @@ class Edit(BaseModel):
             raise ValueError("Falta el teléfono seleccionado.")
         if (self.lat is None) != (self.lon is None):
             raise ValueError("Falta una coordenada.")
+        if self.geo_verified and self.lat is None:
+            raise ValueError("Falta la ubicación del local.")
         return self
 
 
@@ -93,6 +96,8 @@ def contact(row):
                    whatsapp="none", lat=point[0] if point else None, lon=point[1] if point else None)
     current.update(row["overrides"] or {})
     current["verified"] = bool(current["phone"] and old.get("verified") and old.get("phone")==current["phone"])
+    current["geo_verified"] = bool(current["lat"] is not None and old.get("geo_verified")
+                                   and all(old.get(k) == current[k] for k in ("lat", "lon")))
     version = digest([row["id"], row["seller"], row["version"], raw, point])
     return dict(id=row["id"], name=row["name"], city=row["city"], rut=row["rut"],
                 seller=row["seller"], version=version, data=current, original=raw,
@@ -116,7 +121,7 @@ def update(user, client, ticket, edit):
         db.execute(READ+" AND r.bsale_id=%s", (seller,client))
         row = db.fetchone()
         current = contact(row)
-        signature = digest([actor,client,edit.model_dump()])
+        signature = digest([actor,client,edit.model_dump(exclude_unset=True)])
         db.execute("SELECT fingerprint FROM sales.contact_edits WHERE ticket=%s", (str(ticket),))
         prior = db.fetchone()
         if prior:
@@ -127,6 +132,9 @@ def update(user, client, ticket, edit):
             raise HTTPException(409, "El contacto cambió. Revisa la versión actual.")
         before = current["data"]
         after = edit.model_dump(exclude={"seller","version"})
+        # Older offline edits did not carry an explicit location confirmation.
+        if "geo_verified" not in edit.model_fields_set:
+            after["geo_verified"] = before["geo_verified"] and all(before[k] == after[k] for k in ("lat", "lon"))
         if (before["phone"] and not after["phone"]) or (before["lat"] is not None and after["lat"] is None):
             raise HTTPException(422, "Reemplaza el teléfono o ubicación existente sin borrarlo.")
         if before["phone"] != after["phone"] and not after["verified"]:
@@ -163,12 +171,16 @@ def inbox(user):
         edits = db.fetchall()
         db.execute("SELECT codigo,nombre FROM bsale.vendedores_app WHERE activo AND tipo_usuario='vendedor' ORDER BY nombre")
         sellers = db.fetchall()
+        items = []
         for rep in sellers:
-            db.execute(READ, (rep["codigo"],))
-            rows = [contact(row)["data"] for row in db.fetchall()]
-            rep.update(total=len(rows), verified=sum(r["verified"] for r in rows),
+            db.execute(READ+" ORDER BY name,id", (rep["codigo"],))
+            clients = [contact(row) for row in db.fetchall()]
+            items.extend(clients)
+            rows = [c["data"] for c in clients]
+            rep.update(total=len(rows), complete=sum(r["verified"] and r["geo_verified"] for r in rows),
+                       geo_verified=sum(r["geo_verified"] for r in rows), verified=sum(r["verified"] for r in rows),
                        missing=sum(not r["phone"] for r in rows), no_geo=sum(r["lat"] is None for r in rows))
-        return dict(edits=edits, sellers=sellers)
+        return dict(edits=edits, sellers=sellers, items=items)
 
 
 def processed(user, ticket):

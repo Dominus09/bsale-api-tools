@@ -160,7 +160,16 @@ export default function MaestroLogisticoPage() {
 
 function CompanyMaster({companyId, companyName}: {companyId: number; companyName: string}) {
   const [commercial,switchTab]=useState(false)
-  const {staff}=useAuthMe()
+  const {staff,meState,reload}=useAuthMe()
+  useEffect(()=>{switchTab(new URLSearchParams(window.location.search).get("tab")==="comercial")},[])
+  function selectTab(value:boolean){
+    const url=new URL(window.location.href)
+    if(value)url.searchParams.set("tab","comercial")
+    else url.searchParams.delete("tab")
+    window.history.replaceState(window.history.state,"",url)
+    switchTab(value)
+    if(!value)setListRevision(n=>n+1)
+  }
   const [rows, setRows] = useState<ProductMasterRow[]>([])
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [loading, setLoading] = useState(true)
@@ -496,8 +505,21 @@ function CompanyMaster({companyId, companyName}: {companyId: number; companyName
 
   const pageFrom = total === 0 ? 0 : page * pageSize + 1
   const pageTo = Math.min((page + 1) * pageSize, total)
-  const tabs=companyId===3&&staff?.is_owner&&<div className="flex gap-2"><Button variant={commercial?"outline":"default"} onClick={()=>{switchTab(false);setListRevision(n=>n+1)}}>Logística</Button><Button variant={commercial?"default":"outline"} onClick={()=>switchTab(true)}>Clasificación comercial</Button></div>
-  if(companyId===3&&commercial&&staff?.is_owner)return <div className="space-y-4">{tabs}<Rules master/></div>
+  const tabs=<div className="flex flex-wrap gap-2">
+    <Button variant={commercial?"outline":"default"} onClick={()=>selectTab(false)}>Logística</Button>
+    <Button variant={commercial?"default":"outline"} onClick={()=>selectTab(true)}>Clasificación comercial</Button>
+  </div>
+  if(commercial)return <div className="space-y-4">
+    <div className="flex flex-wrap items-center gap-3">
+      <Badge variant="secondary">Empresa {companyId} · {companyName}</Badge>
+      <Button variant="outline" size="sm" onClick={()=>window.location.assign("/company-selector?from=maestro")}>Cambiar empresa</Button>
+    </div>
+    {tabs}
+    {companyId!==3?<p>Selecciona la empresa 3 para clasificar los productos de ruta de Bodega Central.</p>:
+      meState==="loading"?<p>Verificando acceso…</p>:
+      meState!=="ok"?<Button onClick={()=>void reload()}>No se pudo verificar tu cuenta. Reintentar</Button>:
+      !staff?.is_owner?<p>La clasificación de ruta requiere una cuenta de gerencia con permiso OWNER.</p>:<Rules master/>}
+  </div>
   const canPrev = !error && page > 0 && !loading
   const canNext = !error && !loading && (page + 1) * pageSize < total
   const selectDisabled = suppliersLoading || !!suppliersError || suppliers.length === 0
