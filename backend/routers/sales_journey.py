@@ -333,3 +333,24 @@ def recovery_management(code: str, response: Response, user: dict = Depends(requ
 def recovery_board(response: Response, user: dict = Depends(require_management_access)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_recovery.board(publication_owner(user))
+
+
+from backend.services import recovery_assignments
+
+
+@router.post("/distribuidora/sales-management/recovery-tasks")
+def assign_recovery(body: recovery_assignments.Selection, user: dict = Depends(require_management_access)):
+    return recovery_assignments.assign(publication_owner(user), body)
+
+
+@router.get("/distribuidora/sales-management/recovery-tasks")
+def track_recovery(response: Response, days: int = Query(30, ge=14, le=90),
+                   user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return recovery_assignments.tracking(publication_owner(user), management=True, days=days)
+
+
+@router.get("/distribuidora/pwa/sales/recovery-tasks")
+def my_recovery_tasks(response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return recovery_assignments.tracking(user)

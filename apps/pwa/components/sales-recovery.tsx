@@ -1,6 +1,6 @@
 "use client"
 import {useContext,useEffect,useState} from "react"
-import {getRecovery,saveRecovery} from "@/lib/api"
+import {getRecovery,saveRecovery,getRecoveryTasks,type RecoveryTask} from "@/lib/api"
 import {bands,date,filters,label,matches,priority,select,type Recovery,type Case} from "@/lib/sales-recovery"
 import {formatRutDisplay} from "@/lib/format-rut"
 import {useField} from "./sales-field-provider"
@@ -41,12 +41,44 @@ function Result({row,data,close,online}:{row:Case;data:Recovery;close:(saved:boo
   </form>
 }
 
+const assigned="Asignados por gerencia"
+function useAssignments(code:string|undefined,online:boolean,rev:number){
+  const [result,set]=useState<{seller:string;items:RecoveryTask[]}>()
+  const [error,fail]=useState(false)
+  useEffect(()=>{
+    if(!code||!online)return
+    const ctrl=new AbortController()
+    const load=()=>getRecoveryTasks(ctrl.signal).then(v=>{
+      if(!ctrl.signal.aborted){set(v);fail(false)}
+    }).catch(()=>{if(!ctrl.signal.aborted)fail(true)})
+    void load()
+    const timer=setInterval(()=>{if(!document.hidden)void load()},60000)
+    return ()=>{ctrl.abort();clearInterval(timer)}
+  },[code,online,rev])
+  return {tasks:result&&result.seller===code?result.items:[],error}
+}
+
+export function RecoveryNotice({code,go}:{code:string;go:()=>void}){
+  const {tasks}=useAssignments(code,true,0)
+  if(!tasks.length)return null
+  return <button className="verify-module" onClick={go}>
+    <span aria-hidden="true">↗</span>
+    <span>Recuperar · {tasks.length} de gerencia
+      <small>{tasks.filter(t=>!t.attempts).length} sin gestión · {tasks.filter(t=>t.reached_at).length} contactados</small>
+    </span><span aria-hidden="true">›</span>
+  </button>
+}
+
 export function RecoveryList({online,buyers}:{online:boolean;buyers?:Set<number>}){
   const {pack,agenda}=useField(),contacts=useContext(ContactContext),profile=useProfileNavigation()
   const [remote,set]=useState<Recovery>(),[error,fail]=useState(false),[rev,refresh]=useState(0)
   const [q,search]=useState(""),[band,choose]=useState(bands[0]),[city,area]=useState(""),[state,filter]=useState(filters[0])
   const [edit,open]=useState<number>(),[notice,say]=useState(""),[limit,more]=useState(25)
   const code=agenda?.seller?.code
+  const {tasks,error:taskError}=useAssignments(code,online,rev)
+  const pending=new Map(tasks.map(t=>[t.client_id,t]))
+  const [manual,setManual]=useState(false)
+  const current=!manual&&tasks.length?assigned:band
   useEffect(()=>{
     const c=new AbortController()
     if(online)getRecovery(c.signal).then(v=>{if(!c.signal.aborted){set(v);fail(false)}}).catch(()=>{if(!c.signal.aborted)fail(true)})
@@ -59,7 +91,9 @@ export function RecoveryList({online,buyers}:{online:boolean;buyers?:Set<number>
   })):[]
   const rows=data?.items??local,day=data?.date??pack?.portfolio.date??""
   const base=select(rows,q,city,data?state:filters[0],day)
-  const list=base.filter(r=>matches(r,band)).sort((a,b)=>priority(b,day)-priority(a,day)||(b.net??0)-(a.net??0)||a.name.localeCompare(b.name))
+  const list=base.filter(r=>current===assigned?pending.has(r.id):matches(r,current)).sort((a,b)=>
+    (current===assigned?Number(!!pending.get(a.id)?.attempts)-Number(!!pending.get(b.id)?.attempts):0)||
+    priority(b,day)-priority(a,day)||(b.net??0)-(a.net??0)||a.name.localeCompare(b.name))
   if(profile.id!=null)return <SalesProfile id={profile.id} ordered={rows.find(r=>r.id===profile.id)?.ordered} onBack={profile.back}/>
   return <div style={grid}>
     <section className="card" style={grid}>
@@ -68,7 +102,8 @@ export function RecoveryList({online,buyers}:{online:boolean;buyers?:Set<number>
       {(!online||error)&&<p role="status">{data?"Última consulta disponible.":pack?"Copia de 180 días sin gestiones recientes. Verifica en Bsale.":"Sin datos disponibles."} Conéctate y actualiza para registrar.</p>}
       {online&&!error&&!data&&<p>Consultando compras…</p>}
       <input style={field} disabled={!!edit} placeholder="Nombre o RUT" aria-label="Buscar en recuperación" value={q} onChange={e=>search(e.target.value)}/>
-      <select disabled={!!edit} style={field} value={band} aria-label="Días sin compra" onChange={e=>{choose(e.target.value);more(25)}}>
+      <select disabled={!!edit} style={field} value={current} aria-label="Días sin compra" onChange={e=>{setManual(true);choose(e.target.value);more(25)}}>
+        <option value={assigned}>{assigned} ({base.filter(r=>pending.has(r.id)).length})</option>
         {bands.map(b=><option key={b} value={b}>{b} ({base.filter(r=>matches(r,b)).length})</option>)}
       </select>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
@@ -76,14 +111,17 @@ export function RecoveryList({online,buyers}:{online:boolean;buyers?:Set<number>
           {Array.from(new Set(rows.map(r=>r.city))).sort().map(c=>c&&<option key={c}>{c}</option>)}</select>
         <select disabled={!!edit||!data} style={field} aria-label="Gestiones" value={state} onChange={e=>filter(e.target.value)}>{filters.map(s=><option key={s}>{s}</option>)}</select>
       </div>
-      <small>{band==="Por confirmar"?"Faltan cierres de venta. Revisa Bsale antes de llamar.":band==="Sin historial"?"Sin ventas en el historial disponible. No se cuentan como perdidos.":"Primero los contactos vencidos y los perdidos."}</small>
+      {taskError&&online&&<small role="alert">No se pudieron actualizar las asignaciones.</small>}
+      <small>{current===assigned?"Registra el resultado de cada gestión. Las OC pendientes se revisan en Bsale.":band==="Por confirmar"?"Faltan cierres de venta. Revisa Bsale antes de llamar.":band==="Sin historial"?"Sin ventas en el historial disponible. No se cuentan como perdidos.":"Primero los contactos vencidos y los perdidos."}</small>
       {notice&&<p role="status" className="sales-ok">{notice}</p>}
     </section>
     {data&&!list.length&&<p>Sin clientes en este filtro.</p>}
     {list.slice(0,limit).map(r=>{
+      const task=pending.get(r.id)
       const contact=contacts?.byId.get(r.id),phone=contact?.data.phone??pack?.portfolio.items.find(c=>c.client_id===r.id)?.phone
       const wa=contactWhatsapp(contact,whatsapp(phone))
       return <article key={r.id} className="card" style={{...grid,overflowWrap:"anywhere"}}>
+        {task&&<small className="sales-ok">Gerencia · Hasta {new Date(task.deadline).toLocaleString("es-CL",{timeZone:"America/Santiago",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})} · {task.reached_at?"Contactado":task.attempts?"Sin contacto":"Por gestionar"}</small>}
         <strong>{r.name}</strong>
         <small className="muted">{r.city} {r.rut&&"· RUT "+formatRutDisplay(r.rut)}</small>
         <b style={{color:r.ordered?"#83ebc6":"#ffb7c4"}}>{r.ordered?"Tiene OC hoy":r.days==null?"Sin historial":(r.uncertain?"Por confirmar · ":r.days>=45?"Perdido · ":"")+r.days+" días sin compra"}</b>
@@ -96,7 +134,7 @@ export function RecoveryList({online,buyers}:{online:boolean;buyers?:Set<number>
           {wa&&<a className="btn" href={wa} target="_blank" rel="noreferrer">WhatsApp</a>}
         </div>
         {data&&edit===r.id?<Result row={r} data={data} online={online} close={saved=>{open(undefined);if(saved){say("Gestión guardada · "+r.name);refresh(n=>n+1)}}}/>:
-          !r.ordered&&<button className="btn" disabled={!online||!data||!!edit||error} onClick={()=>{open(r.id);say("")}}>Registrar gestión</button>}
+          !r.ordered&&<button className="btn" disabled={!online||!data||!!edit||error} onClick={()=>{setManual(true);choose(current);open(r.id);say("")}}>Registrar gestión</button>}
       </article>
     })}
     {list.length>limit&&<button className="btn" onClick={()=>more(n=>n+25)}>Ver más clientes</button>}

@@ -1121,3 +1121,8 @@ export function getRecovery(signal:AbortSignal){
 export function saveRecovery(id:number,body:object){
   return apiFetch<{saved:boolean}>("/distribuidora/pwa/sales/recovery/"+id,{method:"POST",body:JSON.stringify(body)})
 }
+
+export type RecoveryTask={client_id:number;deadline:string;attempts:number;reached_at:string|null}
+export function getRecoveryTasks(signal:AbortSignal){
+  return apiFetch<{seller:string;items:RecoveryTask[]}>("/distribuidora/pwa/sales/recovery-tasks",{cache:"no-store",signal})
+}

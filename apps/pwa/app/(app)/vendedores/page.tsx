@@ -16,7 +16,7 @@ import {routeProgress,decide,santiagoDay,type Visit} from "@/lib/sales-field"
 import {enqueue,fieldLogin,pendingVisits,read,remove,save,sameLogin,type Login} from "@/lib/sales-storage"
 import { getRouteSummary,type RouteSummary,getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
 import { SalesCallList } from "@/components/sales-calls"
-import {RecoveryList} from "@/components/sales-recovery"
+import {RecoveryList,RecoveryNotice} from "@/components/sales-recovery"
 import { SalesClientTools, SalesProfile, useProfileNavigation } from "@/components/sales-client-tools"
 import { setActiveModuleId } from "@/lib/modules"
 import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
@@ -260,6 +260,7 @@ export default function VendedoresPage() {
       <Preparation/>
     </>}
     {data?.seller&&view==="home"&&<div className="sales-grid">
+      {online&&!copy&&<RecoveryNotice code={data.seller.code} go={()=>go("recover")}/>}
       <button className="verify-module" disabled={busy} onClick={()=>go("contacts")}>
         <SalesIcon id="contacts"/>
         <span>Verificar clientes

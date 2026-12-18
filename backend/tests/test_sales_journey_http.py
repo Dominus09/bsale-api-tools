@@ -82,11 +82,13 @@ def test_order_identity_and_owner_controls(monkeypatch):
     def denied():
         raise HTTPException(403,"Denied")
     app.dependency_overrides[r.require_seller]=denied
-    for suffix in ("orders","results","catalog","route-summary"):
+    for suffix in ("orders","results","catalog","route-summary","recovery-tasks"):
         assert client.get("/distribuidora/pwa/sales/"+suffix).status_code==403
     app.dependency_overrides[r.require_management_access]=lambda:{"id":5}
     monkeypatch.setattr(r,"is_owner",lambda user:user["id"]==1)
     base="/distribuidora/sales-management/"
+    assert client.get(base+"recovery-tasks").status_code==403
+    assert client.post(base+"recovery-tasks",json={"items":[{"id":101,"seller":"vendedor_1"}]}).status_code==403
     assert client.get(base+"portfolio").status_code==403
     assert client.get(base+"portfolio/101").status_code==403
     assert client.get(base+"orders").status_code==403

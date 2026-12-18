@@ -64,6 +64,9 @@ try {
         localStorage.setItem("savedContact",JSON.stringify(saved))
         return Response.json(saved)
       }
+      if(path.endsWith("/sales/recovery-tasks"))return Response.json({seller:seller.code,items:[
+        {client_id:43,deadline:new Date(Date.now()+86400000).toISOString(),attempts:window.touch?1:0,reached_at:null}
+      ]})
       if(path.endsWith("/recovery/43")){
         window.touch={...JSON.parse(init.body),day:date}
         return Response.json({saved:true})
@@ -146,8 +149,9 @@ try {
           .every(el=>!el.clientWidth||el.scrollWidth<=el.clientWidth+1)), "Overflow at "+width)
     }
   }
-  await page.getByRole("button",{name:"Menú",exact:true}).click()
-  await page.locator('.sales-drawer a[href="#recover"]').click()
+  await page.getByRole("button",{name:/Recuperar · 1 de gerencia/}).click()
+  await page.getByText(/Gerencia · Hasta/).waitFor()
+  assert.equal(await page.getByLabel("Días sin compra").inputValue(),"Asignados por gerencia")
   await page.getByText("Local QA",{exact:true}).waitFor()
   await page.getByLabel("Días sin compra").selectOption("Perdidos · 45+")
   await page.getByRole("button",{name:"Registrar gestión"}).click()
