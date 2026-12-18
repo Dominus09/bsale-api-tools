@@ -5,7 +5,7 @@ import {getApiBaseUrl} from "@/lib/api-base"
 import {getAuthHeaders} from "@/lib/api"
 
 type Stats={net:number|null;customers:number;orders:number}
-type Report={date:string;cut:string;totals:Stats;items:(Stats&{code:string})[];excluded:number;complete:boolean;trend:number[];previous:number[]}
+type Report={date:string;cut:string;totals:Stats;items:(Stats&{code:string;last_order?:string|null})[];excluded:number;complete:boolean;trend:number[];previous:number[]}
 type Seller={code:string;name:string;planned:number;attention_progress?:{pending:number}|null}
 const money=(n:number|null)=>n==null?"Incompleto":"$"+Math.round(n).toLocaleString("es-CL")
 const tab=(on:boolean)=>"rounded-lg px-3 py-2 text-xs font-semibold "+(on?"bg-rose-100 text-rose-900 dark:bg-rose-950 dark:text-rose-200":"hover:bg-muted text-muted-foreground")
@@ -80,7 +80,15 @@ export function Overview({sellers,open}:{sellers:Seller[];open:(v:string)=>void}
       <Card className="p-5 gap-3"><h2 className="font-semibold">{data.trend.length&&t.net!=null?"Neto acumulado · millones de pesos":t.net!=null?"Neto por vendedor":"Órdenes de compra"}</h2><Chart data={data} week={week} sellers={sellers}/></Card>
       <Card className="p-5 gap-3"><div className="flex items-center flex-wrap justify-between"><h2 className="font-semibold">Ranking de vendedores</h2><div>{(["net","customers","orders"] as const).map((k,i)=><button key={k} className={tab(metric===k)} onClick={()=>rank(k)}>{["Neto","Clientes","OC"][i]}</button>)}</div></div>
         {rows.map((r,i)=><button className="text-left py-2" key={r.code} aria-expanded={detail===r.code} onClick={()=>show(detail===r.code?"":r.code)}>
-          <span className="flex justify-between gap-2"><strong>{i+1}. {sellers.find(s=>s.code===r.code)?.name||r.code}</strong><b>{metric==="net"?money(r.net):r[metric]}</b></span>
+          <span className="flex items-baseline justify-between gap-2">
+            <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+              <strong>{i+1}. {sellers.find(s=>s.code===r.code)?.name||r.code}</strong>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {!r.orders?"Sin OC":r.last_order?"Última OC "+r.last_order:"Hora sin confirmar"}
+              </span>
+            </span>
+            <b className="shrink-0">{metric==="net"?money(r.net):r[metric]}</b>
+          </span>
           <span className="block mt-2 h-2 rounded-full bg-muted"><span className={"block rounded-full h-2 "+(i?"bg-rose-300":"bg-rose-700")} style={{width:100*(r[metric]??0)/(rows[0][metric]||1)+"%"}}/></span>
           {detail===r.code&&<span className="block mt-2 text-xs">{r.orders} OC · {r.customers} clientes · {money(r.net)} neto</span>}
         </button>)}

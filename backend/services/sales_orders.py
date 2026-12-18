@@ -104,9 +104,20 @@ def dashboard(rows, now, weekly):
         return [metrics([r for r in group if bucket(r) <= i])["net"]
                 for i in range((day.weekday() if weekly else now.hour)+1)]
 
+    def ranking_item(code, seller):
+        own = [r for r in current if r[4] == seller]
+        latest_day = max((r[5] for r in own), default=None)
+        times = [r[6] for r in own if r[5] == latest_day]
+        # A reissue or missing generation time on the latest day makes
+        # the last OC ambiguous. Sync time is never a substitute.
+        last = None
+        if times and all(t and t.date() == latest_day and
+                         (latest_day < day or t.time() <= now.time()) for t in times):
+            last = max(times).strftime("%d/%m %H:%M" if weekly else "%H:%M")
+        return dict(code=code, last_order=last, **metrics(own))
+
     return dict(date=day, cut=now.strftime("%H:%M"), complete=complete,
                 excluded=sum(start <= r[5] <= day and r[4] not in SELLERS.values() for r in rows),
                 totals=metrics(current), trend=series(current, start),
                 previous=series(previous, start-timedelta(days=7)) if complete and previous else [],
-                items=[dict(code=code, **metrics([r for r in current if r[4] == seller]))
-                       for code, seller in SELLERS.items()])
+                items=[ranking_item(code, seller) for code, seller in SELLERS.items()])
