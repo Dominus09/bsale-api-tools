@@ -64,6 +64,13 @@ try {
         localStorage.setItem("savedContact",JSON.stringify(saved))
         return Response.json(saved)
       }
+      if(path.endsWith("/recovery/43")){
+        window.touch={...JSON.parse(init.body),day:date}
+        return Response.json({saved:true})
+      }
+      if(path.endsWith("/sales/recovery"))return Response.json({date,seller:seller.code,lost:45,reached:["Precio"],missed:["No responde"],items:[
+        {id:43,name:"Local QA",city:"Quellón",rut:"12345670K",days:45,net:12000,contact:window.touch||null}
+      ]})
       if(path.endsWith("/clients"))return Response.json({date,coverage,items:[
         {client_id:42,display_name:client.display_name,rut:"765432103",city:client.city,no_geo:true,no_phone:false},
         {client_id:43,display_name:"QA Ruta",rut:"12345670K",city:"Quellón",no_geo:false,no_phone:true}
@@ -139,6 +146,18 @@ try {
           .every(el=>!el.clientWidth||el.scrollWidth<=el.clientWidth+1)), "Overflow at "+width)
     }
   }
+  await page.getByRole("button",{name:"Menú",exact:true}).click()
+  await page.locator('.sales-drawer a[href="#recover"]').click()
+  await page.getByText("Local QA",{exact:true}).waitFor()
+  await page.getByLabel("Días sin compra").selectOption("Perdidos · 45+")
+  await page.getByRole("button",{name:"Registrar gestión"}).click()
+  await page.getByLabel("Motivo",{exact:true}).selectOption("Precio")
+  await fit([320,390,834,375])
+  await page.getByRole("button",{name:"Guardar gestión"}).click()
+  await page.getByText("Gestión guardada · Local QA").waitFor()
+  assert.equal(await page.evaluate(()=>window.touch.reason),"Precio")
+  await page.locator(".sales-context button").click()
+  console.log("PASS recuperar, 45 días y motivo")
   await page.getByText("Revisar 1 pendiente con OC",{exact:false}).waitFor()
   await page.getByText("Ver pedidos",{exact:true}).click()
   assert.equal(await page.locator(".oc-row").count(),3)

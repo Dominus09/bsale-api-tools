@@ -1114,3 +1114,10 @@ export function sendContact(row:SalesContact,ticket:string,signal:AbortSignal){
   return apiFetch<SalesContact>(contactsPath+"/"+row.id+"/"+ticket,{method:"PUT",signal,
     body:JSON.stringify({...row.data,version:row.version,seller:row.seller})})
 }
+
+export function getRecovery(signal:AbortSignal){
+  return apiFetch<import("./sales-recovery").Recovery>("/distribuidora/pwa/sales/recovery",{cache:"no-store",signal})
+}
+export function saveRecovery(id:number,body:object){
+  return apiFetch<{saved:boolean}>("/distribuidora/pwa/sales/recovery/"+id,{method:"POST",body:JSON.stringify(body)})
+}

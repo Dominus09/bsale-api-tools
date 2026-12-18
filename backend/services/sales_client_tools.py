@@ -270,6 +270,13 @@ def profile(user,client_id,*,management=False):
                 WHERE company_id=3 AND seller_code=%s AND client_bsale_id=%s
                 ORDER BY recorded_at DESC LIMIT 20""",(code,client_id,code,client_id))
             history=cur.fetchall()
+            cur.execute("SELECT to_regclass('sales.recovery_contacts') IS NOT NULL AS ready")
+            if cur.fetchone()["ready"]:
+                cur.execute("""SELECT work_date AS day,channel,status,reason,note,recorded_at
+                    FROM sales.recovery_contacts
+                    WHERE company_id=3 AND seller_code=%s AND client_id=%s
+                    ORDER BY recorded_at DESC LIMIT 20""",(code,client_id))
+                history=sorted(history+cur.fetchall(),key=lambda r:r["recorded_at"],reverse=True)[:20]
         return {"buying_signals":signals,"history":history,"coverage":cov,"client":dict(item),"stats":stats,"recent_purchases":recent,"habitual":habitual,
                 "not_recent":discontinued,"date":day,"history_from":start,"source":SOURCE}
 

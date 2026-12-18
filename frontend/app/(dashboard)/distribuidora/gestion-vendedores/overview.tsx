@@ -1,5 +1,6 @@
 "use client"
 import {useEffect,useState} from "react"
+import {RecoveryDialog} from "./recovery"
 import {Card} from "@/components/ui/card"
 import {getApiBaseUrl} from "@/lib/api-base"
 import {getAuthHeaders} from "@/lib/api"
@@ -92,7 +93,8 @@ export function Overview({sellers,open}:{sellers:Seller[];open:(v:string)=>void}
           <span className="block mt-2 h-2 rounded-full bg-muted"><span className={"block rounded-full h-2 "+(i?"bg-rose-300":"bg-rose-700")} style={{width:100*(r[metric]??0)/(rows[0][metric]||1)+"%"}}/></span>
           {detail===r.code&&<span className="block mt-2 text-xs">{r.orders} OC · {r.customers} clientes · {money(r.net)} neto</span>}
         </button>)}
-        <small>Selecciona un vendedor para ver el detalle.</small>
+        <small>Selecciona un vendedor para revisar clientes perdidos y gestiones.</small>
+        {detail&&rows.filter(r=>r.code===detail).map(r=><RecoveryDialog key={r.code} code={detail} sellers={sellers} close={()=>show("")} summary={(week?"Esta semana":"Hoy")+" · "+r.orders+" OC · "+r.customers+" clientes · "+money(r.net)+" neto"}/>)}
       </Card>
     </div>
     <p className="text-xs text-muted-foreground">Pedidos sincronizados, sujetos a cambios. {data.excluded} OC sin atribución al equipo. {!data.complete&&"Faltan horas de emisión para comparar."}</p>

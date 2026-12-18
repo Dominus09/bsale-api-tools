@@ -915,3 +915,49 @@ def test_route_rules_migration_and_confirmation(service):
         change=rr.Change(targets=[dict(id=901,revision=revision)],field="restriction",value=value,reason="QA")
         row=sample(rr.manage(owner,change))
         assert row["mode"]=="boxes" and row["restriction"]==(None if value=="off" else value)
+
+
+def test_recovery_dashboard_and_isolation(service):
+    from uuid import uuid4
+    from backend.services import sales_recovery as recovery
+    from pydantic import ValidationError
+
+    with closing(service()) as conn, conn.cursor() as cur:
+        conn.autocommit = True
+        sql = (Path(__file__).resolve().parents[1]/"sql"/"080_sales_recovery.sql").read_text()
+        cur.execute(sql)
+        cur.execute(sql)
+        cur.execute("""INSERT INTO bsale_raw.documents(company_id,office_id,bsale_id,client_id,
+            document_type_id,emission_date,state,total_amount,payload)
+            VALUES (3,1,99901,106,6,'2026-10-17',0,100,'{"netAmount":84}'),
+                   (3,1,99902,106,9,'2026-11-27',0,20,'{"netAmount":16}')""")
+    seller, owner = {"id":2}, {"id":1}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner, "vendedor_1", 2, None)
+    code = svc.get_today(seller)["seller"]["code"]
+    def listing():
+        return {r["id"]:r for r in recovery.report(owner,code)["items"]}
+    report = recovery.report(seller)
+    assert report["lost"] == 45 and report["seller"] == code
+    assert listing()[106]["days"] == 45 and listing()[106]["net"] == 84
+    assert 104 not in listing()
+    values = dict(request_id=uuid4(), seller=code, expected_date=DAY, channel="whatsapp",
+                  status="done", reason="Precio", note="Ejemplo", follow_up=DAY)
+    with pytest.raises(ValidationError):
+        recovery.Result(**dict(values,status="not_done"))
+    body = recovery.Result(**values)
+    with pytest.raises(HTTPException) as denied:
+        recovery.record(seller,104,body)
+    assert denied.value.status_code == 404
+    for _ in range(2):
+        assert recovery.record(seller,106,body)["saved"]
+    assert listing()[106]["contact"]["reason"] == "Precio"
+    from backend.services import sales_client_tools
+    history = sales_client_tools.profile(owner,106,management=True)["history"]
+    assert sum(h["reason"]=="Precio" for h in history) == 1
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE bsale_raw.documents SET emission_date=%s WHERE bsale_id=99901",(DAY,))
+    assert 106 not in listing()
+    with pytest.raises(HTTPException) as conflict:
+        recovery.record(seller,106,recovery.Result(**dict(values,note="Otro")))
+    assert conflict.value.status_code == 409

@@ -305,3 +305,25 @@ def rules_update(body:route_rules.Change,user:dict=Depends(require_management_ac
 @router.post("/distribuidora/sales-management/rules/sync")
 def rules_sync(user:dict=Depends(require_management_access)):
     return route_rules.manage(publication_owner(user),sync=True)
+
+
+from backend.services import sales_recovery
+
+
+@router.get("/distribuidora/pwa/sales/recovery")
+def recovery_list(response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_recovery.report(user)
+
+
+@router.post("/distribuidora/pwa/sales/recovery/{client_id}")
+def recovery_result(client_id: int, body: sales_recovery.Result, response: Response,
+                    user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_recovery.record(user, client_id, body)
+
+
+@router.get("/distribuidora/sales-management/recovery/{code}")
+def recovery_management(code: str, response: Response, user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_recovery.report(publication_owner(user), code)
