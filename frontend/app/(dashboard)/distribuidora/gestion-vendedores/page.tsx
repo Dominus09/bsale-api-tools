@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import {RecoveryBoard} from "./recovery-board"
 import {Overview} from "./overview"
 import {DiscountRequests} from "./discount-requests"
 import {ContactInbox} from "./contact-inbox"
@@ -230,12 +231,13 @@ export default function SalesManagement(){
   return <div className="mx-auto max-w-6xl space-y-5 pb-8">
     <header className="flex flex-wrap items-start justify-between gap-3"><div><p className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground"><Users className="size-4"/> Ventas en Ruta · Bodega Central</p><h1 className="text-2xl font-semibold">Gestión de vendedores</h1><p className="text-sm text-muted-foreground">{state?.date} · Bodega Central</p></div><Button variant="outline" size="sm" disabled={loading||!!saving} onClick={()=>void load()}><RefreshCw className={"mr-2 size-4 "+(loading?"animate-spin":"")}/>Actualizar</Button></header>
     {state?.can_assign&&<nav className="flex overflow-x-auto gap-5 border-b" aria-label="Gestión comercial">
-      {["Resumen","Equipo y rutas","Cartera","Verificación","Pendientes","Estrategias","Foco semanal","Configuración"].map(t=><button key={t} aria-current={(tab===t||tab==="Cambios"&&t==="Cartera")?"page":undefined} disabled={!!saving} className={"whitespace-nowrap text-sm font-medium pb-3 border-b-2 "+((tab===t||tab==="Cambios"&&t==="Cartera")?"border-rose-700 text-rose-600":"border-transparent text-muted-foreground")} onClick={()=>open(t)}>{t}</button>)}
+      {["Resumen","Por recuperar","Equipo y rutas","Cartera","Verificación","Pendientes","Estrategias","Foco semanal","Configuración"].map(t=><button key={t} aria-current={(tab===t||tab==="Cambios"&&t==="Cartera")?"page":undefined} disabled={!!saving} className={"whitespace-nowrap text-sm font-medium pb-3 border-b-2 "+((tab===t||tab==="Cambios"&&t==="Cartera")?"border-rose-700 text-rose-600":"border-transparent text-muted-foreground")} onClick={()=>open(t)}>{t}</button>)}
     </nav>}
     {error?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>:null}
     {loading&&!state?<p className="text-sm text-muted-foreground">Consultando…</p>:null}
     {state?<>
     {state.can_assign&&tab==="Resumen"&&!loading&&<Overview sellers={state.items} open={open}/>}
+    {state.can_assign&&tab==="Por recuperar"&&!loading&&<RecoveryBoard sellers={state.items}/>}
     {(!state.can_assign||tab==="Equipo y rutas")&&<div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>}

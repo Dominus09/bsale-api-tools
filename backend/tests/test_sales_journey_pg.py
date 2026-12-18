@@ -961,3 +961,32 @@ def test_recovery_dashboard_and_isolation(service):
     with pytest.raises(HTTPException) as conflict:
         recovery.record(seller,106,recovery.Result(**dict(values,note="Otro")))
     assert conflict.value.status_code == 409
+
+
+def test_recovery_board_purchase_days_and_credits(service):
+    from backend.services.sales_recovery import board
+    def rows():
+        return {r["id"]:r for r in board({"id":1})["items"]}
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO bsale_raw.sales_sync_windows
+            SELECT 3,1,k,day::date,'complete' FROM generate_series('2026-06-04'::date,
+            '2026-08-31'::date,interval '1 day') day CROSS JOIN unnest(ARRAY[1,6,9]) k""")
+        cur.execute("""INSERT INTO bsale_raw.documents(company_id,office_id,bsale_id,client_id,
+            document_type_id,emission_date,state,total_amount,payload)
+            VALUES (3,1,99001,103,6,'2026-11-16',0,100,'{"netAmount":80}'),
+                   (3,1,99002,103,6,'2026-11-16',0,200,'{"netAmount":160}'),
+                   (3,1,99003,103,1,'2026-11-24',0,300,'{"netAmount":240}'),
+                   (3,1,99004,103,9,'2026-11-30',0,50,'{"netAmount":40}')""")
+        conn.commit()
+        result=rows()
+        assert 101 not in result  # active OC
+        assert 106 not in result  # purchased today
+        row=result[103]
+        assert row["days"]==7 and row["average_days"]==8 and row["estimate"]==220
+        assert row["visits"]==2 and not {"rut","note","phone"} & row.keys()
+        cur.execute("UPDATE bsale_raw.documents SET payload='{}' WHERE bsale_id=99002")
+        conn.commit()
+        assert rows()[103]["estimate"] is None
+        cur.execute("UPDATE bsale_raw.documents SET state=1 WHERE bsale_id=99003")
+        conn.commit()
+        assert rows()[103]["average_days"] is None

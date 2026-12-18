@@ -120,3 +120,52 @@ def report(user, seller=None):
             row.update(days=days, uncertain=bool(days and gap<=min(days,180)),
                        contact=contact if contact and (not last or contact["day"]>last) else None)
         return dict(items=rows, date=day, seller=code, lost=LOST, reached=CONTACTED, missed=MISSED)
+
+
+def board(user):
+    """Owner's shareable BC summary. Never include private notes, RUT or phones."""
+    day = j.today()
+    start = day - timedelta(days=180)
+    with session(user, False) as (db, _, _):
+        db.execute("SET LOCAL statement_timeout='12s'")
+        db.execute(f"""WITH assigned AS (
+            SELECT r.bsale_id AS id, {NAME} AS name, {CITY} AS city, s.codigo AS seller
+            FROM bsale.rutero r JOIN bsale.vendedores_app s ON s.codigo=lower(trim(r.vendedor))
+            WHERE r.company_id=3 AND r.activo AND s.activo AND s.tipo_usuario='vendedor'
+        ), history AS (
+            SELECT v.client_id AS id, v.emission_date AS sold, v.document_type_id AS kind,
+                   {NET} AS net FROM bsale_raw.documents v JOIN assigned a ON a.id=v.client_id
+            WHERE {SCOPE} AND v.emission_date<=%(day)s
+        ), totals AS (
+            SELECT id, max(sold) FILTER(WHERE kind<>9) AS last,
+                   min(sold) FILTER(WHERE kind<>9 AND sold>=%(start)s) AS first_day,
+                   count(DISTINCT sold) FILTER(WHERE kind<>9 AND sold>=%(start)s) AS visits,
+                   sum(CASE WHEN kind=9 THEN -net ELSE net END)
+                       FILTER(WHERE sold>=%(start)s) AS amount,
+                   bool_and(net IS NOT NULL) FILTER(WHERE sold>=%(start)s) AS known
+            FROM history GROUP BY id
+        ), closed AS (
+            SELECT emission_date,count(DISTINCT document_type_id) AS kinds,
+                   count(DISTINCT document_type_id) FILTER(WHERE document_type_id<>9) AS sales
+            FROM bsale_raw.sales_sync_windows
+            WHERE company_id=3 AND office_id=1 AND document_type_id IN (1,6,9)
+              AND status='complete' AND emission_date>=%(start)s AND emission_date<%(day)s
+            GROUP BY emission_date
+        ), coverage AS (
+            SELECT count(*) FILTER(WHERE kinds=3)=180 AS complete,
+                   max(%(day)s::date-d) FILTER(WHERE coalesce(sales,0)<2) AS missing
+            FROM generate_series(1,180) d
+            LEFT JOIN closed ON emission_date=%(day)s::date-d
+        )
+        SELECT a.*, t.last, %(day)s::date-t.last AS days, t.visits,
+            CASE WHEN t.visits>=2 AND (missing IS NULL OR missing<t.first_day)
+                 THEN round((t.last-t.first_day)::numeric/(t.visits-1),1) END AS average_days,
+            CASE WHEN t.visits>=2 AND t.known AND complete
+                 THEN greatest(0,round(t.amount/t.visits)) END AS estimate
+        FROM assigned a JOIN totals t USING(id) CROSS JOIN coverage
+        WHERE t.last<=%(day)s::date-4 AND (missing IS NULL OR missing<t.last)
+          AND NOT EXISTS (SELECT 1 FROM distribuidora.documents o
+            WHERE o.company_id=3 AND o.office_id=1 AND o.document_type_id=33 AND o.state=0
+              AND o.client_id=a.id AND o.emission_date>=%(day)s AND o.emission_date<%(day)s::date+1)
+        ORDER BY estimate DESC NULLS LAST, days DESC, a.name, a.id""", {"day":day, "start":start})
+        return {"date":day,"items":db.fetchall()}

@@ -2,7 +2,7 @@ export type Touch={day:string;channel:string;status:string;reason:string|null;no
 export type Case={id:number;name:string;rut:string|null;city:string|null;days:number|null;last:string|null;net:number|null;cadence:number|null;ordered:boolean;uncertain:boolean;contact:Touch|null}
 export type Recovery={seller:string;date:string;items:Case[];reached:string[];missed:string[];lost:number}
 export const bands=["Por recuperar","4–6 días","7–14 días","15–29 días","30–44 días","Perdidos · 45+","45–59 días","60–89 días","90+ días","Sin historial","OC hoy","Por confirmar"]
-export function matches(r:Case,filter:string){
+export function matches(r:Pick<Case,"days"|"ordered"|"uncertain">,filter:string){
   if(r.ordered)return filter==="OC hoy"
   if(r.days==null)return filter==="Sin historial"
   if(r.uncertain)return filter==="Por confirmar"

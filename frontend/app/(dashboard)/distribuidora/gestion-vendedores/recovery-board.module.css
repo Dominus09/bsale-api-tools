@@ -1,0 +1,17 @@
+.sheet{background:#151921;color:#f6f7fb;font:16px/1.3 Arial,sans-serif;min-width:700px;max-width:980px;margin:0 auto;border:1px solid #363d4b;border-radius:16px;overflow:hidden;font-variant-numeric:tabular-nums}
+.top,.heading,.strip{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 24px}
+.top{padding-top:19px;color:#ffc0cd;font-weight:bold;font-size:13px;letter-spacing:.06em}
+.heading{padding-block:12px 17px;color:#c6cdd8}
+.heading h2{font-size:28px;font-weight:700;color:white}
+.amount{text-align:right;flex-shrink:0;font-size:14px}
+.amount b{display:block;color:#79ebc3;font-size:27px}
+.strip{background:#422130;color:#ffced8;padding-block:11px}
+.sheet table{color:#f6f7fb;font:inherit;table-layout:fixed;width:100%;border-collapse:collapse}
+.sheet td,.sheet th{padding:10px 5px;text-align:right;border-bottom:1px solid #313744;vertical-align:middle}
+.sheet th{background:#202530;font-size:14px;color:#cdd5e2}
+.sheet td:first-child,.sheet th:first-child{text-align:left;padding-left:24px;width:42%;overflow-wrap:anywhere}
+.sheet td:last-child,.sheet th:last-child{padding-right:24px;width:24%;font-weight:bold}
+.sheet td{color:#f6f7fb}
+.sheet td strong{color:#ffba88}
+.sheet td small{display:block;color:#b7c2d0;font-size:13px;margin-top:2px}
+.sheet footer{padding:13px 24px;color:#bdc6d3;font-size:13px}
