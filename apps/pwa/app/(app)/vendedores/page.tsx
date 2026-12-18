@@ -216,7 +216,7 @@ export default function VendedoresPage() {
     history.replaceState(history.state,"","#"+next);profile.reset();setView(next);window.scrollTo(0,0)
   }
   const onBack=()=>go("home")
-  const tiles=sections.slice(1).filter(([id])=>id!=="negotiate")
+  const tiles=sections.slice(1).filter(([id])=>id!=="negotiate"&&id!=="contacts")
   return <ContactContext.Provider value={contacts}><FieldProvider buyers={buyers} login={login} day={data} online={online&&!copy}><div className="seller">
     {view!=="home"&&<div className="sales-context"><SalesIcon id={view}/>{sections.find(x=>x[0]===view)?.[1]}<button onClick={onBack}>← Inicio</button></div>}
     {(!online||copy)&&view!=="orders"&&view!=="negotiate"&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
@@ -258,7 +258,21 @@ export default function VendedoresPage() {
       </div>
       <Preparation/>
     </>}
-    {data?.seller&&view==="home"&&<div className="sales-grid">{tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}><SalesIcon id={key}/><span>{title}<small>{key==="contacts"&&contacts.items.length?contacts.items.filter(r=>!r.data.verified||!r.data.geo_verified).length+" pendientes":help}</small></span></button>)}</div>}
+    {data?.seller&&view==="home"&&<div className="sales-grid">
+      <button className="verify-module" disabled={busy} onClick={()=>go("contacts")}>
+        <SalesIcon id="contacts"/>
+        <span>Verificar clientes
+          <small>{contacts.items.length
+            ? "Pendientes · Teléfono ("+contacts.items.filter(r=>!r.data.verified).length+") · Ubicación ("+contacts.items.filter(r=>!r.data.geo_verified).length+")"
+            : "Completar teléfono y ubicación"}</small>
+          {!!contacts.queue.length&&<small>Sin sincronizar · {contacts.queue.length}</small>}
+        </span>
+        <span aria-hidden="true">›</span>
+      </button>
+      {tiles.map(([key,title,help])=><button key={key} disabled={busy||(key==="calls"&&data.legacy_activity)} onClick={()=>go(key)}>
+        <SalesIcon id={key}/><span>{title}<small>{help}</small></span>
+      </button>)}
+    </div>}
     {view==="agenda"&&data?.seller?<section className="card route-list">
       <div className="sales-actions">{[["all","Todos"],["pending","Pendientes"],["done","Gestionados"],["ordered","Con OC"],...(filter==="pendingOrders"?[["pendingOrders","Pendientes con OC"]]:[]),["risk","30+ días"]].map(([key,title])=><button key={key} disabled={((key==="ordered"||key==="pendingOrders")&&!buyers)||(key==="risk"&&!summary)} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{title}</button>)}</div>
       {(filter==="ordered"||filter==="pendingOrders")&&!buyers&&<p>Órdenes sin confirmar.</p>}

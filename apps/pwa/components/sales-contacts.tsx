@@ -117,7 +117,7 @@ function EditContact({row,close}:{row:SalesContact;close:()=>void}){
   </dialog>
 }
 
-export function ContactButton({id}:{id:number}){
+function ContactButton({id}:{id:number}){
   const book=useContext(ContactContext)
   const [editing,open]=useState<SalesContact>()
   const row=book?.byId.get(id)
@@ -157,7 +157,9 @@ export function Completion(){
   const outside=queue.filter(q=>!book.byId.has(q.row.id)&&book.blocked.includes(q.row.id))
   return <section className="card completion">
     <div className="sales-line"><h2>Teléfono y ubicación</h2><button onClick={book.retry} aria-label="Actualizar contactos">↻</button></div>
+    <p>Confirma el número para pedidos con el cliente y revisa el punto del local en el mapa o con el GPS.</p>
     {message&&<p role="alert">{message}</p>}
+    {!items.length&&!message&&<p role="status">Sin contactos disponibles. Pulsa ↻ para actualizar la lista.</p>}
     {queue.length>0&&<small className="order-alert">{queue.length} {queue.length===1?"cambio local":"cambios locales"} sin sincronizar</small>}
     {outside.map(({row})=><div key={row.id}>Cliente {row.id} fuera de tu cartera. No se envió el cambio.
       <button onClick={()=>{if(confirm("¿Descartar el cambio local sin enviarlo?"))void book.discard(row.id)}}>Descartar cambio local</button>
