@@ -801,6 +801,45 @@ def test_commercial_dashboard_cut_and_distinct_customers():
     assert dashboard([row(17, 10, 80, None)], now, False)["totals"]["net"] is None
 
 
+def test_dashboard_latest_order_per_seller():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from backend.services.sales_orders import dashboard
+
+    NOW = datetime(2026, 12, 17, 15, 30, tzinfo=ZoneInfo("America/Santiago"))
+
+
+    def row(seller, day, generated):
+        return (1, 100, 77, NOW, seller, NOW.date().replace(day=day), generated)
+
+
+    def last(rows, weekly=False):
+        result = dashboard(rows, NOW, weekly)
+        return {r["code"]: r["last_order"] for r in result["items"]}
+
+    rows = [row(80, 17, datetime(2026, 12, 17, 14, 7)),
+            row(80, 17, datetime(2026, 12, 17, 9)),
+            row(None, 17, datetime(2026, 12, 17, 15)),
+            row(85, 16, datetime(2026, 12, 16, 18, 1)),
+            row(85, 15, None), row(59, 10, datetime(2026, 12, 10, 12))]
+    assert last(rows) == dict(vendedor_1=None, vendedor_2="14:07",
+                              vendedor_3=None, vendedor_4=None)
+    week = last(rows, True)
+    assert week["vendedor_1"] == "16/12 18:01"
+    assert week["vendedor_2"] == "17/12 14:07"
+    assert week["vendedor_3"] is None
+
+
+    # Missing, reissued or future OC times must not suggest a stale last order.
+    for bad in (None, NOW - timedelta(days=1), NOW + timedelta(minutes=1)):
+        rows = [row(80, 17, bad), row(80, 17, datetime(2026, 12, 17, 9)),
+                row(89, 17, datetime(2026, 12, 17, 15, 30))]
+        assert last(rows)["vendedor_2"] is None
+        assert last(rows, True)["vendedor_2"] is None
+        assert last(rows)["vendedor_4"] == "15:30"
+
+
 def test_separate_actions():
     from backend.services.sales_publications import Action, Strategy, effective
     from backend.services.sales_discount_requests import _group, DiscountPolicy
