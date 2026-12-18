@@ -990,3 +990,78 @@ def test_recovery_board_purchase_days_and_credits(service):
         cur.execute("UPDATE bsale_raw.documents SET state=1 WHERE bsale_id=99003")
         conn.commit()
         assert rows()[103]["average_days"] is None
+
+
+def test_assignment_window():
+    from datetime import datetime,timedelta,timezone
+    from backend.services.recovery_assignments import evaluate
+    start=datetime(2026,12,1,15,tzinfo=timezone.utc)
+    end=start+timedelta(days=14)
+    contact=start+timedelta(minutes=5)
+    task=dict(assigned_at=start,deadline=end)
+    def touch(at,status="done"):
+        return dict(at=at,status=status)
+    def sale(at,kind=6,net=150):
+        return dict(at=at,day=at.date(),kind=kind,net=net)
+    def run(touches,docs):
+        return evaluate(task,touches,docs,end)
+    assert run([],[])["status"]=="expired"
+    assert run([touch(start-timedelta(seconds=1))],[sale(contact)])["status"]=="unassisted"
+    assert run([touch(contact)],[sale(start+timedelta(seconds=1))])["status"]=="unassisted"
+    assert run([touch(contact)],[sale(end)])["status"]=="expired"
+    assert run([touch(contact)],[dict(sale(contact),at=None)])["status"]=="review"
+    assert run([touch(contact,"not_done")],[sale(end-timedelta(days=1))])["status"]=="unassisted"
+    result=run([touch(contact),touch(contact+timedelta(minutes=1),"not_done")],
+        [sale(contact+timedelta(hours=1)),sale(contact+timedelta(hours=2)),
+         sale(contact+timedelta(days=3)),sale(contact+timedelta(days=4),9,20)])
+    assert result["status"]=="recovered" and result["net"]==280 and result["attempts"]==2
+
+
+def test_assignment_isolation_and_automatic_recovery(service):
+    from backend.services import recovery_assignments as tasks
+    from datetime import datetime,timedelta,timezone
+    with closing(service()) as conn, conn.cursor() as cur:
+        conn.autocommit=True
+        sql=(Path(__file__).resolve().parents[1]/"sql"/"081_sales_recovery_assignments.sql").read_text()
+        cur.execute(sql)
+        cur.execute(sql)
+    owner={"id":1}
+    seller={"id":2}
+    code=svc.get_today(seller)["seller"]["code"]
+    def batch(code):
+        return tasks.Selection(items=[dict(id=103,seller=code)])
+    with pytest.raises(HTTPException) as denied:
+        tasks.assign(owner,batch("other"))
+    assert denied.value.status_code==409
+    assert tasks.assign(owner,batch(code))["assigned"]==1
+    with pytest.raises(HTTPException) as duplicate:
+        tasks.assign(owner,batch(code))
+    assert duplicate.value.status_code==409
+    assert tasks.tracking(seller)["items"][0]["client_id"]==103
+    with closing(service()) as conn, conn, conn.cursor() as cur:
+        now=datetime.now(timezone.utc)
+        start=now-timedelta(hours=2)
+        cur.execute("UPDATE sales.recovery_assignments SET assigned_at=%s,deadline=%s",
+                    (start,start+timedelta(days=14)))
+        at=now-timedelta(minutes=5)
+        cur.execute("""INSERT INTO bsale_raw.documents(company_id,office_id,bsale_id,client_id,
+            document_type_id,emission_date,state,total_amount,payload)
+            VALUES (3,1,99991,103,6,%s,0,150,jsonb_build_object('generationDate',%s,'netAmount',120))""",
+            (at.astimezone(tasks.CHILE).date(),int(at.timestamp())))
+        conn.commit()
+        def report():
+            return tasks.tracking(owner,management=True)["items"][0]
+        assert report()["status"]=="unassisted"
+        cur.execute("""INSERT INTO sales.phone_contacts(request_id,company_id,seller_code,actor_user_id,
+            client_bsale_id,work_date,status,recorded_at) VALUES(gen_random_uuid(),3,%s,2,103,%s,'done',%s)""",
+            (code,at.astimezone(tasks.CHILE).date(),at-timedelta(minutes=1)))
+        conn.commit()
+        result=report()
+        assert result["net"]==120 and result["status"]=="recovered"
+        assert tasks.tracking(seller)["items"]==[]
+        cur.execute("UPDATE bsale_raw.documents SET state=1 WHERE bsale_id=99991")
+        conn.commit()
+        assert report()["status"]=="open"
+        cur.execute("UPDATE bsale.rutero SET vendedor='vendedor_2' WHERE bsale_id=103")
+        conn.commit()
+        assert not report()["on_route"] and not tasks.tracking(seller)["items"]

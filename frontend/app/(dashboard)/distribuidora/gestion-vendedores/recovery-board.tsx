@@ -4,6 +4,7 @@ import {useEffect,useRef,useState} from "react"
 import {getApiBaseUrl} from "@/lib/api-base"
 import {getAuthHeaders} from "@/lib/api"
 import {bands,date,matches} from "./recovery-model"
+import {Assign,Tracking,useTracking} from "./recovery-tracking"
 import css from "./recovery-board.module.css"
 
 type Row={id:number;name:string;city:string|null;seller:string;days:number;last:string;visits:number;average_days:number|null;estimate:number|null}
@@ -18,6 +19,8 @@ export function RecoveryBoard({sellers}:{sellers:{code:string;name:string}[]}){
   const [band,choose]=useState(bands[2]),[seller,assign]=useState(""),[city,area]=useState("")
   const [page,move]=useState(0),[sort,order]=useState("net"),[busy,wait]=useState(false)
   const [feedback,say]=useState("")
+  const tracking=useTracking()
+  const [metrics,show]=useState(false),[picking,start]=useState(false)
   const sheet=useRef<HTMLDivElement>(null)
   useEffect(()=>{
     const c=new AbortController()
@@ -27,7 +30,12 @@ export function RecoveryBoard({sellers}:{sellers:{code:string;name:string}[]}){
       .catch(()=>{if(!c.signal.aborted)fail(true)})
     return ()=>c.abort()
   },[version])
-  if(error)return <p role="alert">No se pudo cargar la lista. <button className={field} onClick={()=>{fail(false);retry(v=>v+1)}}>Reintentar</button></p>
+  const tabs=<div className="flex gap-2 flex-wrap">
+    <button className={metrics?field:"rounded-lg bg-rose-700 text-white px-3 py-2 text-sm"} onClick={()=>show(false)}>Por recuperar</button>
+    <button className={metrics?"rounded-lg bg-rose-700 text-white px-3 py-2 text-sm":field} onClick={()=>{tracking.refresh();show(true)}}>Seguimiento y efectividad</button>
+  </div>
+  if(metrics)return <section className="space-y-4">{tabs}<Tracking sellers={sellers} {...tracking}/></section>
+  if(error)return <div>{tabs}<p role="alert">No se pudo cargar la lista. <button className={field} onClick={()=>{fail(false);retry(v=>v+1)}}>Reintentar</button></p></div>
   if(!data)return <p role="status">Consultando compras de Bodega Central…</p>
 
   const name=(code:string)=>sellers.find(s=>s.code===code)?.name||code
@@ -61,7 +69,9 @@ export function RecoveryBoard({sellers}:{sellers:{code:string;name:string}[]}){
     finally{wait(false)}
   }
   return <section className="space-y-3">
-    <fieldset disabled={busy} className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+    {tabs}
+    {tracking.error&&<p role="alert">No se pudieron consultar asignaciones. Verifica la migración 081.</p>}
+    <fieldset disabled={busy||picking} className="grid grid-cols-2 lg:grid-cols-4 gap-2">
       <select className={field} aria-label="Vendedor" value={seller} onChange={e=>{assign(e.target.value);area("");change()}}>
         <option value="">Todos los vendedores</option>{sellers.map(s=><option key={s.code} value={s.code}>{s.name}</option>)}
       </select>
@@ -76,13 +86,16 @@ export function RecoveryBoard({sellers}:{sellers:{code:string;name:string}[]}){
       </select>
     </fieldset>
     {!rows.length?<p className="py-6">Sin clientes en este filtro. Prueba con otro tramo de días.</p>:<>
+      {picking?<Assign visible={visible} active={new Set(tracking.report?.filter(t=>t.active).map(t=>t.client_id))}
+        name={name} finish={()=>{start(false);tracking.refresh();show(true)}} cancel={()=>start(false)}/>:
       <div className="flex items-center gap-2 flex-wrap text-sm">
+        <button className={field} disabled={!tracking.report||busy} onClick={()=>start(true)}>Asignar recuperación</button>
         <button disabled={busy} className="rounded-lg bg-rose-700 text-white font-semibold px-4 py-2" onClick={download}>{busy?"Preparando…":"Descargar imagen"}</button>
         <button className={field} onClick={async()=>{try{await navigator.clipboard.writeText(message);say("Mensaje copiado")}catch{say(message)}}}>Copiar mensaje</button>
         <button className={field+" ml-auto"} disabled={busy||!page} onClick={()=>change(page-1)}>← Anterior</button>
         <span>{page+1} / {pages}</span>
         <button className={field} disabled={busy||page+1>=pages} onClick={()=>change(page+1)}>Siguiente →</button>
-      </div>
+      </div>}
       {feedback&&<p role="status" className="text-sm">{feedback}</p>}
       <div className="overflow-x-auto">
         <div ref={sheet} className={css.sheet}>
