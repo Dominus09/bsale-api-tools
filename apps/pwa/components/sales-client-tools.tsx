@@ -1,5 +1,5 @@
 "use client"
-import {Completion,ContactButton} from "./sales-contacts"
+import {ContactButton} from "./sales-contacts"
 import {ContactContext,contactWhatsapp} from "./use-sales-contacts"
 import {SalesGuide} from "./sales-guide"
 import {DiscountTools,ProductQuote} from "./sales-discounts"
@@ -220,7 +220,7 @@ export function SalesClientTools({recover=false,buyers}:{recover?:boolean;buyers
   },[mode,search,offset,revision,sort,pack,contacts])
   if(profile.id!=null)return <SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>
   return <div style={{display:"grid",gap:12}}>
-    {!recover&&<Completion/>}
+    {!recover&&<a className="btn" href="#contacts">Verificar clientes · Teléfono y ubicación</a>}
     <section className="card" style={{display:"grid",gap:10}}>
       <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
       {([["inactive","30+ días"],["all","Todos"],["no_history","Sin historial"]] as const).map(([k,label])=><button key={k} aria-pressed={mode===k} className={mode===k?"btn btn-primary":"btn"} onClick={()=>{setMode(k);setOffset(0)}}>{label}</button>)}

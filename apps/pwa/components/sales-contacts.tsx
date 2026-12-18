@@ -39,6 +39,7 @@ function Picker({point,select}:{point:Point|null;select:(p:Point)=>void}){
         tiles:["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],tileSize:256,maxzoom:19,
         attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}},
         layers:[{id:"base",type:"raster",source:"base"}]},center:pos?[pos[1],pos[0]]:[-73.7,-42.7],zoom:pos?16:7})
+      if(pos)new m.Marker().setLngLat([pos[1],pos[0]]).addTo(map)
       dispose=()=>map.remove()
       map.addControl(new m.NavigationControl())
       map.on("click",e=>select([e.lngLat.lat,e.lngLat.lng]))
@@ -61,7 +62,7 @@ function EditContact({row,close}:{row:SalesContact;close:()=>void}){
   const update=(v:Partial<ContactData>)=>set(old=>({...old,...v}))
   const choose=useRef(([lat,lon]:Point)=>{
     if(!(lat>=-56&&lat<=-17&&lon>=-76&&lon<=-66)){fail("Ubicación fuera de cobertura.");return}
-    update({lat:+lat.toFixed(6),lon:+lon.toFixed(6)})
+    update({geo_verified:false,lat:+lat.toFixed(6),lon:+lon.toFixed(6)})
     toggle(false);fail("")
   }).current
   useEffect(()=>{const d=dialog.current!;d.showModal();return ()=>d.close()},[])
@@ -104,6 +105,8 @@ function EditContact({row,close}:{row:SalesContact;close:()=>void}){
     </div>
     {map&&<><small>Acerca el mapa y toca el local para elegir el punto.</small>
       <Picker point={data.lat==null?null:[data.lat,data.lon!]} select={choose}/></>}
+    <label className="verify"><input type="checkbox" disabled={data.lat==null||busy} checked={!!data.geo_verified}
+      onChange={e=>update({geo_verified:e.target.checked})}/>Confirmé que el punto corresponde al local</label>
     {data.phone!==row.data.phone&&!!data.phone&&!data.verified&&<small className="order-alert">Confirma el nuevo teléfono antes de guardar.</small>}
     {error&&<p role="alert" className="order-alert">{error}</p>}
     <button className="btn-primary" disabled={busy||!changed||!!invalid||!!primary||!!other}
@@ -127,49 +130,54 @@ export function ContactButton({id}:{id:number}){
       <p>En ERP · {Object.values(row.data).join(" · ")}</p>
       <button onClick={()=>{if(confirm("¿Descartar la copia local y conservar la versión de la ERP?"))void book.discard(id)}}>Descartar copia local</button>
     </details>:entry?<small className="order-alert">Guardado aquí · Falta sincronizar</small>:
-    <button onClick={()=>open(row)}>{row.data.verified?"Editar contacto":row.data.phone?"Verificar teléfono":"Completar contacto"}</button>}
+    <button onClick={()=>open(row)}>{row.data.verified?(row.data.geo_verified?"Editar contacto":"Verificar ubicación"):row.data.phone?"Verificar teléfono":"Completar contacto"}</button>}
     {editing&&<EditContact row={editing} close={()=>open(undefined)}/>}
   </>
 }
 
 export function Completion(){
   const book=useContext(ContactContext)
-  const [mode,pick]=useState("")
+  const [mode,pick]=useState("Pendientes")
+  const [limit,show]=useState(30)
   const [query,search]=useState("")
   if(!book)return null
   const {items,queue,message}=book
   const filters:Record<string,(r:SalesContact)=>boolean>={
+    "Pendientes":r=>!r.data.verified||!r.data.geo_verified,
     "Sin número":r=>!r.data.phone,
     "Sin ubicación":r=>r.data.lat==null,
-    "Por verificar":r=>!!r.data.phone&&!r.data.verified,
-    "Confirmados":r=>r.data.verified,
+    "Revisar ubicación":r=>r.data.lat!=null&&!r.data.geo_verified,
+    "Revisar número":r=>!!r.data.phone&&!r.data.verified,
+    "Completos":r=>r.data.verified&&!!r.data.geo_verified,
     "Todos":()=>true,
     "Sin sincronizar":r=>queue.some(q=>q.row.id===r.id)
   }
-  const list=mode?items.filter(filters[mode]).filter(r=>fold([r.name,r.city,r.rut,r.data.phone,r.id].join(" ")).replace(/[.-]/g,"").includes(fold(query).replace(/[.-]/g,""))):[]
-  const verified=items.filter(filters.Confirmados).length
+  const list=mode?items.filter(filters[mode]).filter(r=>fold([r.name,r.city,r.rut,r.data.phone,r.data.alternate,r.id].join(" ")).replace(/[.-]/g,"").includes(fold(query).replace(/[.-]/g,""))):[]
+  const verified=items.filter(filters.Completos).length
   const outside=queue.filter(q=>!book.byId.has(q.row.id)&&book.blocked.includes(q.row.id))
   return <section className="card completion">
-    <div className="sales-line"><h2>Completar mi cartera</h2><button onClick={book.retry} aria-label="Actualizar contactos">↻</button></div>
+    <div className="sales-line"><h2>Teléfono y ubicación</h2><button onClick={book.retry} aria-label="Actualizar contactos">↻</button></div>
     {message&&<p role="alert">{message}</p>}
     {queue.length>0&&<small className="order-alert">{queue.length} {queue.length===1?"cambio local":"cambios locales"} sin sincronizar</small>}
     {outside.map(({row})=><div key={row.id}>Cliente {row.id} fuera de tu cartera. No se envió el cambio.
       <button onClick={()=>{if(confirm("¿Descartar el cambio local sin enviarlo?"))void book.discard(row.id)}}>Descartar cambio local</button>
     </div>)}
     {!!items.length&&<>
-      <p>{verified} de {items.length} teléfonos confirmados</p>
+      <p>{verified} de {items.length} clientes completos</p>
+      <small>{items.filter(r=>!r.data.verified).length} teléfonos pendientes · {items.filter(r=>!r.data.geo_verified).length} ubicaciones pendientes</small>
       <progress max={items.length} value={verified}/>
       <div className="contact-filters">{Object.keys(filters).filter(k=>k!=="Sin sincronizar"||queue.length).map(k=>
-        <button key={k} aria-pressed={mode===k} onClick={()=>{pick(mode===k?"":k);search("")}}>
+        <button key={k} aria-pressed={mode===k} onClick={()=>{pick(k);show(30)}}>
           <b>{items.filter(filters[k]).length}</b>{k==="Todos"?"Toda la cartera":k}</button>)}</div>
       {mode&&<>
-        <input type="search" aria-label="Filtrar contactos" placeholder="Nombre, RUT, comuna o teléfono" value={query} onChange={e=>search(e.target.value)}/>
-        <div className="contact-list">{list.map(r=><article key={r.id}>
+        <input type="search" aria-label="Filtrar contactos" placeholder="Nombre, RUT, comuna o teléfono" value={query} onChange={e=>{search(e.target.value);show(30)}}/>
+        <div className="contact-list" key={mode+query}>{list.slice(0,limit).map(r=><article key={r.id}>
           <b>{r.name}</b><small>{r.city} · {r.rut||r.id}</small>
-          <p>{r.data.phone?"+56 "+r.data.phone:"Sin número válido"} · {r.data.lat==null?"Sin ubicación":"Con ubicación"}</p>
+          <p>{r.data.phone?"+56 "+r.data.phone:"Sin número válido"} {r.data.verified?"✓ Confirmado":r.data.phone?"· Por confirmar":""}</p>
+          <small>{r.data.geo_verified?"✓ Ubicación confirmada":r.data.lat==null?"Sin ubicación":"Ubicación por confirmar"}</small>
           <ContactButton id={r.id}/>
-        </article>)}{!list.length&&<p>Sin pendientes en este filtro.</p>}</div>
-        <button onClick={()=>pick("")}>Cerrar lista</button>
+        </article>)}{list.length>limit&&<button onClick={()=>show(limit+30)}>Ver más clientes</button>}{!list.length&&<p>Sin pendientes en este filtro.</p>}</div>
+
       </>}
     </>}
   </section>
