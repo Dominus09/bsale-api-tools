@@ -75,6 +75,8 @@ def session(user, seller):
 
 READ = f"""
     SELECT r.bsale_id AS id, {NAME} AS name, {CITY} AS city, r.rut_clean AS rut,
+           COALESCE(NULLIF(trim(r.company),''),
+                    NULLIF(trim(concat_ws(' ',r.first_name,r.last_name)),'')) AS registered_name,
            lower(trim(r.vendedor)) AS seller, r.phone, r.lat, r.lon,
            e.version, e.overrides, e.after_data, e.ticket, e.created_at,
            e.pending AND e.processed_at IS NULL AS pending
@@ -99,7 +101,8 @@ def contact(row):
     current["geo_verified"] = bool(current["lat"] is not None and old.get("geo_verified")
                                    and all(old.get(k) == current[k] for k in ("lat", "lon")))
     version = digest([row["id"], row["seller"], row["version"], raw, point])
-    return dict(id=row["id"], name=row["name"], city=row["city"], rut=row["rut"],
+    return dict(id=row["id"], name=row["name"], registered_name=row["registered_name"],
+                city=row["city"], rut=row["rut"],
                 seller=row["seller"], version=version, data=current, original=raw,
                 updated=row["created_at"], pending=bool(row["pending"]))
 

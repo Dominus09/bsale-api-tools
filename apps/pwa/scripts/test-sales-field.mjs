@@ -54,13 +54,13 @@ try {
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
       if(path.endsWith("/contacts")){
         const saved=JSON.parse(localStorage.getItem("savedContact")||"null")
-        return Response.json({seller:seller.code,items:[...Array.from({length:32},(_,i)=>({id:500+i,name:"Almacén "+i,city:i===0?null:i%2?"Castro":" CASTRO ",seller:seller.code,
-          data:{phone:"",alternate:"",person:"",whatsapp:"none",verified:false,schedule:"",note:"",lat:null,lon:null}})),saved||{id:43,name:"QA Ruta",city:"Quellón",version:"a".repeat(64),seller:seller.code,
+        return Response.json({seller:seller.code,items:[...Array.from({length:32},(_,i)=>({id:500+i,name:"Almacén "+i,registered_name:" ALMACEN  "+i,city:i===0?null:i%2?"Castro":" CASTRO ",seller:seller.code,
+          data:{phone:"",alternate:"",person:"",whatsapp:"none",verified:false,schedule:"",note:"",lat:null,lon:null}})),saved||{id:43,name:"QA Ruta",registered_name:"Comercial del Sur QA SpA",rut:"12345670K",city:"Quellón",version:"a".repeat(64),seller:seller.code,
           data:{phone:"",alternate:"",person:"",whatsapp:"none",verified:false,schedule:"",note:"",lat:-43.1,lon:-73.6}}]})
       }
       if(path.includes("/contacts/43/")){
         const {seller,version,...data}=JSON.parse(init.body)
-        const saved={seller,id:43,name:"QA Ruta",city:"Quellón",version:"b".repeat(64),data,updated:date}
+        const saved={seller,id:43,name:"QA Ruta",registered_name:"Comercial del Sur QA SpA",rut:"12345670K",city:"Quellón",version:"b".repeat(64),data,updated:date}
         localStorage.setItem("savedContact",JSON.stringify(saved))
         return Response.json(saved)
       }
@@ -287,13 +287,21 @@ try {
   await book.getByText(/Volver a filtros/).click()
   await city.selectOption("sin ciudad")
   assert.equal(await book.locator("article").count(),1)
+  assert.equal(await book.locator(".registered-name").count(),0)
   await city.selectOption("quellon")
   await status.selectOption("Sin número")
   await book.getByLabel("Filtrar contactos").fill("ruta")
   assert.equal(await book.locator("article").count(),1)
+  await book.getByLabel("Filtrar contactos").fill("comercial del sur")
+  await book.getByText("Comercial del Sur QA SpA",{exact:true}).waitFor()
+  await book.getByLabel("Filtrar contactos").fill("12.345.670-k")
+  await book.getByText(/RUT 12\.345\.670-K/).waitFor()
+  await fit([320,390,834,375])
   await book.getByLabel("Filtrar contactos").fill("")
   await book.getByRole("button",{name:"Completar contacto"}).click()
   const form=page.locator("dialog.contact-dialog")
+  await form.getByText("Comercial del Sur QA SpA",{exact:true}).waitFor()
+  await form.getByText(/RUT 12\.345\.670-K/).waitFor()
   const number=form.locator('input[type="tel"]').first()
   await number.fill("912345678")
   await form.getByRole("checkbox",{name:/Confirmé con el cliente/}).check()
