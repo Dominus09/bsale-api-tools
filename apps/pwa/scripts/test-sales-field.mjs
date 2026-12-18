@@ -134,7 +134,7 @@ try {
     for(const width of widths){
       await page.setViewportSize({width,height:812})
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
-        [...document.querySelectorAll(".seller, .order-layout, .order-bottom, .order-quick, .order-results, .stock-detail, .stock-badge, .case-offer, .case-dialog[open], .case-options, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button")]
+        [...document.querySelectorAll(".seller, .order-layout, .order-bottom, .order-quick, .order-results, .stock-detail, .stock-badge, .case-offer, .case-dialog[open], .case-options, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button, .contact-dialog[open], .phone-entry, .phone-prefix, .phone-entry input, .contact-filters button, .contact-point")]
           .every(el=>!el.clientWidth||el.scrollWidth<=el.clientWidth+1)), "Overflow at "+width)
     }
   }
@@ -289,7 +289,20 @@ try {
   await form.getByRole("checkbox",{name:/Confirmé con el cliente/}).check()
   await form.getByLabel(/Confirmé que el punto/).check()
   await form.getByLabel("Quién hace los pedidos").fill("Contacto QA")
-  await fit([320,390,834,375])
+  await form.locator('input[type="tel"]').last().fill("652345678")
+  for(const width of [320,375,390,430,768,834]){
+    await fit([width])
+    const intact=await form.locator(".phone-entry").evaluateAll(fields=>fields.length===2&&fields.every(field=>{
+      const prefix=field.querySelector(".phone-prefix"), input=field.querySelector("input")
+      const range=document.createRange()
+      range.selectNodeContents(prefix)
+      const box=field.getBoundingClientRect(), p=prefix.getBoundingClientRect(), n=input.getBoundingClientRect()
+      return prefix.textContent==="+56"&&range.getClientRects().length===1&&input.value.length===9&&
+        p.left>=box.left&&p.right<=n.left+1&&n.right<=box.right+1&&input.scrollWidth<=input.clientWidth+1
+    }))
+    assert.ok(intact,"Prefijo y nueve dígitos visibles en ambos teléfonos a "+width+" px")
+  }
+  await fit([375])
   await form.getByText("Guardar contacto").click()
   await book.getByText(/1 cambio local/).waitFor()
   await book.getByRole("button",{name:/Sin número/}).click()

@@ -7,7 +7,7 @@ import {fold} from "@/lib/sales-field"
 
 function Phone({label,value,change,error,fail}:{label:string;value:string;change:(s:string)=>void;error:string;fail:(s:string)=>void}){
   return <label>{label}
-    <span className="phone-entry">+56
+    <span className="phone-entry"><span className="phone-prefix">+56</span>
       <input type="tel" inputMode="numeric" autoComplete="off" placeholder="9 dígitos" value={value}
         aria-invalid={!!error||!!value&&!validPhone(value)} onPaste={e=>{
           e.preventDefault()
@@ -92,7 +92,8 @@ function EditContact({row,close}:{row:SalesContact;close:()=>void}){
     <label>Mejor día y horario<input placeholder="Martes antes de las 11" value={data.schedule} maxLength={120} onChange={e=>update({schedule:e.target.value})}/></label>
     <label>Información comercial<textarea rows={3} maxLength={500} value={data.note} onChange={e=>update({note:e.target.value})}/></label>
     <strong>Ubicación del local</strong>
-    <small>{data.lat==null?"Sin ubicación":data.lat+", "+data.lon}</small>
+    <small className="contact-point">{data.lat==null?"Sin ubicación":[data.lat,data.lon].map((v,i)=>
+      <span key={i}>{i?"Longitud":"Latitud"} <b>{v?.toFixed(6)}</b></span>)}</small>
     <div className="sales-actions">
       <button disabled={busy} onClick={()=>{
         if(!navigator.geolocation){fail("GPS no disponible.");return}
@@ -152,7 +153,7 @@ export function Completion(){
     "Todos":()=>true,
     "Sin sincronizar":r=>queue.some(q=>q.row.id===r.id)
   }
-  const list=mode?items.filter(filters[mode]).filter(r=>fold([r.name,r.city,r.rut,r.data.phone,r.data.alternate,r.id].join(" ")).replace(/[.-]/g,"").includes(fold(query).replace(/[.-]/g,""))):[]
+  const list=mode?items.filter(filters[mode]).filter(r=>fold([r.name,r.city,r.rut,r.data.phone&&"56"+r.data.phone,r.data.alternate&&"56"+r.data.alternate,r.id].join(" ")).replace(/[. +()-]/g,"").includes(fold(query).replace(/[. +()-]/g,""))):[]
   const verified=items.filter(filters.Completos).length
   const outside=queue.filter(q=>!book.byId.has(q.row.id)&&book.blocked.includes(q.row.id))
   return <section className="card completion">
@@ -168,14 +169,15 @@ export function Completion(){
       <p>{verified} de {items.length} clientes completos</p>
       <small>{items.filter(r=>!r.data.verified).length} teléfonos pendientes · {items.filter(r=>!r.data.geo_verified).length} ubicaciones pendientes</small>
       <progress max={items.length} value={verified}/>
-      <div className="contact-filters">{Object.keys(filters).filter(k=>k!=="Sin sincronizar"||queue.length).map(k=>
+      <div className="contact-filters">{["Pendientes","Completos","Todos","Sin número","Sin ubicación","Revisar número","Revisar ubicación",...(queue.length?["Sin sincronizar"]:[])].map(k=>
         <button key={k} aria-pressed={mode===k} onClick={()=>{pick(k);show(30)}}>
-          <b>{items.filter(filters[k]).length}</b>{k==="Todos"?"Toda la cartera":k}</button>)}</div>
+          <b>{items.filter(filters[k]).length}</b><span>{k}</span></button>)}</div>
       {mode&&<>
-        <input type="search" aria-label="Filtrar contactos" placeholder="Nombre, RUT, comuna o teléfono" value={query} onChange={e=>{search(e.target.value);show(30)}}/>
+        <input type="search" aria-label="Filtrar contactos" placeholder="Nombre, RUT o teléfono" value={query} onChange={e=>{search(e.target.value);show(30)}}/>
         <div className="contact-list" key={mode+query}>{list.slice(0,limit).map(r=><article key={r.id}>
           <b>{r.name}</b><small>{r.city} · {r.rut||r.id}</small>
-          <p>{r.data.phone?"+56 "+r.data.phone:"Sin número válido"} {r.data.verified?"✓ Confirmado":r.data.phone?"· Por confirmar":""}</p>
+          <p className="contact-number"><span>{r.data.phone?"+56 "+r.data.phone.replace(/^(\d)(\d{4})(\d{4})$/,"$1 $2 $3"):"Sin número válido"}</span>
+            {r.data.phone&&<small>{r.data.verified?"✓ Confirmado":"Por confirmar"}</small>}</p>
           <small>{r.data.geo_verified?"✓ Ubicación confirmada":r.data.lat==null?"Sin ubicación":"Ubicación por confirmar"}</small>
           <ContactButton id={r.id}/>
         </article>)}{list.length>limit&&<button onClick={()=>show(limit+30)}>Ver más clientes</button>}{!list.length&&<p>Sin pendientes en este filtro.</p>}</div>
