@@ -473,10 +473,18 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .seller .guide-known button{display:block;white-space:normal;text-align:left}
 .seller .guide-known small{display:block;font-size:.83rem;color:#bdc6d5;font-weight:400}
 .guide-pitch small+strong{display:block;margin-top:10px}
-.contact-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:6px;margin:10px 0}
-.seller .contact-filters button{font-size:.83rem;display:block;padding:8px 4px}
-.contact-filters b{display:block;font-size:1.2rem}
-.contact-filters button[aria-pressed=true]{border-color:#ffafc0;color:#ffafc0}
+.completion,.contact-dialog{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.completion .sales-line button,.contact-dialog .sales-line button{flex:none}
+.contact-filters{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;margin:12px 0}
+.seller .contact-filters button{grid-column:span 3;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 7px;font-size:.8rem;line-height:1.25;padding:8px 5px;white-space:normal}
+.seller .contact-filters button:nth-child(-n+3){grid-column:span 2;flex-direction:column;padding:9px 2px}
+.seller .contact-filters button:nth-child(8){grid-column:1/-1}
+.contact-filters b{font-size:1.07rem;white-space:nowrap}
+.contact-filters button:nth-child(-n+3) b{font-size:1.28rem}
+.contact-filters button[aria-pressed=true]{border-color:#ffafc0;color:#fff}
+.contact-number{display:flex;gap:4px 10px;flex-wrap:wrap;align-items:baseline}
+.contact-number span{white-space:nowrap}
+.contact-list article>button{margin-top:9px}
 .completion progress{width:100%;height:7px;accent-color:#6bdcb6}
 .contact-list{max-height:48vh;overflow:auto}
 .contact-list article{border-bottom:1px solid var(--border);padding:12px 0}
@@ -488,7 +496,15 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .contact-dialog label,.contact-dialog>strong{display:block;margin:14px 0 6px}
 .contact-dialog .verify{display:flex;align-items:center;gap:10px;font-size:.93rem}
 .seller .contact-dialog input[type=checkbox]{width:24px;height:24px;min-height:0;flex:none;accent-color:#b52547}
-.contact-dialog .phone-entry{display:flex;align-items:center;gap:8px}
+.contact-dialog .phone-entry{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;margin:5px 0;border:1px solid var(--border);border-radius:11px;background:#222630}
+.contact-dialog .phone-prefix{padding:0 12px;color:#d1d9e6;border-right:1px solid #545c69;white-space:nowrap;line-height:1.5;font-size:16px}
+.contact-dialog .phone-entry:focus-within{outline:2px solid #89cfff}
+.contact-dialog .phone-entry:has(input[aria-invalid=true]){border-color:#ff8ea5}
+.seller .contact-dialog .phone-entry input[type=tel]{width:100%;min-width:0;margin:0;border:0;background:transparent;outline:none;font-variant-numeric:tabular-nums;letter-spacing:.045em}
+.contact-dialog .verify{padding:10px;background:#202630;border-radius:10px}
+.contact-dialog small.contact-point{display:flex;gap:6px 18px;flex-wrap:wrap}
+.contact-point b{white-space:nowrap;display:block;color:#fff}
+.contact-dialog textarea{resize:vertical}
 .seller .contact-dialog :is(input:not([type=checkbox]),textarea,select),.seller .completion input{display:block;width:100%;min-width:0;border:1px solid var(--border);border-radius:10px;background:#222630;font-size:16px;color:inherit;padding:10px;min-height:44px;margin:4px 0}
 .contact-dialog>.btn-primary{margin-top:12px;width:100%}
 
