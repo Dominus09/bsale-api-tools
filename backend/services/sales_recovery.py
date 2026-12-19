@@ -1,5 +1,6 @@
 """Recovery follows the current route, irrespective of who invoiced the sale."""
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Literal
 from uuid import UUID
 
@@ -10,9 +11,10 @@ from backend.services import sales_journey as j
 from backend.services.sales_client_tools import NAME, CITY, SCOPE, NET
 from backend.services.sales_contacts import session
 
+CHILE = ZoneInfo("America/Santiago")
 LOST = 45
 CONTACTED = ("Tiene stock", "Precio", "Compra a competencia", "Sin presupuesto",
-             "Problema de despacho", "Baja venta", "Solicita llamada", "Otro")
+             "Problema de despacho", "Baja venta", "Solicita llamada", "Pedido tomado", "Otro")
 MISSED = ("No responde", "Local cerrado", "Número incorrecto", "Sin contacto")
 
 
@@ -27,6 +29,9 @@ class Result(BaseModel):
     note: str = Field(max_length=400)
     follow_up: date | None = None
 
+    occurred_at: datetime | None = None
+    follow_up_at: datetime | None = None
+
     @model_validator(mode="after")
     def valid(self):
         options = CONTACTED if self.status == "done" else MISSED
@@ -34,28 +39,48 @@ class Result(BaseModel):
             raise ValueError("Revisa el motivo de la gestión.")
         if self.follow_up and self.follow_up < self.expected_date:
             raise ValueError("Revisa la fecha del próximo contacto.")
+        at, retry = self.occurred_at, self.follow_up_at
+        if at and (not at.tzinfo or at.astimezone(CHILE).date() != self.expected_date):
+            raise ValueError("Revisa la hora del contacto.")
+        if retry and (not retry.tzinfo or not at or retry <= at or
+                      retry.astimezone(CHILE).date() != self.follow_up):
+            raise ValueError("Revisa la hora del reintento.")
         return self
 
 
 def record(user, client, body):
     with session(user, True) as (db, actor, code):
-        day = j.today()
-        if body.expected_date != day or code != body.seller:
-            raise HTTPException(409, "Actualiza la cartera antes de registrar.")
+        day, at = body.expected_date, body.occurred_at
+        if code != body.seller:
+            raise HTTPException(409, "Cambió el vendedor.")
+        values = (str(body.request_id), code, actor, client, day, body.channel,
+                  body.status, body.reason, body.note.strip(), body.follow_up, body.follow_up_at)
+        def replay():
+            db.execute("""SELECT seller_code,actor,client_id,work_date,channel,status,reason,note,follow_up,
+                       follow_up_at,recorded_at FROM sales.recovery_contacts WHERE request_id=%s""", (values[0],))
+            row = db.fetchone()
+            if not row:
+                return False
+            if tuple(row.values())[:-1] != values[1:] or (at and row["recorded_at"] != at):
+                raise HTTPException(409, "La gestión ya se registró con otros datos.")
+            return True
+
+        if replay():
+            return {"saved": True}
+        if (not at and day != j.today()) or (at and (day > j.today() or
+                at > datetime.now(timezone.utc)+timedelta(minutes=2))):
+            raise HTTPException(409, "Revisa la fecha y hora del equipo.")
         db.execute("""SELECT 1 FROM bsale.rutero WHERE company_id=3 AND activo
             AND lower(trim(vendedor))=%s AND bsale_id=%s FOR SHARE""", (code, client))
         if not db.fetchone():
             raise HTTPException(404, "Cliente fuera de tu cartera.")
-        values = (str(body.request_id), code, actor, client, day, body.channel,
-                  body.status, body.reason, body.note.strip(), body.follow_up)
         db.execute("""INSERT INTO sales.recovery_contacts
-            (company_id,request_id,seller_code,actor,client_id,work_date,channel,status,reason,note,follow_up)
-            VALUES (3,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""", values)
-        if not db.rowcount:
-            db.execute("""SELECT seller_code,actor,client_id,work_date,channel,status,reason,note,follow_up
-                FROM sales.recovery_contacts WHERE request_id=%s""", (values[0],))
-            if tuple(db.fetchone().values()) != values[1:]:
-                raise HTTPException(409, "La gestión ya se registró con otros datos.")
+            (company_id,request_id,seller_code,actor,client_id,work_date,channel,status,reason,note,follow_up,
+             follow_up_at,recorded_at,received_at)
+            VALUES (3,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s,clock_timestamp()),clock_timestamp())
+            ON CONFLICT DO NOTHING""", values+(at,))
+        if not db.rowcount and not replay():
+            raise HTTPException(409, "No se pudo confirmar la gestión.")
         return {"saved": True}
 
 
@@ -100,16 +125,16 @@ def report(user, seller=None):
         closed = {r["emission_date"] for r in db.fetchall()}
         gap = next((n for n in range(1,181) if day-timedelta(days=n) not in closed),181)
         db.execute("""SELECT DISTINCT ON (id) * FROM (
-            SELECT client_id AS id,work_date AS day,channel,status,reason,note,follow_up,recorded_at
+            SELECT client_id AS id,work_date AS day,channel,status,reason,note,follow_up,recorded_at,follow_up_at
             FROM sales.recovery_contacts WHERE company_id=3 AND seller_code=%s
             UNION ALL
-            SELECT jc.client_bsale_id,sj.work_date,jc.attention_type,a.status,n.reason,n.note,NULL,a.recorded_at
+            SELECT jc.client_bsale_id,sj.work_date,jc.attention_type,a.status,n.reason,n.note,NULL,a.recorded_at,NULL
             FROM sales.journeys sj JOIN sales.journey_clients jc ON jc.journey_id=sj.id
             JOIN sales.client_attentions a ON a.journey_client_id=jc.id
             LEFT JOIN sales.attention_notes n ON n.journey_client_id=jc.id
             WHERE sj.company_id=3 AND sj.seller_code=%s
             UNION ALL
-            SELECT client_bsale_id,work_date,'telefonico',status,NULL,NULL,NULL,recorded_at
+            SELECT client_bsale_id,work_date,'telefonico',status,NULL,NULL,NULL,recorded_at,NULL
             FROM sales.phone_contacts WHERE company_id=3 AND seller_code=%s
         ) t ORDER BY id,recorded_at DESC""", (code,code,code))
         latest = {r["id"]:r for r in db.fetchall()}

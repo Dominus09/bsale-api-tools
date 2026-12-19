@@ -151,13 +151,13 @@ const cityLabel=(r:SalesContact)=>r.city?.trim().replace(/\s+/g," ")||"Sin ciuda
 const cityKey=(r:SalesContact)=>fold(cityLabel(r))
 const searchable=(s:string)=>fold(s).replace(/[. +()-]/g,"")
 
-export function Completion(){
+export function Completion({client}:{client?:number}){
   const [city,selectCity]=useState("")
   const top=useRef<HTMLElement>(null)
   const book=useContext(ContactContext)
-  const [mode,pick]=useState("Pendientes")
+  const [mode,pick]=useState(client?"Todos":"Pendientes")
   const [limit,show]=useState(30)
-  const [query,search]=useState("")
+  const [query,search]=useState(client?String(client):"")
   if(!book)return null
   const {items,queue,message}=book
   const filters:Record<string,(r:SalesContact)=>boolean>={
@@ -179,7 +179,7 @@ export function Completion(){
   const state=mode==="Sin sincronizar"&&!queue.length?"Pendientes":mode
   const area=selected?items.filter(r=>cityKey(r)===selected):items
   const needle=searchable(query)
-  const matches=needle?area.filter(r=>[r.name,r.registered_name,r.city,r.rut,r.data.phone&&"56"+r.data.phone,r.data.alternate&&"56"+r.data.alternate,r.id]
+  const matches=client&&query===String(client)?area.filter(r=>r.id===client):needle?area.filter(r=>[r.name,r.registered_name,r.city,r.rut,r.data.phone&&"56"+r.data.phone,r.data.alternate&&"56"+r.data.alternate,r.id]
     .some(value=>searchable(String(value??"")).includes(needle))):area
   const list=matches.filter(filters[state])
   const verified=area.filter(filters.Completos).length

@@ -67,12 +67,19 @@ try {
       if(path.endsWith("/sales/recovery-tasks"))return Response.json({seller:seller.code,items:[
         {client_id:43,deadline:new Date(Date.now()+86400000).toISOString(),attempts:window.touch?1:0,reached_at:null}
       ]})
+      if(path.endsWith("/recovery/44")){
+        localStorage.setItem("attempt",init.body)
+        localStorage.setItem("recoveryCount",String(Number(localStorage.getItem("recoveryCount"))+1))
+        return Response.json({saved:true})
+      }
       if(path.endsWith("/recovery/43")){
         window.touch={...JSON.parse(init.body),day:date}
         return Response.json({saved:true})
       }
       if(path.endsWith("/sales/recovery"))return Response.json({date,seller:seller.code,lost:45,reached:["Precio"],missed:["No responde"],items:[
-        {id:43,name:"Local QA",city:"Quellón",rut:"12345670K",days:45,net:12000,contact:window.touch||null}
+        {id:43,name:"Local QA",city:"Quellón",rut:"12345670K",days:45,net:12000,contact:window.touch||null},
+        {id:42,name:"QA ya atendido",days:10,contact:null},
+        {id:44,name:"QA reintento",days:8,contact:JSON.parse(localStorage.getItem("attempt")||"null")}
       ]})
       if(path.endsWith("/clients"))return Response.json({date,coverage,items:[
         {client_id:42,display_name:client.display_name,rut:"765432103",city:client.city,no_geo:true,no_phone:false},
@@ -153,12 +160,18 @@ try {
   await page.getByText(/Gerencia · Hasta/).waitFor()
   assert.equal(await page.getByLabel("Días sin compra").inputValue(),"Asignados por gerencia")
   await page.getByText("Local QA",{exact:true}).waitFor()
+  await page.getByText(/Mis clientes ·/).click()
   await page.getByLabel("Días sin compra").selectOption("Perdidos · 45+")
-  await page.getByRole("button",{name:"Registrar gestión"}).click()
+  await page.getByText(/Mis clientes ·/).click()
+  await page.getByText("Ya lo contacté").click()
+  await page.getByText("Por WhatsApp").click()
+  assert.equal(await page.locator('article button[aria-pressed="true"]').count(),0)
+  await page.getByText("Hablamos y no compró").click()
   await page.getByLabel("Motivo",{exact:true}).selectOption("Precio")
   await fit([320,390,834,375])
-  await page.getByRole("button",{name:"Guardar gestión"}).click()
-  await page.getByText("Gestión guardada · Local QA").waitFor()
+  await page.getByText(/Guardar y ver siguiente/).click()
+  await page.getByText(/Guardado en el equipo · Local QA/).waitFor()
+  await page.waitForFunction(()=>window.touch?.channel==="whatsapp")
   assert.equal(await page.evaluate(()=>window.touch.reason),"Precio")
   await page.locator(".sales-context button").click()
   console.log("PASS recuperar, 45 días y motivo")
@@ -555,7 +568,33 @@ try {
   await page.close()
   await open("/vendedores#agenda")
   await page.getByText(/Guardado aquí/).waitFor()
+  await page.close()
+  await open("/vendedores#recover")
+  await page.getByText(/Mis clientes ·/).click()
+  await page.getByLabel("Días sin compra").selectOption("7–14 días")
+  await page.getByText(/Atendido en ruta/).waitFor()
+  await page.getByText(/Mis clientes ·/).click()
+  await page.getByText("Estoy en el local").click()
+  await page.getByText("Me hizo un pedido").click()
+  assert.equal(await page.getByLabel("Motivo",{exact:true}).count(),0)
+  await page.getByText("Cambiar",{exact:true}).click()
+  await page.getByText("Ya lo contacté").click()
+  await page.getByText("Por llamada").click()
+  await page.getByText("No respondió",{exact:false}).click()
+  await page.getByText("Mañana, 10 h").click()
+  await page.getByText(/Guardar y ver siguiente/).click()
+  await page.getByText(/Recuperar · 1 por sincronizar/).waitFor()
+  await page.close()
+  await open("/vendedores#agenda")
+  await page.getByText(/Recuperar · 1 por sincronizar/).waitFor()
   await context.setOffline(false)
+  await page.waitForFunction(()=>localStorage.getItem("attempt"))
+  await page.getByText(/Recuperar · 1 por sincronizar/).waitFor({state:"hidden"})
+  const attempt=await page.evaluate(()=>JSON.parse(localStorage.getItem("attempt")))
+  assert.equal(attempt.status,"not_done")
+  assert.ok(attempt.follow_up_at>attempt.occurred_at)
+  assert.equal(await page.evaluate(()=>localStorage.getItem("recoveryCount")),"1")
+  console.log("PASS no duplicate route contact, recovery offline restart and timed retry")
   await page.getByText(/Registrado a las/).waitFor()
   await page.reload()
   await page.getByText(/Registrado a las/).waitFor()

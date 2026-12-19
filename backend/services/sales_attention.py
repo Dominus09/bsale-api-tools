@@ -1,6 +1,7 @@
 """Minimal, correctable, online visit/contact status; no GPS, evidence or sales declaration."""
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +12,7 @@ class AttentionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str | None = Field(default=None,max_length=60)
     note: str | None = Field(default=None,max_length=400)
+    occurred_at: datetime | None = None
     expected_date: date
     status: Literal["done", "not_done"]
     expected_status: Literal["done", "not_done"] | None
@@ -66,7 +68,12 @@ def record(user,jid,client_id,body:AttentionInput):
             link=j._seller_link(cur,actor,lock=True)
             if not link:
                 raise HTTPException(403,"Cuenta sin vendedor vinculado.")
-            day=j.today()
+            today=j.today()
+            at=body.occurred_at
+            day=body.expected_date if at else today
+            if at and (day>today or body.reason is not None or body.note is not None or not at.tzinfo or at.astimezone(ZoneInfo("America/Santiago")).date()!=day or
+                       at>datetime.now(timezone.utc)+timedelta(minutes=2) or body.expected_status is not None):
+                raise HTTPException(409,"Revisa la hora de la atención.")
             if day!=body.expected_date:
                 raise HTTPException(409,"Cambió el día operativo. Actualiza la agenda.")
             cur.execute("""SELECT jc.id FROM sales.journeys sj JOIN sales.journey_clients jc
@@ -88,10 +95,12 @@ def record(user,jid,client_id,body:AttentionInput):
                 raise HTTPException(409,"La gestión cambió. Actualiza antes de modificarla.")
             if j._legacy_active(cur,link[0],day):
                 raise HTTPException(409,"Ya existe actividad en la aplicación anterior. Consulta a gerencia.")
-            cur.execute("""INSERT INTO sales.client_attentions(journey_client_id,actor_user_id,status)
-                VALUES (%s,%s,%s) ON CONFLICT(journey_client_id) DO UPDATE SET
-                status=EXCLUDED.status,actor_user_id=EXCLUDED.actor_user_id,recorded_at=clock_timestamp()""",
-                (item_id,actor,body.status))
+            cur.execute("""INSERT INTO sales.client_attentions(journey_client_id,actor_user_id,status,recorded_at)
+                VALUES (%s,%s,%s,COALESCE(%s,clock_timestamp())) ON CONFLICT(journey_client_id) DO UPDATE SET
+                status=EXCLUDED.status,actor_user_id=EXCLUDED.actor_user_id,recorded_at=CASE
+                  WHEN sales.client_attentions.status=EXCLUDED.status THEN sales.client_attentions.recorded_at
+                  ELSE clock_timestamp() END""",
+                (item_id,actor,body.status,at))
             if editing:
                 cur.execute("SELECT to_regclass('sales.attention_notes') IS NOT NULL")
                 if not cur.fetchone()[0]:

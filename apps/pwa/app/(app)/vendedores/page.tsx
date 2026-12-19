@@ -16,7 +16,9 @@ import {routeProgress,decide,santiagoDay,type Visit} from "@/lib/sales-field"
 import {enqueue,fieldLogin,pendingVisits,read,remove,save,sameLogin,type Login} from "@/lib/sales-storage"
 import { getRouteSummary,type RouteSummary,getSalesToday, startSalesToday, markSalesAttention, type SalesToday, type SalesAgendaClient, type SalesAttentionStatus } from "@/lib/api"
 import { SalesCallList } from "@/components/sales-calls"
-import {RecoveryList,RecoveryNotice} from "@/components/sales-recovery"
+import {useRecovery} from "@/components/use-recovery"
+import {due} from "@/lib/sales-recovery"
+import {RecoveryList} from "@/components/sales-recovery"
 import { SalesClientTools, SalesProfile, useProfileNavigation } from "@/components/sales-client-tools"
 import { setActiveModuleId } from "@/lib/modules"
 import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
@@ -127,10 +129,21 @@ export default function VendedoresPage() {
         for(const v of visits){
           if(!valid())return
           const step=decide(v,current)
+          // Confirm the original snapshot without replacing today's route.
+          if(step==="review"&&v.date<current.date&&v.at&&v.seller===current.seller?.code){
+            try{
+              const original=await markSalesAttention(v.journey,v.client,v.date,v.status,null,{occurred_at:v.at})
+              if(valid()&&decide(v,original)==="confirmed"){
+                await remove(session,v)
+                if(valid())setQueue(q=>q.filter(x=>x!==v))
+              }
+            }catch{if(valid())setError("Hay una visita anterior por revisar.")}
+            continue
+          }
           if(step==="review")continue
           if(step==="send"){
             try{
-              current=await markSalesAttention(v.journey,v.client,v.date,v.status,null)
+              current=await markSalesAttention(v.journey,v.client,v.date,v.status,null,{occurred_at:v.at})
               if(!valid())return
               adopt(session,current)
             }catch(e){
@@ -199,6 +212,11 @@ export default function VendedoresPage() {
   const buyers=progress?.orders?.buyers
   const q=search.trim().toLowerCase()
   const contacts=useContactBook(login,data?.seller?.code,data?.date,online&&!copy)
+  const recovery=useRecovery(login,data?.seller?.code,data?.date,online&&!copy)
+  const [verifyId,verify]=useState<number>()
+  const handled=new Set((data?.items??[]).filter(c=>(waiting.get(c.client_bsale_id)??c.attention)?.status==="done").map(c=>c.client_bsale_id))
+  const assigned=recovery.tasks.filter(t=>Date.parse(t.deadline)>Date.now()&&recovery.rows?.some(r=>r.id===t.client_id&&
+    (!t.reached_at||!!r.contact?.follow_up)&&due(r,data!.date,Date.now(),handled.has(r.id)||!!buyers?.has(r.id))))
   const rows=(data?.items||[]).map(c=>{
     const info=contacts.byId.get(c.client_bsale_id)?.data
     return info?{...c,phone:info.phone?"+56"+info.phone:null,latitude:info.lat,longitude:info.lon}:c
@@ -214,14 +232,20 @@ export default function VendedoresPage() {
     setFilter("pendingOrders");setSearch("");showMap(false);go("agenda")
   }
   function go(next:typeof view){
+    if(next!=="contacts")verify(undefined)
     history.replaceState(history.state,"","#"+next);profile.reset();setView(next);window.scrollTo(0,0)
   }
   const onBack=()=>go("home")
-  const tiles=sections.slice(1).filter(([id])=>id!=="negotiate"&&id!=="contacts")
+  const tiles=sections.slice(1).filter(([id])=>id!=="negotiate"&&id!=="contacts"&&id!=="recover")
   return <ContactContext.Provider value={contacts}><FieldProvider buyers={buyers} login={login} day={data} online={online&&!copy}><div className="seller">
     {view!=="home"&&<div className="sales-context"><SalesIcon id={view}/>{sections.find(x=>x[0]===view)?.[1]}<button onClick={onBack}>← Inicio</button></div>}
     {(!online||copy)&&view!=="orders"&&view!=="negotiate"&&<div className="field-notice" role="status">Sin conexión · {data?.journey?"Puedes marcar tu ruta. Los cambios se enviarán al recuperar señal.":"Inicia la jornada con señal antes de salir."}</div>}
     {storageError&&<div className="field-notice">No se pudo preparar el almacenamiento. Verifica el espacio del equipo.</div>}
+    {!!recovery.queue.length&&<div className="field-notice" role="status">
+      Recuperar · {recovery.queue.length} por sincronizar
+      {recovery.blocked.map(e=><p key={e.body.request_id}>Revisar con gerencia · Cliente {e.client} · {e.body.reason} · {e.body.expected_date}</p>)}
+      {online&&<button className="btn" onClick={recovery.refresh}>Reintentar</button>}
+    </div>}
     {data?.seller&&queue.length>0&&<details className="field-notice"><summary>{queue.length} gestiones pendientes de confirmación</summary>
       {queue.map(v=><div key={v.journey+"-"+v.client}>{v.date} · Cliente {v.client} · {v.status==="done"?"Realizada":"No realizada"} · {localTime(v.at)}
         {decide(v,data)==="review"&&<> · Requiere revisión
@@ -234,8 +258,8 @@ export default function VendedoresPage() {
     {!data?.seller&&view!=="home"?<p>{loading?"Cargando…":error||"Sin agenda disponible."}</p>:
     view==="catalog"?<Catalog/>:view==="focus"||view==="offers"?<Publications focus={view==="focus"}/>:
     view==="orders"||view==="negotiate"?<Orders online={online&&!copy} details={buyers?orders.row?.details:undefined}/>:view==="calls"?<SalesCallList online={online&&!copy} onBack={onBack}/>:
-    view==="contacts"?<Completion/>:
-    view==="recover"?<RecoveryList online={online&&!copy} buyers={buyers}/>:view==="clients"?<SalesClientTools buyers={buyers}/>:
+    view==="contacts"?<Completion client={verifyId}/>:
+    view==="recover"?<RecoveryList online={online&&!copy} book={recovery} handled={handled} verify={id=>{verify(id);go("contacts")}}/>:view==="clients"?<SalesClientTools buyers={buyers}/>:
     profile.id!=null?<SalesProfile id={profile.id} ordered={buyers?.has(profile.id)} onBack={profile.back}/>:<>
     <section className="day-heading">
       <div className="sales-line"><div>
@@ -260,7 +284,10 @@ export default function VendedoresPage() {
       <Preparation/>
     </>}
     {data?.seller&&view==="home"&&<div className="sales-grid">
-      {online&&!copy&&<RecoveryNotice code={data.seller.code} go={()=>go("recover")}/>}
+      <button className="verify-module" onClick={()=>go("recover")}><SalesIcon id="recover"/>
+        <span>Recuperar{assigned.length?" · "+assigned.length+" de gerencia":""}
+          <small>{assigned.length?"Por contactar":recovery.tasks.length?"Al día con gerencia · Ver clientes":recovery.data?"Clientes sin compra":"Pendiente de descarga"}</small>
+        </span><span aria-hidden="true">›</span></button>
       <button className="verify-module" disabled={busy} onClick={()=>go("contacts")}>
         <SalesIcon id="contacts"/>
         <span>Verificar clientes

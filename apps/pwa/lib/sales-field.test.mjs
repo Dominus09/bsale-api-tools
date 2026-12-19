@@ -677,3 +677,20 @@ test('Recuperar distingue intento, respuesta y fecha de seguimiento',()=>{
  assert.ok(priority(attempt,day)>priority(r,day))
  assert.ok(priority({...r,cadence:7},day)>priority(r,day))
 })
+
+import {due,overlay} from './sales-recovery.ts'
+test('Recuperar respeta Ruta, OC, reintentos y resultados locales',()=>{
+ const day='2026-12-01', now=Date.parse(day+'T16:00Z')
+ const row={id:1,contact:null}
+ assert.equal(due(row,day,now,true),false)
+ assert.equal(due({...row,ordered:true},day,now,false),false)
+ const body={expected_date:day,occurred_at:day+'T15:00Z',follow_up_at:day+'T17:00Z'}
+ const local=overlay(row,[{client:1,body}])
+ assert.equal(due(local,day,now,false),false)
+ assert.equal(due(local,day,now+3600000,false),true)
+ assert.equal(due(local,day,now+3600000,true),false)
+ assert.equal(overlay(row,[{client:2,body}]),row)
+ const newer={id:1,contact:{recorded_at:day+'T16:00Z',day}}
+ assert.equal(overlay(newer,[{client:1,body}]),newer)
+ assert.equal(due(newer,day,now,false),false)
+})
