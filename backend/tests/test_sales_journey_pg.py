@@ -211,7 +211,27 @@ def test_simple_attention_and_client_tools(service,monkeypatch):
     state=svc.start_today(seller,DAY);jid=state["journey"]["id"]
     def record(client,status,expected=None,user=seller):
         return a.record(user,jid,client,a.AttentionInput(expected_date=DAY,status=status,expected_status=expected))
-    first=record(101,"done")
+    from datetime import datetime, timezone, timedelta
+    at=datetime(2026,12,1,14,tzinfo=timezone.utc)
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return at+timedelta(days=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(a,"datetime",Clock)
+        patch.setattr(svc,"today",lambda:DAY+timedelta(days=1))
+        offline=a.AttentionInput(expected_date=DAY,status="done",expected_status=None,occurred_at=at)
+        for _ in range(2):
+            first=a.record(seller,jid,101,offline)
+            assert first["date"]==DAY.isoformat()
+            visit=next(r for r in first["items"] if r["client_bsale_id"]==101)
+            assert datetime.fromisoformat(visit["attention"]["recorded_at"])==at
+        with pytest.raises(HTTPException):
+            a.record(other,jid,101,offline)
+        with pytest.raises(HTTPException):
+            a.record(seller,jid,101,offline.model_copy(update={"status":"not_done"}))
+        with pytest.raises(HTTPException):
+            a.record(seller,jid,101,offline.model_copy(update={"occurred_at":at+timedelta(days=1)}))
     assert first["attention_progress"]["visited"]==1 and first["attention_progress"]["pending"]==1
     assert record(101,"done")["attention_progress"]==first["attention_progress"]
     assert record(101,"not_done","done")["attention_progress"]["not_visited"]==1
@@ -924,7 +944,8 @@ def test_recovery_dashboard_and_isolation(service):
 
     with closing(service()) as conn, conn.cursor() as cur:
         conn.autocommit = True
-        sql = (Path(__file__).resolve().parents[1]/"sql"/"080_sales_recovery.sql").read_text()
+        folder = Path(__file__).resolve().parents[1]/"sql"
+        sql = (folder/"080_sales_recovery.sql").read_text() + (folder/"082_recovery_offline.sql").read_text()
         cur.execute(sql)
         cur.execute(sql)
         cur.execute("""INSERT INTO bsale_raw.documents(company_id,office_id,bsale_id,client_id,
@@ -1065,3 +1086,39 @@ def test_assignment_isolation_and_automatic_recovery(service):
         cur.execute("UPDATE bsale.rutero SET vendedor='vendedor_2' WHERE bsale_id=103")
         conn.commit()
         assert not report()["on_route"] and not tasks.tracking(seller)["items"]
+
+
+def test_offline_recovery_replay_and_retry(service,monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from pydantic import ValidationError
+    from backend.services import sales_recovery as recovery
+    seller={"id":2}
+    code=svc.get_today(seller)["seller"]["code"]
+    at=datetime(2026,11,30,19,tzinfo=timezone.utc)
+    # Freeze the test clock independently of the day CI is run.
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return at+timedelta(days=1)
+    monkeypatch.setattr(recovery,"datetime",Clock)
+    values=dict(request_id=uuid4(),seller=code,expected_date=at.date(),
+                occurred_at=at,channel="telefonico",status="not_done",reason="No responde",
+                note="",follow_up=DAY,follow_up_at=at+timedelta(hours=20))
+    with pytest.raises(ValidationError):
+        recovery.Result(**dict(values,follow_up_at=at))
+    with pytest.raises(ValidationError):
+        recovery.Result(**dict(values,status="not_done",reason="Pedido tomado"))
+    body=recovery.Result(**values)
+    for _ in range(2):
+        assert recovery.record(seller,101,body)["saved"]
+    with closing(service()) as conn,conn.cursor() as cur:
+        cur.execute("""SELECT recorded_at,follow_up_at,received_at IS NOT NULL
+            FROM sales.recovery_contacts WHERE request_id=%s""",(str(body.request_id),))
+        assert cur.fetchall()==[(at,values["follow_up_at"],True)]
+    with pytest.raises(HTTPException) as conflict:
+        recovery.record(seller,101,recovery.Result(**dict(values,note="cambio")))
+    assert conflict.value.status_code==409
+    order=recovery.Result(**dict(values,request_id=uuid4(),status="done",reason="Pedido tomado",
+                                 follow_up=None,follow_up_at=None))
+    assert recovery.record(seller,101,order)["saved"]

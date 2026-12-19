@@ -136,3 +136,18 @@ export function clearContact(login:Login,entry:QueuedContact){
     return request
   })
 }
+
+// Separate namespace from visits and telephone corrections. Keep pending work
+// across reauthentication, scoped to both account and seller.
+import type {EventRow} from "./sales-recovery"
+const recoveryKey=(login:Login,seller:string)=>["recovery",login.uid,seller]
+export function recoveryQueue(login:Login,seller:string){
+  const key=recoveryKey(login,seller)
+  return run<EventRow[]>("visits",false,s=>s.getAll(IDBKeyRange.bound(key,[...key,[]])))
+}
+export function storeEvent(login:Login,row:EventRow,remove=false){
+  if(!sameLogin(login))throw Error("Sesión modificada")
+  const b=row.body
+  const key=[...recoveryKey(login,b.seller),b.occurred_at,b.request_id]
+  return run("visits",true,s=>remove?s.delete(key):s.add(row,key))
+}

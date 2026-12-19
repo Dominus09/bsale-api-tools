@@ -1,4 +1,4 @@
-export type Touch={day:string;channel:string;status:string;reason:string|null;note:string|null;follow_up:string|null}
+export type Touch={follow_up_at?:string|null;recorded_at?:string;day:string;channel:string;status:string;reason:string|null;note:string|null;follow_up:string|null}
 export type Case={id:number;name:string;rut:string|null;city:string|null;days:number|null;last:string|null;net:number|null;cadence:number|null;ordered:boolean;uncertain:boolean;contact:Touch|null}
 export type Recovery={seller:string;date:string;items:Case[];reached:string[];missed:string[];lost:number}
 export const bands=["Por recuperar","4–6 días","7–14 días","15–29 días","30–44 días","Perdidos · 45+","45–59 días","60–89 días","90+ días","Sin historial","OC hoy","Por confirmar"]
@@ -30,4 +30,22 @@ export function priority(r:Case,day:string){
   if(r.contact?.day===day)return 0
   if(r.cadence&&r.days!=null&&r.days<r.cadence)return 1
   return r.days!=null&&r.days>=45?3:2
+}
+
+export type EventRow={
+  client:number
+  body:{request_id:string;seller:string;expected_date:string;occurred_at:string;
+    status:"done"|"not_done";channel:string;reason:string;note:string;follow_up:string|null;follow_up_at:string|null}
+}
+export function due(row:Case,day:string,now:number,handled:boolean){
+  if(row.ordered||handled)return false
+  const c=row.contact
+  if(c?.follow_up_at)return Date.parse(c.follow_up_at)<=now
+  if(c?.follow_up)return c.follow_up<=day
+  return c?.day!==day
+}
+export function overlay(row:Case,pending:EventRow[]){
+  const b=pending.filter(e=>e.client===row.id).at(-1)?.body
+  if(!b||row.contact?.recorded_at&&Date.parse(row.contact.recorded_at)>Date.parse(b.occurred_at))return row
+  return {...row,contact:{...b,day:b.expected_date,recorded_at:b.occurred_at}}
 }

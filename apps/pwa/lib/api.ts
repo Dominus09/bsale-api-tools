@@ -1003,7 +1003,7 @@ export function startSalesToday(expectedDate: string) {
   return apiFetch<SalesToday>("/distribuidora/pwa/sales/start", { method: "POST", body: JSON.stringify({expected_date: expectedDate}), cache: "no-store" })
 }
 
-export function markSalesAttention(journeyId:number,clientId:number,date:string,status:SalesAttentionStatus,expected:SalesAttentionStatus|null,details?:{reason:string;note:string}){
+export function markSalesAttention(journeyId:number,clientId:number,date:string,status:SalesAttentionStatus,expected:SalesAttentionStatus|null,details?:{reason:string;note:string}|{occurred_at:string}){
   return apiFetch<SalesToday>(`/distribuidora/pwa/sales/journeys/${journeyId}/clients/${clientId}/attention`,{method:"PUT",cache:"no-store",body:JSON.stringify({expected_date:date,status,expected_status:expected,...details})})
 }
 export type SalesClientStats={decline:number|null;last_net:number|null;net_history:number|null;last_purchase:string|null;days_without_purchase:number|null;purchases_180d:number;purchases_30d:number;credits_30d:number;credit_net_30d:number|string|null;credit_gross_30d:number|string;net_30d:number|string|null;gross_30d:number|string}
