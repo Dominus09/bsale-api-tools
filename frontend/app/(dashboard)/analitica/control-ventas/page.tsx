@@ -3,7 +3,7 @@
 import {useEffect,useMemo,useState} from "react"
 import {getApiBaseUrl} from "@/lib/api-base"
 import {getAuthHeaders,getStoredCompanyId} from "@/lib/api"
-import {coverage,groups,issues,kinds,total,type Snapshot,type Row,type Kind} from "./model"
+import {coverage,groups,issues,kinds,total,quantities,type Snapshot,type Row,type Kind} from "./model"
 
 const num=(n:number)=>n.toLocaleString("es-CL",{maximumFractionDigits:2})
 const money=(n:number|null)=>n==null?"Sin dato":"$"+num(n)
@@ -15,7 +15,7 @@ const button="rounded-md border px-3 py-2 hover:bg-muted text-sm disabled:opacit
 const muted="text-sm text-muted-foreground"
 const warn="text-amber-700 dark:text-amber-300"
 const ok="text-emerald-700 dark:text-emerald-300"
-const types:Kind[]=[1,6,9]
+
 
 export default function SalesControl(){
   const [data,set]=useState<Snapshot>()
@@ -51,7 +51,7 @@ export default function SalesControl(){
   </main>
 }
 
-function Compare({values}:{values:ReturnType<typeof total>}){
+function Compare({values,all}:{values:ReturnType<typeof total>,all:boolean}){
   const [fields,set]=useState(["","",""])
   return <details className={panel}>
     <summary className="cursor-pointer font-semibold">Comparar con los totales de Bsale</summary>
@@ -59,7 +59,7 @@ function Compare({values}:{values:ReturnType<typeof total>}){
     <div className="grid gap-3 sm:grid-cols-3">
       {[values.docs,values.gross,values.net].map((n,i)=>{
         const diff=n==null||fields[i]===""?null:n-Number(fields[i])
-        return <label key={i}>{["Documentos","Bruto","Neto"][i]}
+        return <label key={i}>{[all?"N.º de ventas":"Documentos","Bruto","Neto"][i]}
           <input className={input+" w-full mt-1"} placeholder="Valor Bsale" inputMode="numeric" value={fields[i]} onChange={e=>{
             const value=e.target.value.replace(/[$.\s]/g,"")
             if((i===0?/^\d{0,15}$/:/^-?\d{0,15}$/).test(value))set(fields.map((s,index)=>index===i?value:s))
@@ -72,14 +72,17 @@ function Compare({values}:{values:ReturnType<typeof total>}){
 }
 
 function Report({data}:{data:Snapshot}){
-  const audit=useMemo(()=>coverage(data),[data])
+  const [commercial,change]=useState(true)
+  const types:Kind[]=commercial?[1,6,9,25]:[1,6,9]
+  const source=useMemo(()=>commercial?data.rows:data.rows.filter(r=>r.kind!==25),[data,commercial])
+  const audit=useMemo(()=>coverage({...data,rows:source}),[data,source])
   const [from,start]=useState(data.today.slice(0,8)+"01")
   const [to,end]=useState(data.today)
   const [kind,type]=useState("all")
   const [mode,view]=useState("month")
   const [limit,show]=useState(31)
   const valid=from>=data.start&&to<=data.today&&from<=to
-  const period=data.rows.filter(r=>r.day>=from&&r.day<=to)
+  const period=source.filter(r=>r.day>=from&&r.day<=to)
   const rows=period.filter(r=>kind==="all"||String(r.kind)===kind)
   const days=groups(rows)
   const bad=days.filter(d=>!d.ok&&d.key<data.today)
@@ -87,7 +90,11 @@ function Report({data}:{data:Snapshot}){
   const selected=mode==="month"?groups(rows,true):mode==="alerts"?alerts:days
   const values=total(rows,kind==="all")
   const sales=total(period.filter(r=>r.kind!==9))
-  const excluded=rows.reduce((n,r)=>n+r.stored-r.docs,0)
+  const units=quantities(rows,kind==="all")
+  const linked=rows.reduce((n,r)=>n+r.linked,0)
+  const reviewCount=rows.reduce((n,r)=>n+r.review,0)
+  const adjustments=rows.reduce((n,r)=>n+r.adjustments,0)
+  const excluded=rows.reduce((n,r)=>n+r.stored-r.docs,0)-linked-reviewCount
   function range(a:string,b:string,tab="month"){start(a);end(b);view(tab);show(31)}
   function review(){type("all");range(data.start,data.today,"alerts")}
   const drill=(key:string)=>range(days.filter(d=>d.key.startsWith(key)).at(-1)!.key,days.find(d=>d.key.startsWith(key))!.key,"day")
@@ -102,14 +109,17 @@ function Report({data}:{data:Snapshot}){
   return <>
     <section className={panel}>
       <div className="flex flex-wrap gap-3 items-center justify-between">
-        <div><p className={muted}>Histórico desde {date(data.start)} · Todos los tipos</p>
+        <div><p className={muted}>Histórico desde {date(data.start)} · {commercial?"Comercial con vales":"Tributario sin vales"}</p>
           <h2 className="text-lg font-semibold">{audit.through?"Cierre continuo hasta "+date(audit.through):"Sin cierre continuo"}</h2></div>
         <button className={button} onClick={review}><span className={audit.gaps.length?warn:ok}>{audit.gaps.length} días incompletos</span> · {audit.zeros.length} días con montos $0 →</button>
       </div>
-      <p className={muted}>{audit.closed.length-audit.gaps.length} de {audit.closed.length} días completos hasta ayer · Última revisión del cron {checkTime} (Chile) · Hoy {data.rows.some(r=>r.day===data.today&&issues(r).length)?"pendiente de cierre":"provisorio"}</p>
+      <p className={muted}>{audit.closed.length-audit.gaps.length} de {audit.closed.length} días completos hasta ayer · Última revisión del cron {checkTime} (Chile) · Hoy {source.some(r=>r.day===data.today&&issues(r).length)?"pendiente de cierre":"provisorio"}</p>
     </section>
     <section className={panel}>
       <div className="flex flex-wrap gap-3 items-end">
+        <label>Vista<select className={input} value={commercial?"sales":"tax"} onChange={e=>{change(e.target.value==="sales");type("all");show(31)}}>
+          <option value="sales">Comercial · incluye vales</option><option value="tax">Tributaria · sin vales</option>
+        </select></label>
         <label>Desde<input type="date" className={input} min={data.start} max={data.today} value={from} onChange={e=>{start(e.target.value);show(31)}}/></label>
         <label>Hasta<input type="date" className={input} min={data.start} max={data.today} value={to} onChange={e=>{end(e.target.value);show(31)}}/></label>
         <label>Documento<select className={input} value={kind} onChange={e=>type(e.target.value)}><option value="all">Todos · restar NC</option>
@@ -120,21 +130,22 @@ function Report({data}:{data:Snapshot}){
       </div>
       {!valid?<p role="alert">Elige fechas desde {date(data.start)} hasta hoy, en orden.</p>:<>
         <p className={bad.length||to===data.today?warn:ok}>{bad.length||to===data.today?"Cifras provisionales · "+bad.length+" días anteriores sin cierre"+(to===data.today?" · Incluye hoy":""):"Período completo"} · {days.filter(d=>d.ok&&!d.docs&&d.key<data.today).length} días cerrados sin documentos vigentes</p>
-        <div className="grid gap-3 sm:grid-cols-3">
-          {[["Documentos vigentes",num(values.docs)],["Total bruto",money(values.gross)],["Total neto",money(values.net)]].map(([title,value])=><div key={title} className="rounded-lg bg-muted/60 p-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[[kind==="all"?"N.º de ventas":"Documentos vigentes",num(kind==="all"?sales.docs:values.docs)],["Unidades",units==null?"Por confirmar":num(units)],["Total bruto",money(values.gross)],["Total neto",money(values.net)]].map(([title,value])=><div key={title} className="rounded-lg bg-muted/60 p-4">
             <p className={muted}>{title}</p><strong className="text-xl lg:text-2xl">{value}</strong>
           </div>)}
         </div>
-        <p className={muted}>Por fecha de emisión, ambos días incluidos. {kind==="all"?"Cada NC cuenta como documento y se resta una vez de los montos.":"Montos del tipo seleccionado sin cambiar el signo."} {excluded} no vigentes excluidos. Neto informado por Bsale.</p>
+        <p className={muted}>Por fecha de emisión, ambos días incluidos. {kind==="all"?"El número de ventas excluye las NC. Se descuenta su monto una sola vez.":"Montos del tipo seleccionado sin cambiar el signo."} {excluded} no vigentes excluidos. Neto informado por Bsale.</p>
+        <p className={muted}>{values.docs} documentos considerados · {adjustments} NC de precio o texto sin movimiento de unidades{commercial&&(" · "+linked+" vales vinculados excluidos · "+reviewCount+" vales por revisar")}</p>
       </>}
     </section>
     {valid&&<>
-      <Compare key={from+to+kind} values={values}/>
+      <Compare key={from+to+kind+commercial} all={kind==="all"} values={{...values,docs:kind==="all"?sales.docs:values.docs}}/>
       {kind==="all"&&<section className={panel}>
         <h2 className="font-semibold">Desglose del período</h2>
         <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right">
           <thead className={muted}><tr><th className="text-left py-2">Tipo</th><th>Documentos</th><th>Bruto</th><th>Neto</th></tr></thead>
-          <tbody>{[...[1,6].map(k=>[kinds[k as Kind],total(period.filter(r=>r.kind===k))] as const),["Ventas antes de NC",sales] as const,["Notas de crédito (restar)",total(period.filter(r=>r.kind===9),false)] as const,["Después de NC",values] as const].map(([name,v])=>
+          <tbody>{[...types.filter(k=>k!==9).map(k=>[kinds[k as Kind],total(period.filter(r=>r.kind===k))] as const),["Ventas antes de NC",sales] as const,["Notas de crédito (restar)",total(period.filter(r=>r.kind===9),false)] as const,["Después de NC",values] as const].map(([name,v])=>
             <tr key={name} className={"border-t "+(v===values?"font-bold":v===sales?"font-semibold":"")}><td className="py-2 pr-6 text-left">{name}</td><td>{num(v.docs)}</td><td className="pl-6">{money(v.gross)}</td><td className="pl-6">{money(v.net)}</td></tr>)}</tbody>
         </table></div>
       </section>}

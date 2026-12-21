@@ -1,4 +1,4 @@
-export const kinds = {1:"Boletas",6:"Facturas",9:"Notas de crédito"}
+export const kinds = {1:"Boletas",6:"Facturas",9:"Notas de crédito",25:"Vale venta"}
 export type Kind = keyof typeof kinds
 export type Row = {
   day:string
@@ -6,6 +6,12 @@ export type Row = {
   status:string|null
   checked:string|null
   expected:number|null
+  pending_numbers:(number|null)[]|null
+  units:number
+  unknown_units:number
+  adjustments:number
+  linked:number
+  review:number
   stored:number
   docs:number
   gross:number|null
@@ -22,6 +28,9 @@ export function issues(r:Row){
   else if(r.status!=="complete") errors.push(r.status==="blocked"?"Bloqueado":r.status==="loading"?"En carga":"Pendiente")
   if(r.expected!=null&&r.expected!==r.stored) errors.push(r.stored+" de "+r.expected+" documentos")
   if(r.status==="complete"&&(r.expected!==r.listed||r.mismatch)) errors.push("Diferencia con listado Bsale")
+  if(r.review) errors.push(r.review+" vales por revisar, excluidos")
+  if(r.unknown_units) errors.push(r.unknown_units+" documentos sin unidades confirmadas")
+  if(r.pending_numbers?.length) errors.push("Folios pendientes · "+r.pending_numbers.map(n=>n??"sin folio").join(", "))
   if(r.incomplete) errors.push("Detalle incompleto")
   if(r.net==null||r.gross==null) errors.push("Falta monto")
   return errors
@@ -52,4 +61,9 @@ export function coverage(data:Snapshot){
   const through=closed.find(g=>g.ok&&(!firstGap||g.key<firstGap.key))
   const latest=data.rows.map(r=>r.checked?Date.parse(r.checked):0).reduce((a,b)=>Math.max(a,b),0)
   return {through:through?.key,latest,closed,gaps:closed.filter(g=>!g.ok),zeros:closed.filter(g=>g.zero)}
+}
+
+export function quantities(rows:Row[],signed=true){
+  if(!rows.length||rows.some(r=>r.unknown_units||r.units==null||r.incomplete))return null
+  return rows.reduce((a,r)=>a+(signed&&r.kind===9?-1:1)*r.units,0)
 }

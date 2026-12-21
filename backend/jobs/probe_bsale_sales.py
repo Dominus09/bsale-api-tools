@@ -134,7 +134,7 @@ def get_bundle(client,day,kind,expected):
     fetched_at=utc_now()
     if parse_header(header,day=day,document_type=kind)!=expected:
         raise SnapshotValidationError("Header changed since inventory")
-    typed=build_header(spec,doc_id,header,frozenset(TYPES))
+    typed=build_header(spec,doc_id,header,frozenset((*TYPES,25)))
     children={}
     for name,child_spec in child_specs.items():
         check_child_link(header,name,doc_id)

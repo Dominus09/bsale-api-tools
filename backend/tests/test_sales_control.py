@@ -1,5 +1,6 @@
 """Synthetic inventory. Opt into an isolated local PostgreSQL cluster only."""
 import os
+from pathlib import Path
 from contextlib import closing
 from datetime import date
 from unittest.mock import Mock
@@ -56,15 +57,39 @@ def test_inventory_and_missing_days(monkeypatch):
               (1,10,true,'complete',0,119,7),(1,11,true,'complete',1,300,7),
               (9,15,true,'complete',0,0,7),(1,99,false,'error',0,119,7);
         """)
+        cur.execute("""ALTER TABLE bsale_raw.documents ADD COLUMN version_hash text DEFAULT 'test';
+            CREATE TABLE bsale_raw.document_details(company_id int,document_id int,bsale_id int,
+                related_detail_id int,quantity numeric);
+            INSERT INTO bsale_raw.document_details VALUES (3,10,101,0,20),(3,15,102,101,10);""")
+        migration=(Path(__file__).parents[1]/"sql/083_sales_commercial.sql").read_text()
+        cur.execute(migration)
+        cur.execute(migration)
         rows=sc.snapshot(conn,date(2025,1,3))["rows"]
-        assert len(rows)==9
+        assert len(rows)==12
         assert rows[1]["net"] is None and rows[1]["incomplete"]==1
-        assert all(r["status"] is None for r in rows[3:6])
-        bill,empty,credit=rows[-3:]
+        assert all(r["status"] is None for r in rows[4:8])
+        bill,empty,credit=rows[-4:-1]
         assert (bill["docs"],bill["gross"],bill["net"],bill["stored"],bill["mismatch"])==(1,119,100,2,0)
         assert empty["status"]=="complete" and empty["docs"]==0 and credit["zeros"]==[35]
+        assert credit["unknown_units"]==1 and credit["pending_numbers"]==[35] and bill["units"]==20
+        cur.execute("""INSERT INTO bsale_raw.sales_nc_flags VALUES (3,1,15,'test',true,false);
+            INSERT INTO bsale_raw.documents VALUES
+              (3,1,'2025-01-02',25,20,40,0,119,true,7,'{"netAmount":100}',NULL,'test'),
+              (3,1,'2025-01-02',25,21,41,0,119,true,7,'{"netAmount":100}',NULL,'test');
+            INSERT INTO bsale_raw.document_details VALUES (3,20,201,0,20),(3,21,202,0,20),(3,16,301,201,20);""")
+        result=sc.snapshot(conn,date(2025,1,3))["rows"]
+        assert result[-2]["adjustments"]==1 and result[-2]["units"]==0
+        assert result[-5]["docs"]==1 and result[-5]["linked"]==1 and result[-5]["gross"]==119
+        cur.execute("UPDATE bsale_raw.document_details SET quantity=1 WHERE document_id=16")
+        assert sc.snapshot(conn,date(2025,1,3))["rows"][-5]["review"]==1
+        cur.execute("UPDATE bsale_raw.document_details SET related_detail_id=999 WHERE document_id IN (16,20)")
+        assert sc.snapshot(conn,date(2025,1,3))["rows"][-5]["review"]==1
+        cur.execute("UPDATE bsale_raw.documents SET state=1 WHERE bsale_id=16")
+        cur.execute("UPDATE bsale_raw.sales_nc_flags SET price_adjustment=false")
+        result=sc.snapshot(conn,date(2025,1,3))["rows"]
+        assert result[-5]["docs"]==2 and result[-2]["units"]==10
         cur.execute("UPDATE bsale_raw.sales_sync_documents SET document_id=50 WHERE document_id=10")
-        assert sc.snapshot(conn,date(2025,1,3))["rows"][-3]["mismatch"]==1
+        assert sc.snapshot(conn,date(2025,1,3))["rows"][-4]["mismatch"]==1
         conn.commit()
     app = FastAPI()
     app.include_router(sc.router)
@@ -79,5 +104,5 @@ def test_inventory_and_missing_days(monkeypatch):
     response = client.get("/analytics/sales-control")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"
-    assert response.json()["rows"][-3]["net"] == 100
+    assert response.json()["rows"][-4]["net"] == 100
     assert check.call_args.args[1] == 7 and check.call_args.kwargs == {"seller":False}

@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import date, timedelta
 
 from backend.db import get_connection
+from backend.services.bsale_raw.commercial_sync import supplement
 from backend.jobs.audit_bsale_sales import source_company
 from backend.services.bsale_raw.core.client import build_company_client
 from backend.services.bsale_raw.core.rate_limit import (
@@ -124,7 +125,9 @@ def main(argv=None):
                                               connect_timeout=5, read_timeout=20, max_attempts=2)
                 with closing(client.session):
                     try:
-                        return tick(conn, CronBudget(client, bucket), now)
+                        budget = CronBudget(client, bucket)
+                        fiscal = tick(conn, budget, now)
+                        return fiscal | supplement(conn, budget, now)
                     finally:
                         stats = client.session.stats
                         print(f"BC | HTTP={stats.requests} | 429={stats.http_429} | 5xx={stats.http_5xx}")
