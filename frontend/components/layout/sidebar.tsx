@@ -246,6 +246,7 @@ function buildNavSectionsForRole(
 
   const commercial: NavItem[] = []
   if (v2Company) {
+    if (management) commercial.push({ href: "/analitica/control-ventas", label: "Control de ventas Bsale", icon: CalendarDays })
     if (management) commercial.push({ href: "/analitica-v2/costos", label: "Control de costos", icon: CircleDollarSign })
     if (marginViewer) commercial.push({ href: "/analitica-v2/margenes", label: "Análisis de márgenes", icon: TrendingUp })
     if (marginViewer) commercial.push({ href: "/analitica-v2/packs", label: "Rentabilidad de packs", icon: Boxes })

@@ -37,6 +37,7 @@ from backend.routers import distribuidora_seguimiento_entregas
 from backend.routers import distribuidora_cuadraturas
 from backend.routers import distribuidora_clients
 from backend.routers import commercial_analytics
+from backend.routers import sales_control
 from backend.routers import returns_analytics
 from backend.routers import distribuidora_planning
 from backend.routers import distribuidora_route_picking
@@ -180,6 +181,7 @@ app.include_router(distribuidora_cuadraturas.router)
 app.include_router(distribuidora_planning.router)
 app.include_router(distribuidora_clients.router)
 app.include_router(commercial_analytics.router)
+app.include_router(sales_control.router)
 app.include_router(returns_analytics.router)
 app.include_router(distribuidora_route_planning.router)
 app.include_router(distribuidora_route_picking.router)

@@ -1,0 +1,162 @@
+"use client"
+
+import {useEffect,useMemo,useState} from "react"
+import {getApiBaseUrl} from "@/lib/api-base"
+import {getAuthHeaders,getStoredCompanyId} from "@/lib/api"
+import {coverage,groups,issues,kinds,total,type Snapshot,type Row,type Kind} from "./model"
+
+const num=(n:number)=>n.toLocaleString("es-CL",{maximumFractionDigits:2})
+const money=(n:number|null)=>n==null?"Sin dato":"$"+num(n)
+const date=(d:string)=>d.split("-").reverse().join("/")
+const monthName=(m:string)=>new Date(m+"-01T12:00Z").toLocaleDateString("es-CL",{month:"long",year:"numeric"})
+const panel="rounded-xl border bg-card p-4 space-y-3 min-w-0"
+const input="block bg-background rounded-md border px-3 py-2 min-h-10 text-sm max-w-full"
+const button="rounded-md border px-3 py-2 hover:bg-muted text-sm disabled:opacity-50"
+const muted="text-sm text-muted-foreground"
+const warn="text-amber-700 dark:text-amber-300"
+const ok="text-emerald-700 dark:text-emerald-300"
+const types:Kind[]=[1,6,9]
+
+export default function SalesControl(){
+  const [data,set]=useState<Snapshot>()
+  const [error,fail]=useState("")
+  const [revision,reload]=useState(0)
+  const [busy,loading]=useState(true)
+  useEffect(()=>{
+    const ctrl=new AbortController()
+    async function load(){
+      loading(true)
+      fail("")
+      try{
+        if(getStoredCompanyId()!==3) throw Error("Selecciona la empresa de Bodega Central para consultar estas ventas.")
+        const res=await fetch(getApiBaseUrl()+"/analytics/sales-control",{cache:"no-store",headers:getAuthHeaders(),signal:ctrl.signal})
+        if(!res.ok)throw Error(res.status===403?"Requiere acceso de gerencia a Bodega Central.":"No se pudo consultar la sincronización. Vuelve a intentar.")
+        const result:Snapshot=await res.json()
+        if(!ctrl.signal.aborted)set(result)
+      }catch(e){
+        if(!ctrl.signal.aborted){set(undefined);fail(e instanceof Error?e.message:"Error de conexión")}
+      }finally{if(!ctrl.signal.aborted)loading(false)}
+    }
+    void load()
+    return ()=>ctrl.abort()
+  },[revision])
+  return <main className="mx-auto w-full max-w-7xl space-y-4 p-4 md:p-6 text-sm tabular-nums">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div><div className={muted}>Inteligencia comercial · Bodega Central</div>
+      <h1 className="text-2xl font-bold tracking-tight">Control de ventas Bsale</h1></div>
+      <button className={button} disabled={busy} onClick={()=>reload(n=>n+1)}>{busy?"Consultando…":"Actualizar"}</button>
+    </div>
+    {error&&<p role="alert">{error}</p>}
+    {data&&<Report key={data.today} data={data}/>}
+  </main>
+}
+
+function Compare({values}:{values:ReturnType<typeof total>}){
+  const [fields,set]=useState(["","",""])
+  return <details className={panel}>
+    <summary className="cursor-pointer font-semibold">Comparar con los totales de Bsale</summary>
+    <p className={muted}>Ingresa los valores del mismo período y tipo, en pesos sin decimales. Diferencia = ERP menos Bsale. Los datos se borran al cambiar el filtro.</p>
+    <div className="grid gap-3 sm:grid-cols-3">
+      {[values.docs,values.gross,values.net].map((n,i)=>{
+        const diff=n==null||fields[i]===""?null:n-Number(fields[i])
+        return <label key={i}>{["Documentos","Bruto","Neto"][i]}
+          <input className={input+" w-full mt-1"} placeholder="Valor Bsale" inputMode="numeric" value={fields[i]} onChange={e=>{
+            const value=e.target.value.replace(/[$.\s]/g,"")
+            if((i===0?/^\d{0,15}$/:/^-?\d{0,15}$/).test(value))set(fields.map((s,index)=>index===i?value:s))
+          }}/>
+          {diff!=null&&Number.isFinite(diff)&&<b className={diff===0?ok:warn}>{diff===0?"Coincide":"Diferencia "+(i===0?num(diff):money(diff))}</b>}
+        </label>
+      })}
+    </div>
+  </details>
+}
+
+function Report({data}:{data:Snapshot}){
+  const audit=useMemo(()=>coverage(data),[data])
+  const [from,start]=useState(data.today.slice(0,8)+"01")
+  const [to,end]=useState(data.today)
+  const [kind,type]=useState("all")
+  const [mode,view]=useState("month")
+  const [limit,show]=useState(31)
+  const valid=from>=data.start&&to<=data.today&&from<=to
+  const period=data.rows.filter(r=>r.day>=from&&r.day<=to)
+  const rows=period.filter(r=>kind==="all"||String(r.kind)===kind)
+  const days=groups(rows)
+  const bad=days.filter(d=>!d.ok&&d.key<data.today)
+  const alerts=days.filter(d=>!d.ok||d.zero)
+  const selected=mode==="month"?groups(rows,true):mode==="alerts"?alerts:days
+  const values=total(rows,kind==="all")
+  const sales=total(period.filter(r=>r.kind!==9))
+  const excluded=rows.reduce((n,r)=>n+r.stored-r.docs,0)
+  function range(a:string,b:string,tab="month"){start(a);end(b);view(tab);show(31)}
+  function review(){type("all");range(data.start,data.today,"alerts")}
+  const drill=(key:string)=>range(days.filter(d=>d.key.startsWith(key)).at(-1)!.key,days.find(d=>d.key.startsWith(key))!.key,"day")
+  function info(items:Row[]){
+    return items.map(r=>{
+      const notes=issues(r)
+      if(r.zeros?.length)notes.push("Total $0 · "+r.zeros.map(n=>n==null?"sin folio":"N.º "+n).join(", "))
+      return notes.length?<div className={warn} key={r.kind}>{kinds[r.kind]} · {notes.join(" · ")}</div>:null
+    })
+  }
+  const checkTime=audit.latest?new Date(audit.latest).toLocaleString("es-CL",{timeZone:"America/Santiago",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}):"Sin registro"
+  return <>
+    <section className={panel}>
+      <div className="flex flex-wrap gap-3 items-center justify-between">
+        <div><p className={muted}>Histórico desde {date(data.start)} · Todos los tipos</p>
+          <h2 className="text-lg font-semibold">{audit.through?"Cierre continuo hasta "+date(audit.through):"Sin cierre continuo"}</h2></div>
+        <button className={button} onClick={review}><span className={audit.gaps.length?warn:ok}>{audit.gaps.length} días incompletos</span> · {audit.zeros.length} días con montos $0 →</button>
+      </div>
+      <p className={muted}>{audit.closed.length-audit.gaps.length} de {audit.closed.length} días completos hasta ayer · Última revisión del cron {checkTime} (Chile) · Hoy {data.rows.some(r=>r.day===data.today&&issues(r).length)?"pendiente de cierre":"provisorio"}</p>
+    </section>
+    <section className={panel}>
+      <div className="flex flex-wrap gap-3 items-end">
+        <label>Desde<input type="date" className={input} min={data.start} max={data.today} value={from} onChange={e=>{start(e.target.value);show(31)}}/></label>
+        <label>Hasta<input type="date" className={input} min={data.start} max={data.today} value={to} onChange={e=>{end(e.target.value);show(31)}}/></label>
+        <label>Documento<select className={input} value={kind} onChange={e=>type(e.target.value)}><option value="all">Todos · restar NC</option>
+          {types.map(k=><option key={k} value={k}>{kinds[k]}</option>)}</select></label>
+        <button className={button} onClick={()=>range(data.today.slice(0,8)+"01",data.today,"day")}>Este mes</button>
+        {Array.from(new Set(data.rows.map(r=>r.day.slice(0,4)))).map(y=><button className={button} key={y} onClick={()=>range(y+"-01-01",y===data.today.slice(0,4)?data.today:y+"-12-31")}>{y}</button>)}
+        <button className={button} onClick={()=>range(data.start,data.today)}>Todo</button>
+      </div>
+      {!valid?<p role="alert">Elige fechas desde {date(data.start)} hasta hoy, en orden.</p>:<>
+        <p className={bad.length||to===data.today?warn:ok}>{bad.length||to===data.today?"Cifras provisionales · "+bad.length+" días anteriores sin cierre"+(to===data.today?" · Incluye hoy":""):"Período completo"} · {days.filter(d=>d.ok&&!d.docs&&d.key<data.today).length} días cerrados sin documentos vigentes</p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {[["Documentos vigentes",num(values.docs)],["Total bruto",money(values.gross)],["Total neto",money(values.net)]].map(([title,value])=><div key={title} className="rounded-lg bg-muted/60 p-4">
+            <p className={muted}>{title}</p><strong className="text-xl lg:text-2xl">{value}</strong>
+          </div>)}
+        </div>
+        <p className={muted}>Por fecha de emisión, ambos días incluidos. {kind==="all"?"Cada NC cuenta como documento y se resta una vez de los montos.":"Montos del tipo seleccionado sin cambiar el signo."} {excluded} no vigentes excluidos. Neto informado por Bsale.</p>
+      </>}
+    </section>
+    {valid&&<>
+      <Compare key={from+to+kind} values={values}/>
+      {kind==="all"&&<section className={panel}>
+        <h2 className="font-semibold">Desglose del período</h2>
+        <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right">
+          <thead className={muted}><tr><th className="text-left py-2">Tipo</th><th>Documentos</th><th>Bruto</th><th>Neto</th></tr></thead>
+          <tbody>{[...[1,6].map(k=>[kinds[k as Kind],total(period.filter(r=>r.kind===k))] as const),["Ventas antes de NC",sales] as const,["Notas de crédito (restar)",total(period.filter(r=>r.kind===9),false)] as const,["Después de NC",values] as const].map(([name,v])=>
+            <tr key={name} className={"border-t "+(v===values?"font-bold":v===sales?"font-semibold":"")}><td className="py-2 pr-6 text-left">{name}</td><td>{num(v.docs)}</td><td className="pl-6">{money(v.gross)}</td><td className="pl-6">{money(v.net)}</td></tr>)}</tbody>
+        </table></div>
+      </section>}
+      <section className={panel}>
+        <div className="flex flex-wrap gap-2">{[["month","Por mes"],["day","Por día"],["alerts","Revisar ("+alerts.length+")"]].map(([k,title])=>
+          <button key={k} aria-pressed={mode===k} className={button+(mode===k?" bg-primary text-primary-foreground hover:bg-primary/90":"")} onClick={()=>{view(k);show(31)}}>{title}</button>)}</div>
+        {!selected.length?<p className={ok}>Sin incidencias en este filtro.</p>:<div className="overflow-x-auto"><table className="w-full text-right whitespace-nowrap">
+          <thead className={muted}><tr><th className="text-left py-2">Emisión</th><th className="text-left">Estado</th><th>Docs.</th><th>Bruto</th><th>Neto</th></tr></thead>
+          <tbody>{selected.slice(0,limit).map(g=>{
+            const v=kind==="9"?total(g.items,false):g
+            const provisional=g.items.some(r=>r.day===data.today)
+            return <tr className="border-t" key={g.key}>
+              <td className="text-left py-3 pr-4">{mode==="month"?<button className="underline underline-offset-4" onClick={()=>drill(g.key)}>{monthName(g.key)} ›</button>:date(g.key)}</td>
+              <td className="text-left pr-4">
+                <span className={!g.ok||g.zero||provisional?warn:ok}>{!g.ok?(g.key===data.today?"Hoy · sin cierre":"Incompleto"):provisional?"Provisorio":g.zero?"Revisar $0":!g.docs?"Sin movimiento":"Completo"}</span>
+                {mode!=="month"&&info(g.items)}
+              </td><td>{num(v.docs)}</td><td className="pl-6">{money(v.gross)}</td><td className="pl-6">{money(v.net)}</td>
+            </tr>
+          })}</tbody>
+        </table></div>}
+        {selected.length>limit&&<button className={button} onClick={()=>show(limit+31)}>Ver 31 días más</button>}
+      </section>
+    </>}
+  </>
+}
