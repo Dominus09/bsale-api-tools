@@ -20,3 +20,12 @@ assert.equal(result.gaps.length,1)
 assert.equal(result.zeros[0].key,"2025-01-03")
 assert.equal(groups(rows,true)[0].net,360)
 console.log("PASS coverage, gaps, empty dates, warnings, gross, net and credit notes")
+const {quantities}=await import("../app/(dashboard)/analitica/control-ventas/model.ts")
+const voucher={...one,kind:25,units:7}
+const sale={...one,units:15}
+const price={...nc,units:0,adjustments:1}
+assert.equal(quantities([voucher,sale,price]),22)
+assert.equal(quantities([voucher,sale,{...nc,units:5}]),17)
+assert.equal(quantities([sale,{...nc,unknown_units:1}]),null)
+assert.equal(total([voucher,sale,price]).gross,228)
+assert.ok(issues({...voucher,review:1}).length)

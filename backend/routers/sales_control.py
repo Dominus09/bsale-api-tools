@@ -16,22 +16,45 @@ START = date(2025, 1, 1)
 SQL = """
 WITH slots AS (
     SELECT %s::date + n AS day, kind
-    FROM generate_series(0, %s::date - %s::date) n CROSS JOIN (VALUES (1),(6),(9)) k(kind)
-), raw AS (
-    SELECT emission_date AS day, document_type_id AS kind, bsale_id, number, state,
+    FROM generate_series(0, %s::date - %s::date) n CROSS JOIN (VALUES (1),(6),(9),(25)) k(kind)
+), source AS (
+    SELECT emission_date AS day, document_type_id AS kind, bsale_id, number, state, version_hash,
            total_amount AS gross, details_complete, client_id,
            CASE WHEN payload->>'netAmount' ~ '^-?[0-9]+([.][0-9]+)?$'
                 THEN (payload->>'netAmount')::numeric END AS net
     FROM bsale_raw.documents
-    WHERE company_id=3 AND office_id=1 AND document_type_id IN (1,6,9)
+    WHERE company_id=3 AND office_id=1 AND document_type_id IN (1,6,9,25)
       AND emission_date BETWEEN %s AND %s AND missing_since IS NULL
+),
+raw AS (
+    SELECT d.*, v.disposition,
+           d.state=0 AND (kind<>25 OR v.disposition='sale') AS counted,
+           CASE WHEN kind=9 AND (n.price_adjustment OR n.edit_texts) THEN 0
+                WHEN kind=9 AND n.price_adjustment IS NULL THEN NULL
+                ELSE l.units END AS units,
+           kind=9 AND (n.price_adjustment OR n.edit_texts) AS corrected
+    FROM source d
+    LEFT JOIN bsale_raw.bc_voucher_status v ON kind=25 AND v.bsale_id=d.bsale_id
+    LEFT JOIN bsale_raw.sales_nc_flags n ON kind=9 AND n.company_id=3 AND n.office_id=1
+        AND n.document_id=d.bsale_id AND n.version_hash=d.version_hash
+    LEFT JOIN LATERAL (
+        SELECT CASE WHEN count(*)=count(quantity) THEN sum(quantity) END AS units
+        FROM bsale_raw.document_details WHERE company_id=3 AND document_id=d.bsale_id
+    ) l ON true
 ), amounts AS (
-    SELECT day,kind,count(*) AS stored,count(*) FILTER (WHERE state=0) AS docs,
-           sum(gross) FILTER (WHERE state=0) AS gross, sum(net) FILTER (WHERE state=0) AS net,
-           count(*) FILTER (WHERE state=0 AND net IS NULL) AS missing_net,
-           count(*) FILTER (WHERE state=0 AND gross IS NULL) AS missing_gross,
+    SELECT day,kind,count(*) AS stored,count(*) FILTER (WHERE counted) AS docs,
+           sum(units) FILTER (WHERE counted) AS units,
+           count(*) FILTER (WHERE counted AND units IS NULL) AS unknown_units,
+           count(*) FILTER (WHERE counted AND corrected) AS adjustments,
+           count(*) FILTER (WHERE disposition='linked') AS linked,
+           count(*) FILTER (WHERE disposition='review') AS review,
+           sum(gross) FILTER (WHERE counted) AS gross, sum(net) FILTER (WHERE counted) AS net,
+           count(*) FILTER (WHERE counted AND net IS NULL) AS missing_net,
+           count(*) FILTER (WHERE counted AND gross IS NULL) AS missing_gross,
            count(*) FILTER (WHERE details_complete IS NOT TRUE) AS incomplete,
-           array_agg(number ORDER BY number) FILTER (WHERE state=0 AND gross=0) AS zeros
+           array_agg(number ORDER BY number) FILTER (WHERE disposition='review'
+               OR (counted AND units IS NULL)) AS pending_numbers,
+           array_agg(number ORDER BY number) FILTER (WHERE counted AND gross=0) AS zeros
     FROM raw GROUP BY day,kind
 ), audit AS (
     SELECT w.id,count(*) AS listed,
@@ -42,7 +65,7 @@ WITH slots AS (
     FROM bsale_raw.sales_sync_windows w
     JOIN bsale_raw.sales_sync_documents q ON q.window_id=w.id AND q.active
     LEFT JOIN raw r ON r.day=w.emission_date AND r.kind=w.document_type_id AND r.bsale_id=q.document_id
-    WHERE w.company_id=3 AND w.office_id=1 AND w.document_type_id IN (1,6,9)
+    WHERE w.company_id=3 AND w.office_id=1 AND w.document_type_id IN (1,6,9,25)
       AND w.emission_date BETWEEN %s AND %s GROUP BY w.id
 )
 SELECT s.day,s.kind,w.status,w.expected_count AS expected,
@@ -50,7 +73,9 @@ SELECT s.day,s.kind,w.status,w.expected_count AS expected,
        COALESCE(a.stored,0) AS stored,COALESCE(a.docs,0) AS docs,
        CASE WHEN a.missing_gross>0 THEN NULL ELSE COALESCE(a.gross,0) END AS gross,
        CASE WHEN a.missing_net>0 THEN NULL ELSE COALESCE(a.net,0) END AS net,
-       a.zeros,COALESCE(a.incomplete,0) AS incomplete,
+       COALESCE(a.units,0) AS units,COALESCE(a.unknown_units,0) AS unknown_units,
+       COALESCE(a.linked,0) AS linked,COALESCE(a.review,0) AS review,
+       COALESCE(a.adjustments,0) AS adjustments,a.pending_numbers,a.zeros,COALESCE(a.incomplete,0) AS incomplete,
        COALESCE(t.listed,0) AS listed, COALESCE(t.mismatch,0) AS mismatch
 FROM slots s LEFT JOIN amounts a USING(day,kind)
 LEFT JOIN bsale_raw.sales_sync_windows w ON w.company_id=3 AND w.office_id=1

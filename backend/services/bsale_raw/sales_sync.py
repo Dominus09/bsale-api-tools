@@ -153,7 +153,7 @@ def prepare_window(conn,day,kind,headers,refresh=False):
         return wid
 
 
-def claim(conn,day,exclude_ids=()):
+def claim(conn,day,exclude_ids=(),kinds=TYPES):
     with transaction(conn) as cur:
         cur.execute("""SELECT q.window_id,w.document_type_id,q.document_id,q.expected_state,
                 q.expected_client_id,q.expected_amount
@@ -163,7 +163,7 @@ def claim(conn,day,exclude_ids=()):
             AND (q.retry_at IS NULL OR q.retry_at<=clock_timestamp())
             AND NOT (q.document_id=ANY(%s::bigint[]))
             ORDER BY q.attempts,w.document_type_id,q.document_id
-            LIMIT 1 FOR UPDATE OF q""",(COMPANY,OFFICE,day,list(TYPES),list(exclude_ids)))
+            LIMIT 1 FOR UPDATE OF q""",(COMPANY,OFFICE,day,list(kinds),list(exclude_ids)))
         row=cur.fetchone()
         if row is None:
             return None
@@ -251,7 +251,7 @@ def save_bundle(conn,wid,kind,expected,day,bundle,tax_rows):
     # No OC change log or stock refresh. Sales version log above includes taxes.
 
 
-def status_rows(conn,day):
+def status_rows(conn,day,kinds=TYPES):
     with transaction(conn) as cur:
         cur.execute("""SELECT w.document_type_id,w.status,w.expected_count,
             count(q.document_id) FILTER(WHERE q.status='complete'),
@@ -261,7 +261,7 @@ def status_rows(conn,day):
             FROM bsale_raw.sales_sync_windows w LEFT JOIN bsale_raw.sales_sync_documents q
             ON q.window_id=w.id AND q.active
             WHERE w.company_id=%s AND w.office_id=%s AND w.emission_date=%s AND w.document_type_id=ANY(%s)
-            GROUP BY w.id ORDER BY w.document_type_id""",(COMPANY,OFFICE,day,list(TYPES)))
+            GROUP BY w.id ORDER BY w.document_type_id""",(COMPANY,OFFICE,day,list(kinds)))
         keys=("kind","status","expected","complete","pending","processing","errors","last_error")
         return [dict(zip(keys,r)) for r in cur.fetchall()]
 
@@ -367,7 +367,7 @@ def process_day(conn,client,day,max_documents=25,refresh=False,*,emit=None):
         return _process_day_locked(conn,client,day,max_documents,refresh,emit=emit)
 
 
-def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=None,drain_day=False,provisional=False):
+def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=None,drain_day=False,provisional=False,kinds=TYPES):
     """Internal worker. Caller MUST hold company_worker on this connection.
 
     The pilot retains a hard per-call document cap. The range runner may drain
@@ -381,7 +381,7 @@ def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=No
     manifests={}
     if emit:
         emit(f"{day} | INVENTARIO API")
-    for kind in TYPES:
+    for kind in kinds:
         headers,_=inventory(client,day,kind)
         wid=prepare_window(conn,day,kind,headers,refresh)
         manifests[kind]=(wid,headers)
@@ -395,7 +395,7 @@ def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=No
         # Do not claim a document if the run-wide budget is already exhausted.
         if not getattr(client,"can_continue",True):
             break
-        task=claim(conn,day,seen)
+        task=claim(conn,day,seen,kinds)
         if task is None:
             break
         wid,kind,expected=task
@@ -415,16 +415,16 @@ def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=No
             if emit:
                 emit(f"{day} | DOC {expected.id} | PENDIENTE | {error_label(exc)}")
             if isinstance(exc,BudgetExceeded) or getattr(exc,"status",None) in (401,403,429):
-                return status_rows(conn,day)
+                return status_rows(conn,day,kinds)
         else:
             if emit:
                 emit(f"{day} | DOC {expected.id} | GUARDADO")
     if provisional:
         # An intraday snapshot must never certify an open date.
-        return status_rows(conn,day)
+        return status_rows(conn,day,kinds)
     if emit:
         emit(f"{day} | CONCILIACION FINAL")
-    for row in status_rows(conn,day):
+    for row in status_rows(conn,day,kinds):
         kind=row["kind"]
         if row["complete"]!=row["expected"] or row["pending"] or row["processing"] or row["errors"]:
             continue
@@ -437,4 +437,4 @@ def _process_day_locked(conn,client,day,max_documents=25,refresh=False,*,emit=No
             prepare_window(conn,day,kind,latest)
             continue
         finish_window(conn,wid,day,kind,latest)
-    return status_rows(conn,day)
+    return status_rows(conn,day,kinds)

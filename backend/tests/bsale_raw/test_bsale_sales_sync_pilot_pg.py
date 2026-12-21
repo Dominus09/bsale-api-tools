@@ -58,7 +58,7 @@ def fake_bundle(kind,expected,tax_amount=190,now=None):
     spec,children=document_pipeline_spec("documents")
     h=header(doc=doc,type_id=kind,emissionDate=TS,totalAmount=int(expected.amount),state=expected.state)
     h["client"]["id"]=str(expected.client_id)
-    typed=build_header(spec,doc,h,frozenset(m.TYPES))
+    typed=build_header(spec,doc,h,frozenset((*m.TYPES,25)))
     parts={}
     for name,rows in {"details":[detail(1,201,doc=doc,qty=2)],
                       "references":[],"sellers":[seller(77),seller(78)]}.items():
@@ -412,3 +412,35 @@ def test_cron_provisional_then_close_and_detect_changes(conn,api,monkeypatch):
     assert sorted(api.calls[3:])==[102,201]
     assert read_progress(conn,DAY,DAY)[0].complete
     assert fetch_one(conn,"SELECT state FROM bsale_raw.documents WHERE bsale_id=201")==(1,)
+
+
+def test_voucher_resume_and_notes(conn,api):
+    from datetime import timedelta
+    from backend.services.bsale_raw import commercial_sync as cs
+    from unittest.mock import Mock
+    api.rows[9][301]=Header(301,0,77,Decimal(11900))
+    api.rows[25]={401:Header(401,0,77,Decimal(300))}
+    run(conn)
+    with conn,conn.cursor() as cur:
+        cur.execute((SQL.parent/"083_sales_commercial.sql").read_text())
+    now=datetime.combine(DAY,datetime.min.time()).replace(hour=2)
+    assert DAY-timedelta(days=2) in list(cs.voucher_days(conn,now))
+    for provisional in (True,False,False):
+        rows=m._process_day_locked(conn,object(),DAY,kinds=(25,),provisional=provisional)
+        assert len(rows)==1 and rows[0]["status"]==("loading" if provisional else "complete")
+    assert api.calls.count(401)==1
+    assert all(r["status"]=="complete" for r in m.status_rows(conn,DAY))
+    client=Mock(can_continue=True,stop_reason=None)
+    item={"office":{"id":"1"},"credit_note":{"id":"301"},"priceAdjustment":1,"editTexts":0}
+    client.get_json.return_value={"items":[item],"count":1}
+    cs.sync_notes(conn,client,DAY,True)
+    cs.sync_notes(conn,client,DAY,True)
+    assert client.get_json.call_count==1
+    assert fetch_one(conn,"SELECT document_id,price_adjustment,edit_texts FROM bsale_raw.sales_nc_flags")== (301,True,False)
+    assert cs.flags(client,302)==(None,None)
+    item.update(priceAdjustment=0,editTexts=1)
+    assert cs.flags(client,301)==(False,True)
+    item.update(editTexts=0)
+    assert cs.flags(client,301)==(False,False)
+    client.get_json.return_value={"items":[],"count":0}
+    assert cs.flags(client,301)==(None,None)
