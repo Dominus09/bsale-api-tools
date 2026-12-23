@@ -23,6 +23,7 @@ from backend.auth.hierarchy import (
     RANK_ADM,
     RANK_GERENCIA,
     RANK_OWNER,
+    ROLE_ETIQUETAS,
     actor_rank,
     is_owner,
     is_owner_id,
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 BearerDep = Annotated[str | None, Header(alias="Authorization")]
 
-ASSIGNABLE_ROLES = frozenset({"operativo", "gerencia", "adm"})
+ASSIGNABLE_ROLES = frozenset({"operativo", "gerencia", "adm", ROLE_ETIQUETAS})
 USER_ADMIN_VIEW_ROLES = MANAGEMENT_ROLES | ADMIN_ROLES
 FORBIDDEN_ASSIGN_ROLES = frozenset(
     {"owner", "superadmin", "super_admin", "administrator", "admin"}
@@ -161,8 +162,7 @@ def can_assign_role(actor: dict[str, Any] | None, target_role: str) -> bool:
         return is_owner(actor)
     if role == "adm":
         return can_assign_adm_role(actor)
-    # operativo: mutador autorizado cuyo rango permite gestionar operativo
-    return can_manage_subject(actor, target_id=None, target_role="operativo")
+    return can_manage_subject(actor, target_id=None, target_role=role)
 
 
 def can_manage_subject(
@@ -183,10 +183,10 @@ def can_manage_subject(
         return target_r < RANK_OWNER
     ar = actor_rank(actor)
     if ar >= RANK_GERENCIA:
-        # Gerencia autorizada: ADM y OPERATIVO (no otras gerencias ni OWNER).
+        # Gerencia autorizada administra cuentas de rango inferior.
         return target_r < RANK_GERENCIA
     if ar >= RANK_ADM:
-        # ADM autorizado: solo OPERATIVO (no otros ADM).
+        # ADM autorizado administra OPERATIVO y ETIQUETAS.
         return target_r < RANK_ADM
     return False
 
@@ -220,6 +220,13 @@ def assert_panel_action_allowed(
 
     if new_role is not None:
         nr = new_role.strip().lower()
+        previous = normalized_role({"role": current_role})
+        # Un token emitido antes de cambiar de rol podría conservar el alcance anterior.
+        if target_id is not None and previous != nr and ROLE_ETIQUETAS in (previous, nr):
+            raise HTTPException(
+                status_code=403,
+                detail="El acceso exclusivo a etiquetas requiere una cuenta nueva y su rol es fijo.",
+            )
         if not can_assign_role(actor, nr):
             raise HTTPException(status_code=403, detail="No autorizado a asignar este rol")
         if not can_manage_subject(actor, target_id=None, target_role=nr):

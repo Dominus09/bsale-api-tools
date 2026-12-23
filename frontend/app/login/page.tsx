@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { login } from "@/lib/api"
+import { isLabelsOnlyRole, LABELS_PATH, setLabelCompany } from "@/lib/label-access"
 
 export default function LoginPage() {
   const [email, setEmail] = useState("")
@@ -22,13 +23,18 @@ export default function LoginPage() {
 
     try {
       const response = await login(email, password)
-      localStorage.setItem("token", response.token)
       localStorage.setItem("email", response.email)
       localStorage.setItem("role", response.role)
       if (typeof response.id === "number" && Number.isFinite(response.id)) {
         localStorage.setItem("user_id", String(response.id))
+      } else {
+        localStorage.removeItem("user_id")
       }
-      window.location.href = "/company-selector"
+      const labelsOnly = isLabelsOnlyRole(response.role)
+      if (labelsOnly) setLabelCompany(localStorage)
+      // Publicar el cambio de sesión a otras pestañas tras completar los datos locales.
+      localStorage.setItem("token", response.token)
+      window.location.href = labelsOnly ? LABELS_PATH : "/company-selector"
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al iniciar sesión")
     } finally {

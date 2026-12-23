@@ -2,15 +2,23 @@
 
 import { useEffect, useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
-import { isAuthenticated } from "@/lib/api"
+import { logout } from "@/lib/api"
+import { LabelsOnlyContext, useAuthMe } from "@/lib/use-auth-me"
+import { dashboardRedirect, isLabelsOnlyRole, setLabelCompany } from "@/lib/label-access"
 import { Sidebar } from "@/components/layout/sidebar"
 import { Header } from "@/components/layout/header"
 import { AppearanceScope } from "@/components/layout/appearance-context"
 import { ViewportDiagnostics } from "@/components/layout/viewport-diagnostics"
-import { Loader2 } from "lucide-react"
+import { Loader2, LogOut } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 const MOBILE_MQ = "(max-width: 767px)"
+
+function signOut() {
+  logout()
+  window.location.replace("/login")
+}
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false)
@@ -33,25 +41,26 @@ export default function DashboardLayout({
   const router = useRouter()
   const pathname = usePathname()
   const isMobile = useIsMobile()
-  const [isChecking, setIsChecking] = useState(true)
+  const { meState, staff, reload } = useAuthMe()
+  const labelsOnly = isLabelsOnlyRole(staff?.role)
+  const redirect = meState === "ok" && staff
+    ? dashboardRedirect(staff.role, pathname, localStorage.getItem("company_id"))
+    : null
+  const isChecking = meState !== "ok" || !staff || Boolean(redirect)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCompact, setSidebarCompact] = useState(false)
   const [desktopReady, setDesktopReady] = useState(false)
 
   useEffect(() => {
-    if (!isAuthenticated()) {
-      router.push("/login")
+    if (meState === "unauthorized") {
+      router.replace("/login")
       return
     }
-
-    const companyId = localStorage.getItem("company_id")
-    if (!companyId) {
-      router.push("/company-selector")
-      return
-    }
-
-    setIsChecking(false)
-  }, [router])
+    if (!staff || meState !== "ok") return
+    localStorage.setItem("role", staff.role ?? "")
+    if (labelsOnly) setLabelCompany(localStorage)
+    if (redirect) router.replace(redirect)
+  }, [router, meState, staff, labelsOnly, redirect, pathname])
 
   // Desktop: abrir sidebar una vez; mobile: siempre cerrada por defecto
   useEffect(() => {
@@ -82,11 +91,40 @@ export default function DashboardLayout({
     /\/planificaciones\/[^/]+\/mapa\/?$/.test(pathname) ||
     /\/logistica\/cargas\/[^/]+\/mapa\/?$/.test(pathname)
 
+  if (meState === "unavailable") {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background px-4 text-center">
+        <p role="alert">No se pudieron verificar los permisos de la cuenta.</p>
+        <div className="flex gap-2">
+          <Button onClick={() => void reload()}>Reintentar</Button>
+          <Button variant="outline" onClick={signOut}>Salir</Button>
+        </div>
+      </div>
+    )
+  }
+
   if (isChecking) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
       </div>
+    )
+  }
+
+  if (labelsOnly) {
+    return (
+      <LabelsOnlyContext.Provider value={true}>
+        <AppearanceScope className="min-h-dvh bg-background text-foreground pt-safe pb-safe">
+          <header className="flex items-center justify-between gap-3 bg-lq-graphite px-4 py-2 text-lq-on-graphite sm:px-6">
+            <span className="font-semibold">Supermercado La Quillotana</span>
+            <Button variant="ghost" onClick={signOut}>
+              <LogOut className="mr-2 h-4 w-4" />
+              Salir
+            </Button>
+          </header>
+          <main className="mx-auto max-w-screen-2xl p-3 sm:p-4 md:p-6">{children}</main>
+        </AppearanceScope>
+      </LabelsOnlyContext.Provider>
     )
   }
 

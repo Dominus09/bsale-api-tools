@@ -18,6 +18,7 @@ export function roleLabel(role: string | null | undefined): string {
   if (r === "adm" || r === "admin") return "Administración"
   if (r === "gerencia") return "Gerencia"
   if (r === "operativo") return "Operativo"
+  if (r === "etiquetas") return "Solo etiquetas de precios"
   if (r === "owner") return "Propietario"
   return role || "—"
 }

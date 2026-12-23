@@ -40,20 +40,25 @@ import {
 } from "@/lib/etiquetas-excel"
 import {
   getCompanies,
+  getLabelPriceStatus,
   getPriceLists,
   getProductsMaster,
   getStoredCompanyId,
   getStoredCompanyName,
   type Company,
+  type LabelPriceStatus,
   type PriceListRef,
 } from "@/lib/api"
+import { statusTimestamp } from "@/lib/etiquetas-revalidate"
 import {
   resolveEtiquetas2PriceLists,
   type Etiquetas2ResolvedLists,
 } from "@/lib/etiquetas2-price-lists"
 import {
+  hasDualPrices,
   lookupDualLabelProduct,
   resolveDualLabelProductsBatch,
+  revalidateDualLabelRows,
   statusLabel,
   type Etiquetas2ProductRow,
   type SocioPriceStatus,
@@ -87,10 +92,31 @@ function statusBadgeClass(status: SocioPriceStatus): string {
   }
 }
 
+function PriceStatus({ status }: { status?: LabelPriceStatus }) {
+  const timestamp = statusTimestamp(status ?? null)
+  if (!status) return <p className="text-xs text-muted-foreground">Verificando precios…</p>
+  return (
+    <div className="text-xs text-muted-foreground">
+      {timestamp && <p>Última actualización {timestamp}</p>}
+      {(!status.ready || !timestamp) && (
+        <p role="alert" className="text-amber-800 dark:text-amber-300">
+          {status.message || "No hay una actualización vigente."}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function rowStatus(row: Etiquetas2ProductRow) {
+  return hasDualPrices(row) ? statusLabel(row.status) : "Falta precio"
+}
+
 export default function Etiquetas2Page() {
   const barcodeRef = useRef<HTMLInputElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
-  const scanLockRef = useRef(false)
+  const busyRef = useRef(false)
+  const statusRequest = useRef(0)
+  const searchRequest = useRef(0)
 
   const focusBarcodeInput = useCallback(() => {
     requestAnimationFrame(() => {
@@ -123,6 +149,9 @@ export default function Etiquetas2Page() {
   const [loading, setLoading] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [pdfLoading, setPdfLoading] = useState(false)
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null)
+  const [prices, setPrices] = useState<LabelPriceStatus[]>([])
+  const busy = loading || pdfLoading
 
   const cid = parseInt(companyId, 10)
   const configReady = Boolean(listsResolved?.configured)
@@ -138,13 +167,13 @@ export default function Etiquetas2Page() {
 
   const totalLabels = rows.reduce((s, r) => s + r.quantity, 0)
   const estimatedPages = estimateSocioLabelPages(totalLabels)
-  const printableRows = rows.filter(
-    (r) => r.normalPrice != null || r.socioPrice != null,
-  )
+  const previewReady = rows.length > 0 && rows.every(hasDualPrices)
 
   useEffect(() => {
+    let cancelled = false
     getCompanies()
       .then((list) => {
+        if (cancelled) return
         setCompanies(list)
         const stored = getStoredCompanyId()
         const defaultId =
@@ -152,7 +181,8 @@ export default function Etiquetas2Page() {
           list[0]?.company_id
         if (defaultId != null) setCompanyId(String(defaultId))
       })
-      .catch(() => setCompanies([]))
+      .catch(() => { if (!cancelled) setCompanies([]) })
+    return () => { cancelled = true }
   }, [])
 
   useEffect(() => {
@@ -164,12 +194,15 @@ export default function Etiquetas2Page() {
     const company = companies.find((c) => c.company_id === cid)
     const companyName = company?.name ?? getStoredCompanyName() ?? ""
 
+    let cancelled = false
     getPriceLists(cid)
       .then((lists) => {
+        if (cancelled) return
         setLiveLists(lists)
         setListsResolved(resolveEtiquetas2PriceLists(cid, companyName, lists))
       })
       .catch(() => {
+        if (cancelled) return
         setLiveLists([])
         setListsResolved({
           configured: false,
@@ -180,7 +213,49 @@ export default function Etiquetas2Page() {
           staticLists: null,
         })
       })
+    return () => { cancelled = true }
   }, [companyId, cid, companies])
+
+  const checkPrices = useCallback(async () => {
+    if (!configReady || normalListId == null || socioListId == null) return false
+    const request = ++statusRequest.current
+    const current = await Promise.all([normalListId, socioListId].map(async (listId) => {
+      try {
+        return await getLabelPriceStatus(cid, listId)
+      } catch {
+        return {
+          updated_at: null, ready: false, source: "",
+          message: "No se pudo verificar la lista. Intente de nuevo.",
+        }
+      }
+    }))
+    if (request !== statusRequest.current) return false
+    setPrices(current)
+    return current.every((status) => status.ready === true && Boolean(statusTimestamp(status)))
+  }, [cid, configReady, normalListId, socioListId])
+
+  useEffect(() => {
+    void checkPrices()
+    return () => { statusRequest.current++ }
+  }, [checkPrices])
+
+  const changeCompany = (value: string) => {
+    if (busyRef.current || value === companyId) return
+    if (rows.length && !window.confirm("Cambiar de empresa vaciará la cola de etiquetas. ¿Continuar?")) return
+    statusRequest.current++
+    searchRequest.current++
+    setListsResolved(null)
+    setLiveLists([])
+    setPrices([])
+    setRows([])
+    setBarcodeInput("")
+    setSearchInput("")
+    setSearchResults([])
+    setScanMessage(null)
+    setPdfNotice(null)
+    setPreviewOpen(false)
+    setCompanyId(value)
+  }
 
   useEffect(() => {
     focusBarcodeInput()
@@ -192,7 +267,7 @@ export default function Etiquetas2Page() {
       if (existing) {
         return prev.map((r) =>
           r.variantId === row.variantId
-            ? { ...r, quantity: r.quantity + row.quantity }
+            ? { ...row, id: r.id, quantity: r.quantity + row.quantity }
             : r,
         )
       }
@@ -201,7 +276,7 @@ export default function Etiquetas2Page() {
   }, [])
 
   const handleScan = useCallback(async () => {
-    if (scanLockRef.current) return
+    if (busyRef.current) return
     const bc = barcodeInput.trim()
     if (!bc) return
     if (!configReady || normalListId == null || socioListId == null) {
@@ -210,7 +285,8 @@ export default function Etiquetas2Page() {
       focusBarcodeInput()
       return
     }
-    scanLockRef.current = true
+    busyRef.current = true
+    setPdfNotice(null)
     setBarcodeInput("")
     setScanMessage(null)
     setScanError(false)
@@ -228,16 +304,16 @@ export default function Etiquetas2Page() {
       } else {
         addRow(product)
         setScanMessage(
-          `${product.displayName} · ${statusLabel(product.status)}`,
+          `${product.displayName} · ${rowStatus(product)}`,
         )
-        setScanError(product.status !== "OK")
+        setScanError(!hasDualPrices(product) || product.status !== "OK")
       }
-    } catch {
-      setScanMessage("Error al buscar producto")
+    } catch (e) {
+      setScanMessage(e instanceof Error ? e.message : "Error al buscar producto")
       setScanError(true)
     } finally {
       setLoading(false)
-      scanLockRef.current = false
+      busyRef.current = false
       focusBarcodeInput()
     }
   }, [
@@ -251,6 +327,7 @@ export default function Etiquetas2Page() {
   ])
 
   const handleSearch = useCallback(async () => {
+    const request = ++searchRequest.current
     const term = searchInput.trim()
     if (term.length < 2) {
       setSearchResults([])
@@ -258,6 +335,7 @@ export default function Etiquetas2Page() {
     }
     try {
       const res = await getProductsMaster({ search: term, limit: 8 })
+      if (request !== searchRequest.current) return
       setSearchResults(
         res.items.map((it) => ({
           barcode: it.barcode,
@@ -265,12 +343,14 @@ export default function Etiquetas2Page() {
         })),
       )
     } catch {
-      setSearchResults([])
+      if (request === searchRequest.current) setSearchResults([])
     }
   }, [searchInput])
 
   const pickSearchResult = useCallback(
     async (barcode: string) => {
+      if (busyRef.current) return
+      searchRequest.current++
       setSearchInput("")
       setSearchResults([])
       if (!configReady || normalListId == null || socioListId == null) {
@@ -278,7 +358,9 @@ export default function Etiquetas2Page() {
         setScanError(true)
         return
       }
+      busyRef.current = true
       setLoading(true)
+      setPdfNotice(null)
       try {
         const product = await lookupDualLabelProduct(
           cid,
@@ -291,13 +373,14 @@ export default function Etiquetas2Page() {
           setScanError(true)
         } else {
           addRow(product)
-          setScanMessage(`${product.displayName} · ${statusLabel(product.status)}`)
-          setScanError(product.status !== "OK")
+          setScanMessage(`${product.displayName} · ${rowStatus(product)}`)
+          setScanError(!hasDualPrices(product) || product.status !== "OK")
         }
-      } catch {
-        setScanMessage("Error al buscar producto")
+      } catch (e) {
+        setScanMessage(e instanceof Error ? e.message : "Error al buscar producto")
         setScanError(true)
       } finally {
+        busyRef.current = false
         setLoading(false)
         focusBarcodeInput()
       }
@@ -307,12 +390,15 @@ export default function Etiquetas2Page() {
 
   const handleExcel = useCallback(
     async (file: File) => {
+      if (busyRef.current) return
       if (!configReady || normalListId == null || socioListId == null) {
         setScanMessage("CONFIGURACIÓN DE LISTAS PENDIENTE")
         setScanError(true)
         return
       }
+      busyRef.current = true
       setLoading(true)
+      setPdfNotice(null)
       setScanMessage(null)
       try {
         const parsed = parseEtiquetasExcel(await file.arrayBuffer())
@@ -339,6 +425,7 @@ export default function Etiquetas2Page() {
         setScanMessage(e instanceof Error ? e.message : "Error al leer Excel")
         setScanError(true)
       } finally {
+        busyRef.current = false
         setLoading(false)
         if (fileRef.current) fileRef.current.value = ""
         focusBarcodeInput()
@@ -364,36 +451,57 @@ export default function Etiquetas2Page() {
 
   const removeRow = (id: string) => {
     setRows((prev) => prev.filter((r) => r.id !== id))
+    setPdfNotice(null)
   }
 
-  const clearQueue = () => setRows([])
-
-  const toPrintItems = useCallback((): SocioLabelPrintItem[] => {
-    return printableRows.map((r) => ({
-      barcode: r.barcode,
-      productType: r.productType,
-      productName: r.productName,
-      variantName: r.variantName,
-      normalPrice: r.normalPrice,
-      socioPrice: r.socioPrice,
-      quantity: r.quantity,
-    }))
-  }, [printableRows])
+  const clearQueue = () => {
+    setRows([])
+    setPdfNotice(null)
+  }
 
   const handlePdf = async () => {
-    if (!configReady) return
-    if (printableRows.length === 0) return
+    if (busyRef.current || !configReady || !rows.length || normalListId == null || socioListId == null) return
+    busyRef.current = true
+    setPdfNotice(null)
     setPdfLoading(true)
     try {
-      await generateSocioLabelsPdf(toPrintItems(), {
+      if (!(await checkPrices())) {
+        setPdfNotice("No se pudo confirmar la vigencia de ambas listas. Revise la configuración y vuelva a intentarlo.")
+        return
+      }
+      const request = statusRequest.current
+      const { resolved, errors } = await resolveDualLabelProductsBatch(
+        cid, normalListId, socioListId, rows.map(({ barcode }) => ({ barcode, quantity: 1 })),
+      )
+      if (request !== statusRequest.current) return
+      if (errors.length) {
+        throw new Error(`Revise el código ${errors[0].barcode}. ${errors[0].error}`)
+      }
+      const { refreshed, changed } = revalidateDualLabelRows(rows, resolved)
+      setRows(refreshed)
+      if (changed.length) {
+        const names = changed.length === 1 ? changed[0] : `${changed.length} productos`
+        setPdfNotice(`Se actualizaron los precios de ${names}. Revise la cola y vuelva a generar el PDF.`)
+        return
+      }
+      const items: SocioLabelPrintItem[] = refreshed.map((r) => ({
+        barcode: r.barcode,
+        productType: r.productType,
+        productName: r.productName,
+        variantName: r.variantName,
+        normalPrice: r.normalPrice,
+        socioPrice: r.socioPrice,
+        quantity: r.quantity,
+      }))
+      await generateSocioLabelsPdf(items, {
         showProductType,
         showBarcode,
         showPrices,
       })
     } catch (e) {
-      setScanMessage(e instanceof Error ? e.message : "Error al generar PDF")
-      setScanError(true)
+      setPdfNotice(e instanceof Error ? e.message : "Error al generar PDF")
     } finally {
+      busyRef.current = false
       setPdfLoading(false)
     }
   }
@@ -433,7 +541,7 @@ export default function Etiquetas2Page() {
           <CardContent className="space-y-4">
             <div className="space-y-2">
               <Label>Empresa activa</Label>
-              <Select value={companyId} onValueChange={setCompanyId}>
+              <Select value={companyId} onValueChange={changeCompany} disabled={busy}>
                 <SelectTrigger>
                   <SelectValue placeholder="Seleccionar empresa" />
                 </SelectTrigger>
@@ -460,6 +568,7 @@ export default function Etiquetas2Page() {
                   Lista ID {listsResolved.normal.id}
                 </p>
               )}
+              {configReady && <PriceStatus status={prices[0]} />}
             </div>
 
             <div className="rounded-lg border border-[#005AA8]/40 bg-[#E6F2FF]/50 p-3 space-y-1 dark:border-[#005AA8]/60 dark:bg-[#005AA8]/15">
@@ -479,6 +588,7 @@ export default function Etiquetas2Page() {
                   Lista ID {listsResolved.socio.id}
                 </p>
               )}
+              {configReady && <PriceStatus status={prices[1]} />}
             </div>
 
             {!configReady && (
@@ -517,6 +627,7 @@ export default function Etiquetas2Page() {
                 <Label htmlFor="show-type">Categoría</Label>
                 <Switch
                   id="show-type"
+                  disabled={pdfLoading}
                   checked={showProductType}
                   onCheckedChange={setShowProductType}
                 />
@@ -525,6 +636,7 @@ export default function Etiquetas2Page() {
                 <Label htmlFor="show-bc">Código (Cód:)</Label>
                 <Switch
                   id="show-bc"
+                  disabled={pdfLoading}
                   checked={showBarcode}
                   onCheckedChange={setShowBarcode}
                 />
@@ -533,6 +645,7 @@ export default function Etiquetas2Page() {
                 <Label htmlFor="show-price">Precios</Label>
                 <Switch
                   id="show-price"
+                  disabled={pdfLoading}
                   checked={showPrices}
                   onCheckedChange={setShowPrices}
                 />
@@ -551,7 +664,7 @@ export default function Etiquetas2Page() {
                 ref={barcodeRef}
                 placeholder="Escanear o escribir código de barras"
                 value={barcodeInput}
-                disabled={!configReady || loading}
+                disabled={!configReady || busy}
                 onChange={(e) => setBarcodeInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -563,7 +676,7 @@ export default function Etiquetas2Page() {
               />
               <Button
                 onClick={() => void handleScan()}
-                disabled={!configReady || loading}
+                disabled={!configReady || busy}
               >
                 {loading ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -578,7 +691,11 @@ export default function Etiquetas2Page() {
               <Input
                 placeholder="Buscar por nombre…"
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
+                onChange={(e) => {
+                  searchRequest.current++
+                  setSearchResults([])
+                  setSearchInput(e.target.value)
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault()
@@ -586,12 +703,12 @@ export default function Etiquetas2Page() {
                   }
                 }}
                 className="min-w-[220px] flex-1"
-                disabled={!configReady}
+                disabled={!configReady || busy}
               />
               <Button
                 variant="secondary"
                 onClick={() => void handleSearch()}
-                disabled={!configReady}
+                disabled={!configReady || busy}
               >
                 <Search className="h-4 w-4" />
               </Button>
@@ -604,7 +721,7 @@ export default function Etiquetas2Page() {
               </Button>
               <Button
                 variant="outline"
-                disabled={!configReady || loading}
+                disabled={!configReady || busy}
                 onClick={() => fileRef.current?.click()}
               >
                 <Upload className="mr-2 h-4 w-4" />
@@ -628,6 +745,7 @@ export default function Etiquetas2Page() {
                   <li key={r.barcode}>
                     <button
                       type="button"
+                      disabled={busy}
                       className="w-full px-3 py-2 text-left hover:bg-muted"
                       onClick={() => void pickSearchResult(r.barcode)}
                     >
@@ -664,7 +782,7 @@ export default function Etiquetas2Page() {
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
-              disabled={rows.length === 0}
+              disabled={busy || rows.length === 0}
               onClick={clearQueue}
             >
               <Trash2 className="mr-2 h-4 w-4" />
@@ -672,14 +790,14 @@ export default function Etiquetas2Page() {
             </Button>
             <Button
               variant="secondary"
-              disabled={printableRows.length === 0}
+              disabled={busy || !previewReady}
               onClick={() => setPreviewOpen(true)}
             >
               <FileText className="mr-2 h-4 w-4" />
               Vista previa
             </Button>
             <Button
-              disabled={!configReady || printableRows.length === 0 || pdfLoading}
+              disabled={!configReady || rows.length === 0 || busy}
               onClick={() => void handlePdf()}
             >
               {pdfLoading ? (
@@ -692,6 +810,11 @@ export default function Etiquetas2Page() {
           </div>
         </CardHeader>
         <CardContent>
+          {pdfNotice && (
+            <p role="alert" className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              {pdfNotice}
+            </p>
+          )}
           {rows.length === 0 ? (
             <p className="text-sm text-muted-foreground py-8 text-center">
               Sin productos en cola
@@ -726,14 +849,15 @@ export default function Etiquetas2Page() {
                       </td>
                       <td className="py-2 pr-2 text-center">
                         <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${statusBadgeClass(r.status)}`}
+                          className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${hasDualPrices(r) ? statusBadgeClass(r.status) : "bg-red-100 text-red-800"}`}
                         >
-                          {statusLabel(r.status)}
+                          {rowStatus(r)}
                         </span>
                       </td>
                       <td className="py-2 pr-2 text-center">
                         <Input
                           type="number"
+                          disabled={busy}
                           min={1}
                           className="h-8 w-16 mx-auto text-center"
                           value={r.quantity}
@@ -745,6 +869,7 @@ export default function Etiquetas2Page() {
                       <td className="py-2">
                         <Button
                           variant="ghost"
+                          disabled={busy}
                           size="icon"
                           onClick={() => removeRow(r.id)}
                         >
@@ -770,7 +895,7 @@ export default function Etiquetas2Page() {
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 sm:grid-cols-1 md:grid-cols-2">
-            {printableRows.slice(0, 6).map((r) => {
+            {rows.slice(0, 6).map((r) => {
               const presentation =
                 r.variantName &&
                 r.variantName.trim().toLowerCase() !==
@@ -875,7 +1000,7 @@ export default function Etiquetas2Page() {
               Cerrar
             </Button>
             <Button
-              disabled={pdfLoading}
+              disabled={busy || !configReady || !previewReady}
               onClick={() => {
                 setPreviewOpen(false)
                 void handlePdf()

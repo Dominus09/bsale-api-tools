@@ -93,10 +93,12 @@ def test_ensure_not_last_admin_allows_when_others(monkeypatch):
 
 def test_roles_catalog_has_assignable_only():
     cat = svc.roles_catalog()
-    assert set(cat["assignable_roles"]) == {"adm", "gerencia", "operativo"}
+    assert set(cat["assignable_roles"]) == {"adm", "gerencia", "operativo", "etiquetas"}
     assert "superadmin" not in cat["assignable_roles"]
     assert "owner" not in cat["assignable_roles"]
-    assert cat.get("hierarchy") == ["OWNER", "GERENCIA", "ADM", "OPERATIVO"]
+    assert cat.get("hierarchy") == ["OWNER", "GERENCIA", "ADM", "OPERATIVO", "ETIQUETAS"]
+    labels = next(row for row in cat["module_matrix"] if row["role"] == "etiquetas")
+    assert {k for k, v in labels["modules"].items() if v} == {"price_labels"}
 
 
 def test_create_password_token_includes_one_time_path(monkeypatch):

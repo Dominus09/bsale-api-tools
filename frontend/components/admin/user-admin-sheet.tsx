@@ -34,12 +34,21 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 
 type Mode = "view" | "create"
 
+const LABELS_ROLE = "etiquetas"
+const LABELS_SCOPE = {
+  apps: ["erp"],
+  profiles: [],
+  company_ids: [3],
+  office_scopes: [{ company_id: 3, office_id: 3 }],
+}
+
 function officeKey(companyId: number, officeId: number) {
   return `${companyId}:${officeId}`
 }
 
 export function UserAdminSheet({
   open,
+  labelDraft,
   onOpenChange,
   mode,
   user,
@@ -54,6 +63,7 @@ export function UserAdminSheet({
   onSaved,
 }: {
   open: boolean
+  labelDraft?: { email: string; name: string } | null
   onOpenChange: (open: boolean) => void
   mode: Mode
   user: AdminUserRow | null
@@ -72,6 +82,11 @@ export function UserAdminSheet({
   const [nombre, setNombre] = useState("")
   const [email, setEmail] = useState("")
   const [role, setRole] = useState("operativo")
+  const labelsOnly = role === LABELS_ROLE
+  const fixedLabelsUser = mode === "view" && user?.role.trim().toLowerCase() === LABELS_ROLE
+  const availableRoles = fixedLabelsUser
+    ? [LABELS_ROLE]
+    : assignableRoles.filter((r) => r !== LABELS_ROLE || (mode === "create" && multiappReady))
   const [active, setActive] = useState(true)
   const [companyIds, setCompanyIds] = useState<number[]>([])
   const [apps, setApps] = useState<string[]>(["erp"])
@@ -95,9 +110,9 @@ export function UserAdminSheet({
     setPassword("")
     setConfirmOpen(false)
     if (mode === "create") {
-      setNombre("")
-      setEmail("")
-      setRole(assignableRoles.includes("operativo") ? "operativo" : assignableRoles[0] || "operativo")
+      setNombre(labelDraft?.name ?? "")
+      setEmail(labelDraft?.email ?? "")
+      setRole(labelDraft ? LABELS_ROLE : assignableRoles.includes("operativo") ? "operativo" : assignableRoles[0] || "operativo")
       setActive(true)
       setCompanyIds([])
       setApps(["erp"])
@@ -109,7 +124,7 @@ export function UserAdminSheet({
     if (user) {
       setNombre(user.nombre_usuario || "")
       setEmail(user.email)
-      setRole(user.role)
+      setRole(fixedLabelsUser ? LABELS_ROLE : user.role)
       setActive(user.active)
       setCompanyIds(user.companies.map((c) => c.company_id))
       if (user.apps && user.apps.length) {
@@ -177,6 +192,16 @@ export function UserAdminSheet({
   }, [companyIds, companiesCatalog])
 
   const effectiveSummary = useMemo(() => {
+    if (labelsOnly && mode === "create") {
+      return {
+        apps: "ERP",
+        profiles: "—",
+        companies: "La Quillotana SpA",
+        offices: "Supermercado La Quillotana",
+        erp: true,
+        pwa: false,
+      }
+    }
     const appLabels = apps.map((a) => appsCatalog.find((x) => x.code === a)?.label || a.toUpperCase())
     const profileLabels = profiles.map(
       (p) => profilesCatalog.find((x) => x.code === p)?.label || p,
@@ -195,6 +220,7 @@ export function UserAdminSheet({
       pwa: apps.includes("pwa"),
     }
   }, [
+    labelsOnly,
     apps,
     profiles,
     officeKeys,
@@ -231,6 +257,12 @@ export function UserAdminSheet({
   }
 
   function validateBeforeSave(): string | null {
+    if (labelsOnly) {
+      if (mode === "create" && !multiappReady) {
+        return "No se pudo comprobar el acceso por sucursal. Vuelve a cargar la página."
+      }
+      return null
+    }
     if (role === "adm" && !canAssignAdm) {
       return "No está autorizado a asignar el rol de administración"
     }
@@ -266,11 +298,11 @@ export function UserAdminSheet({
           email,
           nombre_usuario: nombre,
           role,
-          company_ids: companyIds,
+          ...(labelsOnly ? LABELS_SCOPE : { company_ids: companyIds }),
           invite,
           password: invite ? null : password,
         }
-        if (multiappReady) {
+        if (multiappReady && !labelsOnly) {
           body.apps = apps
           body.profiles = apps.includes("pwa") ? profiles : []
           body.office_scopes = office_scopes
@@ -289,13 +321,11 @@ export function UserAdminSheet({
         }
       } else if (user) {
         const body: Parameters<typeof updateAdminUser>[1] = {
-          email,
           nombre_usuario: nombre,
-          role,
           active,
-          company_ids: companyIds,
+          ...(!fixedLabelsUser && { email, role, company_ids: companyIds }),
         }
-        if (multiappReady) {
+        if (multiappReady && !fixedLabelsUser) {
           body.apps = apps
           body.profiles = apps.includes("pwa") ? profiles : []
           body.office_scopes = office_scopes
@@ -391,17 +421,24 @@ export function UserAdminSheet({
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    disabled={!allowMutate || busy}
+                    disabled={!allowMutate || busy || fixedLabelsUser}
                   />
                 </div>
                 <div className="space-y-1.5">
                   <Label>Rol administrativo</Label>
-                  <Select value={role} onValueChange={setRole} disabled={!allowMutate || busy}>
+                  <Select
+                    value={role}
+                    onValueChange={(value) => {
+                      setRole(value)
+                      setConfirmOpen(false)
+                    }}
+                    disabled={!allowMutate || busy || fixedLabelsUser || Boolean(labelDraft)}
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {assignableRoles.map((r) => (
+                      {availableRoles.map((r) => (
                         <SelectItem key={r} value={r}>
                           {roleLabel(r)}
                         </SelectItem>
@@ -409,7 +446,9 @@ export function UserAdminSheet({
                     </SelectContent>
                   </Select>
                   <p className="text-xs text-lq-faint">
-                    Independiente de los perfiles operativos (chofer, bodega, etc.).
+                    {labelsOnly
+                      ? "Esta cuenta solo podrá generar etiquetas del supermercado con la lista 12. El rol, la empresa y la sucursal quedan fijos."
+                      : "Independiente de los perfiles operativos (chofer, bodega, etc.)."}
                   </p>
                 </div>
                 {mode === "view" ? (
@@ -429,7 +468,7 @@ export function UserAdminSheet({
               </div>
             </SectionCard>
 
-            {multiappReady ? (
+            {multiappReady && !labelsOnly ? (
               <SectionCard
                 title="Aplicaciones"
                 description="ERP, PWA operativa o ambas. PWA-only no obtiene ERP automáticamente."
@@ -455,7 +494,7 @@ export function UserAdminSheet({
               </SectionCard>
             ) : null}
 
-            {multiappReady && apps.includes("pwa") ? (
+            {multiappReady && !labelsOnly && apps.includes("pwa") ? (
               <SectionCard
                 title="Perfiles operativos"
                 description="Solo aplican a la PWA. No convierten al usuario en administrador ERP."
@@ -475,29 +514,31 @@ export function UserAdminSheet({
               </SectionCard>
             ) : null}
 
-            <SectionCard title="Empresas autorizadas" description={companiesLabel}>
-              <div className="max-h-40 space-y-2 overflow-y-auto">
-                {companiesCatalog.length === 0 ? (
-                  <p className="text-sm text-lq-muted">No hay empresas en catálogo.</p>
-                ) : (
-                  companiesCatalog.map((c) => (
-                    <label key={c.company_id} className="flex items-center gap-2 text-sm text-lq-ink">
-                      <Checkbox
-                        checked={companyIds.includes(c.company_id)}
-                        onCheckedChange={() => toggleCompany(c.company_id)}
-                        disabled={!allowMutate || busy}
-                      />
-                      <span>
-                        {c.name || `Empresa ${c.company_id}`}{" "}
-                        <span className="text-lq-faint">#{c.company_id}</span>
-                      </span>
-                    </label>
-                  ))
-                )}
-              </div>
-            </SectionCard>
+            {!labelsOnly ? (
+              <SectionCard title="Empresas autorizadas" description={companiesLabel}>
+                <div className="max-h-40 space-y-2 overflow-y-auto">
+                  {companiesCatalog.length === 0 ? (
+                    <p className="text-sm text-lq-muted">No hay empresas en catálogo.</p>
+                  ) : (
+                    companiesCatalog.map((c) => (
+                      <label key={c.company_id} className="flex items-center gap-2 text-sm text-lq-ink">
+                        <Checkbox
+                          checked={companyIds.includes(c.company_id)}
+                          onCheckedChange={() => toggleCompany(c.company_id)}
+                          disabled={!allowMutate || busy}
+                        />
+                        <span>
+                          {c.name || `Empresa ${c.company_id}`}{" "}
+                          <span className="text-lq-faint">#{c.company_id}</span>
+                        </span>
+                      </label>
+                    ))
+                  )}
+                </div>
+              </SectionCard>
+            ) : null}
 
-            {multiappReady ? (
+            {multiappReady && !labelsOnly ? (
               <SectionCard
                 title="Oficinas / sucursales"
                 description="Solo oficinas de las empresas marcadas. Clave company_id + office_id."
@@ -591,6 +632,7 @@ export function UserAdminSheet({
                   <li>
                     <strong>{nombre || email}</strong> · {roleLabel(role)}
                   </li>
+                  {nombre && <li>{email}</li>}
                   <li>Apps: {effectiveSummary.apps}</li>
                   <li>Perfiles: {effectiveSummary.profiles}</li>
                   <li>Empresas: {effectiveSummary.companies}</li>

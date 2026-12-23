@@ -377,14 +377,15 @@ def assert_office(
         raise HTTPException(status_code=403, detail="Oficina no autorizada")
 
 
-def attach_multiapp_scope(user: dict[str, Any]) -> dict[str, Any]:
+def attach_multiapp_scope(user: dict[str, Any], *, scope: MultiAppScope | None = None) -> dict[str, Any]:
     """Enriquece el dict de usuario con alcance multiapp (idempotente)."""
     out = dict(user)
     if out.get("_multiapp_scope") is not None and isinstance(
         out.get("_multiapp_scope"), MultiAppScope
     ):
         return out
-    scope = load_multiapp_scope(_user_id(out))
+    if scope is None:
+        scope = load_multiapp_scope(_user_id(out))
     out["_multiapp_scope"] = scope
     out["apps"] = sorted(scope.apps) if scope.apps_rows_present else (
         [APP_ERP] if has_app_access(scope, APP_ERP) else []
@@ -409,7 +410,17 @@ def get_scope(user: dict[str, Any]) -> MultiAppScope:
 
 def require_authenticated_staff(authorization: BearerDep = None) -> dict[str, Any]:
     """JWT válido + enrich + alcance multiapp (sin exigir app concreta)."""
-    user = enrich_staff_payload(decode_staff_token(authorization))
+    from backend.auth.hierarchy import ROLE_ETIQUETAS
+    from backend.auth.permissions import normalized_role
+
+    payload = decode_staff_token(authorization)
+    user = enrich_staff_payload(payload)
+    if ROLE_ETIQUETAS in (normalized_role(payload), normalized_role(user)):
+        from backend.auth.labels import validate_labels_session
+
+        scope = load_multiapp_scope(_user_id(user), always_load_companies=True)
+        validate_labels_session(payload, scope)
+        return attach_multiapp_scope(user, scope=scope)
     return attach_multiapp_scope(user)
 
 

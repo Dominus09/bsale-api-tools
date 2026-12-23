@@ -4,21 +4,60 @@ import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Building2, Loader2, ArrowRight } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { getCompanies, isAuthenticated, type Company } from "@/lib/api"
+import { getCompanies, logout, type Company } from "@/lib/api"
 import { preferredHomePath } from "@/lib/home-path"
+import { isLabelsOnlyRole, LABELS_PATH, setLabelCompany } from "@/lib/label-access"
+import { useAuthMe } from "@/lib/use-auth-me"
+import { Button } from "@/components/ui/button"
 
 export default function CompanySelectorPage() {
+  const router = useRouter()
+  const { meState, staff, reload } = useAuthMe()
+  const labelsOnly = isLabelsOnlyRole(staff?.role)
+
+  useEffect(() => {
+    if (meState === "unauthorized") {
+      router.replace("/login")
+    } else if (meState === "ok" && staff) {
+      localStorage.setItem("role", staff.role ?? "")
+      if (labelsOnly) {
+        setLabelCompany(localStorage)
+        router.replace(LABELS_PATH)
+      }
+    }
+  }, [meState, staff, labelsOnly, router])
+
+  if (meState === "unavailable") {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background px-4 text-center">
+        <p role="alert">No se pudieron verificar los permisos de la cuenta.</p>
+        <div className="flex gap-2">
+          <Button onClick={() => void reload()}>Reintentar</Button>
+          <Button variant="outline" onClick={() => {
+            logout()
+            window.location.replace("/login")
+          }}>Salir</Button>
+        </div>
+      </div>
+    )
+  }
+  if (meState !== "ok" || !staff || labelsOnly) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-background">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    )
+  }
+  return <CompanyChooser />
+}
+
+function CompanyChooser() {
   const router = useRouter()
   const [companies, setCompanies] = useState<Company[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!isAuthenticated()) {
-      router.push("/login")
-      return
-    }
-
     async function loadCompanies() {
       try {
         const data = await getCompanies()
@@ -31,7 +70,7 @@ export default function CompanySelectorPage() {
     }
 
     loadCompanies()
-  }, [router])
+  }, [])
 
   const handleSelectCompany = (company: Company) => {
     localStorage.setItem("company_id", company.company_id.toString())
