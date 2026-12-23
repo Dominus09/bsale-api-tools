@@ -1,5 +1,5 @@
 /**
- * Producción (p. ej. work.quillotana.cl):
+ * Producción (test.quillotana.cl):
  * - Raíz: app/page.tsx + force-dynamic + home-client (evita 404 si el host espera HTML dinámico).
  * - CSP: solo middleware.ts (NODE_ENV=production). Si el proxy añade otra CSP, quitarla allí.
  * - Producción con output "standalone": usar `pnpm start` → node .next/standalone/server.js
@@ -33,20 +33,9 @@ const nextConfig = {
     ]
   },
   // Evita 404 en /favicon.ico (no hay .ico en public/; el navegador lo pide siempre)
-  // Proxy same-origin: el front hace fetch a /api-upstream/... y Next reenvía al API real
-  // (evita CORS cuando el panel está en test.quillotana.cl y el API en api.quillotana.cl).
+  // /api-upstream usa un Route Handler para leer API_PROXY_TARGET al ejecutar el contenedor.
   async rewrites() {
-    const apiBase = (
-      process.env.API_PROXY_TARGET ||
-      process.env.NEXT_PUBLIC_API_URL ||
-      "https://api.quillotana.cl"
-    )
-      .trim()
-      .replace(/\/$/, "")
-    return [
-      { source: "/favicon.ico", destination: "/icon.svg" },
-      { source: "/api-upstream/:path*", destination: `${apiBase}/:path*` },
-    ]
+    return [{ source: "/favicon.ico", destination: "/icon.svg" }]
   },
 }
 

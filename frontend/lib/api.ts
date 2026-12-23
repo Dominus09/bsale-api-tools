@@ -377,30 +377,46 @@ function toNetworkAwareError(error: unknown): unknown {
   return isNetworkError(error) ? new Error(NETWORK_ERROR_MESSAGE) : error
 }
 
+const LOGIN_TIMEOUT_MS = 25_000
+const LOGIN_TIMEOUT_MESSAGE = "El servidor tardó demasiado en responder. Vuelve a intentarlo en un momento."
+
+function loginHttpError(status: number): string {
+  if (status === 401) return "Credenciales inválidas"
+  if (status === 403) return "Acceso denegado (403). Consulta tus permisos con administración."
+  if (status === 429) return "Demasiados intentos (429). Espera unos minutos antes de volver a intentar."
+  if (status === 408 || status === 504 || status === 524) {
+    return `${LOGIN_TIMEOUT_MESSAGE} (${status})`
+  }
+  if (status >= 500) {
+    return `El servicio de acceso no está disponible (${status}). Vuelve a intentarlo en un momento.`
+  }
+  return `No se pudo iniciar sesión (${status}). Vuelve a intentarlo.`
+}
+
 export async function login(email: string, password: string): Promise<LoginResponse> {
+  // El límite también debe cubrir una respuesta que se interrumpa tras las cabeceras.
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), LOGIN_TIMEOUT_MS)
   let res: Response
+  let data: Partial<LoginResponse> | undefined
   try {
     res = await fetch(`${API_URL}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
+      signal: controller.signal,
     })
+    if (res.ok) data = await res.json()
   } catch (error) {
-    if (isNetworkError(error)) {
-      console.warn("[API] Network error on login", {
-        apiUrl: API_URL,
-        origin: typeof window !== "undefined" ? window.location.origin : "(ssr)",
-        hint:
-          "Fetch vía /api-upstream (rewrite Next) evita CORS; si falla: CSP/Cloudflare, NEXT_PUBLIC_API_URL en build y que el API responda.",
-      })
-      throw new Error(NETWORK_ERROR_MESSAGE)
+    if (controller.signal.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+      throw new Error(LOGIN_TIMEOUT_MESSAGE)
     }
-    throw error
+    if (error instanceof SyntaxError) throw new Error("Respuesta de autenticación inválida")
+    throw new Error(NETWORK_ERROR_MESSAGE)
+  } finally {
+    clearTimeout(timeout)
   }
-  if (!res.ok) {
-    throw new Error("Credenciales inválidas")
-  }
-  const data = (await res.json()) as Partial<LoginResponse>
+  if (!res.ok) throw new Error(loginHttpError(res.status))
   if (!data?.token || typeof data.token !== "string") {
     throw new Error("Respuesta de autenticación inválida")
   }

@@ -3,14 +3,14 @@
  * no es el dominio por defecto (evita fetch a localhost o al host equivocado).
  *
  * En el **navegador**, si el API es otro origen (p. ej. test.quillotana.cl → api.quillotana.cl),
- * se usa el prefijo `/api-upstream` (rewrite en next.config.mjs) para que el fetch sea same-origin
+ * se usa el prefijo `/api-upstream` (Route Handler del ERP) para que el fetch sea same-origin
  * y no dependa de CORS ni de cabeceras del API detrás de proxies.
  *
  * Desactivar: NEXT_PUBLIC_API_NO_PROXY=1
  */
 export const DEFAULT_API_URL = "https://api.quillotana.cl"
 
-/** Prefijo servido por Next; reescribe a NEXT_PUBLIC_API_URL (o default). */
+/** El destino interno se configura exclusivamente en el servidor de Next. */
 export const BROWSER_API_PROXY_PREFIX = "/api-upstream"
 
 export function getApiBaseUrl(): string {
