@@ -7,6 +7,7 @@ chofer posteriores mantienen su propia transacción y conservan el picking.
 from __future__ import annotations
 
 import logging
+import os
 from datetime import date
 from typing import Any
 
@@ -120,8 +121,28 @@ def _load_user_row(cur, user_id: int) -> dict[str, Any] | None:
     return dict(zip(cols, row))
 
 
+# IDs de bsale.users con acceso operativo para supervisar la PWA.
+# Esta lista solo afecta la elección de chofer, nunca la lectura ni al asignador.
+_DEFAULT_DRIVER_EXCLUSIONS = frozenset({1, 2})
+
+
+def _excluded_driver_user_ids() -> frozenset[int]:
+    """La variable opcional sustituye la lista local. Vacía la desactiva."""
+    raw = os.getenv("DISPATCH_EXCLUDED_DRIVER_USER_IDS")
+    if raw is None:
+        return _DEFAULT_DRIVER_EXCLUSIONS
+    if not raw.strip():
+        return frozenset()
+    try:
+        ids = frozenset(int(token.strip()) for token in raw.split(","))
+    except ValueError:
+        return _DEFAULT_DRIVER_EXCLUSIONS
+    return ids if all(uid > 0 for uid in ids) else _DEFAULT_DRIVER_EXCLUSIONS
+
+
 DRIVER_REQUIREMENT_LABELS_ES = {
     "user_inactive": "Usuario desactivado",
+    "driver_assignment_excluded": "Esta cuenta está excluida de nuevas asignaciones de chofer.",
     "pwa_required": "Falta acceso PWA explícito (app.user_apps)",
     "chofer_profile_required": "Falta perfil operacional chofer activo",
     "company_not_allowed": "Sin empresa autorizada para el despacho",
@@ -141,6 +162,8 @@ def _eligibility_from_scope(
     missing: list[str] = []
     if not bool(row.get("active")):
         missing.append("user_inactive")
+    if row.get("id") in _excluded_driver_user_ids():
+        missing.append("driver_assignment_excluded")
     if scope.load_failed:
         missing.append("scope_unavailable")
         return False, missing
@@ -399,8 +422,8 @@ def list_available_drivers(
 
         diagnostics: dict[str, Any] = {
             "requirements_summary_es": (
-                "Usuario activo + app PWA explícita + perfil operacional chofer. "
-                "El rol ERP (p. ej. operativo) no habilita el selector por sí solo."
+                "Usuario activo con acceso PWA, perfil de chofer y sin exclusión de reparto. "
+                "El rol ERP por sí solo no habilita el selector."
             ),
             "eligible_count": len(out),
             "filter_company_id": company_id,
@@ -410,7 +433,7 @@ def list_available_drivers(
             try:
                 cur.execute(
                     """
-                    SELECT DISTINCT u.id, u.email, u.nombre_usuario, u.active
+                    SELECT u.id, u.email, u.nombre_usuario, u.active
                     FROM bsale.users u
                     WHERE u.active IS TRUE
                       AND (

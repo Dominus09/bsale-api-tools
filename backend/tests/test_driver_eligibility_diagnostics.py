@@ -84,3 +84,30 @@ def test_spa_bodega_central_eligible():
     )
     assert ok is True
     assert missing == []
+
+
+def test_excluded_accounts_can_still_manage_plans(monkeypatch):
+    monkeypatch.delenv("DISPATCH_EXCLUDED_DRIVER_USER_IDS", raising=False)
+    scope = MultiAppScope(
+        tables_ready=True,
+        apps_rows_present=True,
+        apps=frozenset({APP_ERP, APP_PWA}),
+        profiles=frozenset({"chofer", "supervisor"}),
+    )
+    for uid in (1, 2, 15):
+        user = {"id": uid, "active": True, "role": "gerencia", "nombre_usuario": "Mismo nombre"}
+        assert svc.can_assign_dispatch_driver(user)
+        ok, missing = svc._eligibility_from_scope(user, scope)
+        if uid == 15:
+            assert ok and not missing
+        else:
+            assert not ok and missing == ["driver_assignment_excluded"]
+
+
+def test_driver_exclusions_configurable_by_user_id(monkeypatch):
+    monkeypatch.setenv("DISPATCH_EXCLUDED_DRIVER_USER_IDS", " 19, 21,19 ")
+    assert svc._excluded_driver_user_ids() == {19, 21}
+    monkeypatch.setenv("DISPATCH_EXCLUDED_DRIVER_USER_IDS", "")
+    assert not svc._excluded_driver_user_ids()
+    monkeypatch.setenv("DISPATCH_EXCLUDED_DRIVER_USER_IDS", "error,0")
+    assert svc._excluded_driver_user_ids() == {1, 2}

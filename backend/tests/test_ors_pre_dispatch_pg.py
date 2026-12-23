@@ -307,3 +307,53 @@ def test_ors_mis_despachos_hides_route_after_office_change(db):
     with pytest.raises(HTTPException) as denied:
         pwa.read_svc.enforce_driver_plan_read_access(user, plan["id"])
     assert denied.value.status_code == 403
+
+
+def test_driver_exclusions_apply_to_picker_and_stale_submissions(db, monkeypatch):
+    monkeypatch.delenv("DISPATCH_EXCLUDED_DRIVER_USER_IDS", raising=False)
+    with closing(db()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO bsale.users
+            SELECT uid, 'test' || uid || '@example.test', 'gerencia', true, 'Supervisión'
+            FROM (VALUES (1), (2), (13)) AS accounts(uid);
+            INSERT INTO app.user_apps VALUES (1,'pwa',true), (2,'pwa',true), (13,'pwa',true);
+            INSERT INTO app.user_operational_profiles VALUES
+                (1,'chofer',true), (2,'chofer',true), (13,'chofer',true);
+            INSERT INTO app.user_companies VALUES (1,3), (2,3), (13,3);
+            INSERT INTO app.user_offices VALUES (1,3,1), (2,3,1), (13,3,1);
+        """)
+    result = drivers.list_available_drivers(company_id=3, office_id=1, include_diagnostics=True)
+    assert {u["user_id"] for u in result["items"]} == {10, 11, 13}
+    assert result["diagnostics"]["eligible_count"] == 3
+    missing = {d["user_id"]: d["missing"] for d in result["diagnostics"]["ineligible_near_misses"]}
+    assert missing[1] == missing[2] == ["driver_assignment_excluded"]
+    for uid in (1, 2):
+        report = drivers.diagnose_driver_eligibility(uid, company_id=3, office_id=1)
+        assert report["active"] and report["has_pwa"] and report["has_chofer_profile"]
+        assert not report["eligible"] and report["missing"] == ["driver_assignment_excluded"]
+        with pytest.raises(HTTPException) as denied:
+            _confirm(uid)
+        assert denied.value.status_code == 409
+        assert denied.value.detail["code"] == "driver_assignment_excluded"
+    _assert_nothing_saved(db)
+
+
+def test_exclusion_preserves_assigned_plan_and_allows_another_driver(db, monkeypatch):
+    plan = _confirm(10)["plan"]
+    monkeypatch.setenv("DISPATCH_EXCLUDED_DRIVER_USER_IDS", "10")
+    user = {"id": 10, "_multiapp_scope": multiapp.load_multiapp_scope(10, always_load_companies=True)}
+    assert [p["id"] for p in pwa.list_my_despachos(limit=50, user=user)["items"]] == [plan["id"]]
+    stored, = plans.list_session_plans("sesion-ors-901")
+    assert stored["driver_user_id"] == 10
+    actor = {"id": 10, "role": "gerencia"}
+    drivers.assign_driver_to_plan(
+        plan_id=plan["id"], driver_user_id=11, actor=actor,
+        reason="Relevo antes de la salida", company_id=3, office_id=1,
+    )
+    with pytest.raises(drivers.DriverAssignError) as denied:
+        drivers.assign_driver_to_plan(
+            plan_id=plan["id"], driver_user_id=10, actor=actor,
+            reason="Reenvío desde formulario antiguo", company_id=3, office_id=1,
+        )
+    assert denied.value.code == "driver_assignment_excluded"
+    assert [p["id"] for p in drivers.list_plans_for_driver_user(11)] == [plan["id"]]
