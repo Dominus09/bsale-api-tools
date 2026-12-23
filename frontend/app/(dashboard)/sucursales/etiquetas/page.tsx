@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -45,14 +45,16 @@ import {
 } from "@/lib/etiquetas-excel"
 import {
   getCompanies,
+  getLabelPriceStatus,
   getPriceListExport,
   getPriceLists,
-  getProductsMaster,
+  searchLabelProducts,
   getStoredCompanyId,
   getStoredCompanyName,
   lookupLabelProduct,
   resolveLabelProductsBatch,
   type Company,
+  type LabelPriceStatus,
   type LabelProductResolved,
   type PriceListRef,
 } from "@/lib/api"
@@ -61,26 +63,13 @@ import {
   generateLabelsPdf,
   LABEL_FORMATS,
   type LabelFormat,
-  type LabelPrintItem,
 } from "@/lib/sucursales-labels-pdf"
 import { QUILLOTANA_LOGO_GRUPO_URL } from "@/lib/quillotana-brand"
 import { resolveEtiquetasPriceList } from "@/lib/etiquetas-price-list-map"
+import { labelPrintItem, revalidateLabels, statusTimestamp, type LabelRow } from "@/lib/etiquetas-revalidate"
+import { SUPERMARKET_COMPANY, SUPERMARKET_LIST } from "@/lib/label-access"
+import { LabelsOnlyContext } from "@/lib/use-auth-me"
 import { markPromotionLabelGenerated } from "@/lib/promotion-labels-bridge"
-
-type LabelRow = {
-  id: string
-  variantId: number
-  barcode: string
-  productType: string
-  productName: string
-  variantName: string
-  displayName: string
-  price: number | null
-  salePrice: number | null
-  regularPrice: number | null
-  quantity: number
-  isOffer: boolean
-}
 
 function formatCurrency(value: number | null) {
   if (value == null) return "Sin precio"
@@ -91,8 +80,10 @@ function formatCurrency(value: number | null) {
   }).format(value)
 }
 
-function resolvedToRow(p: LabelProductResolved, quantity = 1): LabelRow {
+function resolvedToRow(p: LabelProductResolved, companyId: number, quantity = 1): LabelRow {
   return {
+    companyId,
+    priceListId: p.price_list_id,
     id: `${p.variant_id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     variantId: p.variant_id,
     barcode: p.barcode,
@@ -101,7 +92,7 @@ function resolvedToRow(p: LabelProductResolved, quantity = 1): LabelRow {
     variantName: p.variant_name || "",
     displayName: p.display_name,
     price: p.price,
-    salePrice: p.price,
+    salePrice: null,
     regularPrice: null,
     quantity,
     isOffer: false,
@@ -123,7 +114,16 @@ type ExcelImportReview = {
 }
 
 export default function EtiquetasPage() {
+  const params = useSearchParams()
+  const labelsOnly = useContext(LabelsOnlyContext)
+  return <EtiquetasEditor key={labelsOnly ? "etiquetas" : params.toString()} labelsOnly={labelsOnly} />
+}
+
+function EtiquetasEditor({ labelsOnly }: { labelsOnly: boolean }) {
   const searchParams = useSearchParams()
+  const scope = useRef(0)
+  const searchRequest = useRef(0)
+  const pdfLock = useRef(false)
   const promotionPrefillDone = useRef(false)
   const barcodeRef = useRef<HTMLInputElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -138,14 +138,15 @@ export default function EtiquetasPage() {
     })
   }, [])
 
-  const [companies, setCompanies] = useState<Company[]>([])
-  const [companyId, setCompanyId] = useState("")
-  const [priceLists, setPriceLists] = useState<PriceListRef[]>([])
-  const [priceListId, setPriceListId] = useState("")
-  const [autoPriceList, setAutoPriceList] = useState(false)
+  const [companies, setCompanies] = useState<Company[]>(labelsOnly ? [SUPERMARKET_COMPANY] : [])
+  const [companyId, setCompanyId] = useState(labelsOnly ? String(SUPERMARKET_COMPANY.company_id) : "")
+  const [priceLists, setPriceLists] = useState<PriceListRef[]>(labelsOnly ? [SUPERMARKET_LIST] : [])
+  const [priceListId, setPriceListId] = useState(labelsOnly ? String(SUPERMARKET_LIST.id) : "")
+  const [autoPriceList, setAutoPriceList] = useState(labelsOnly)
   const [appliedPriceListName, setAppliedPriceListName] = useState("")
   const [priceListWarning, setPriceListWarning] = useState<string | null>(null)
   const [labelFormat, setLabelFormat] = useState<LabelFormat>("B")
+  const editableOffers = labelFormat === "C" && !labelsOnly
 
   const [showProductType, setShowProductType] = useState(true)
   const [showBarcode, setShowBarcode] = useState(true)
@@ -165,10 +166,60 @@ export default function EtiquetasPage() {
   const [excelReviewOpen, setExcelReviewOpen] = useState(false)
   const [excelReview, setExcelReview] = useState<ExcelImportReview | null>(null)
   const [priceListExportLoading, setPriceListExportLoading] = useState(false)
+  const [priceStatus, setPriceStatus] = useState<LabelPriceStatus | null>(null)
+  const [printWarning, setPrintWarning] = useState<string | null>(null)
 
   const cid = parseInt(companyId, 10)
   const plid = parseInt(priceListId, 10)
   const configReady = Number.isFinite(cid) && cid > 0 && Number.isFinite(plid) && plid > 0
+  const statusTime = statusTimestamp(priceStatus)
+  const pricesReady = configReady && priceStatus?.ready === true && Boolean(statusTime)
+  const busy = loading || pdfLoading || priceListExportLoading
+  const canPrint = pricesReady && !busy && rows.length > 0
+
+  const refreshStatus = useCallback(async () => {
+    if (!configReady) return false
+    const request = scope.current
+    setPriceStatus(null)
+    try {
+      const result = await getLabelPriceStatus(cid, plid)
+      if (request !== scope.current) return false
+      setPriceStatus(result)
+      return result.ready === true && Boolean(statusTimestamp(result))
+    } catch (e) {
+      if (request === scope.current) {
+        setPriceStatus({
+          ready: false,
+          source: "",
+          updated_at: null,
+          message: e instanceof Error ? e.message : "No se pudo validar la lista de precios.",
+        })
+      }
+      return false
+    }
+  }, [configReady, cid, plid])
+
+  useEffect(() => {
+    void refreshStatus()
+    return () => { scope.current += 1 }
+  }, [refreshStatus])
+
+  function resetQueue() {
+    if (labelsOnly || busy) return false
+    if (rows.length && !window.confirm("Cambiar de empresa o lista vaciará la cola de etiquetas. ¿Continuar?")) return false
+    scope.current += 1
+    setRows([])
+    setPreviewOpen(false)
+    setExcelReviewOpen(false)
+    setExcelReview(null)
+    setPriceStatus(null)
+    setPrintWarning(null)
+    setScanMessage(null)
+    setSearchInput("")
+    setSearchResults([])
+    setBarcodeInput("")
+    return true
+  }
 
   const activeCompany = useMemo(
     () => companies.find((c) => c.company_id === cid),
@@ -183,10 +234,13 @@ export default function EtiquetasPage() {
   )
 
   const handleDownloadPriceList = useCallback(async () => {
-    if (!configReady) return
+    if (labelsOnly || !pricesReady || busy) return
+    const request = scope.current
     setPriceListExportLoading(true)
     try {
+      if (!(await refreshStatus())) return
       const exportRows = await getPriceListExport(cid, plid)
+      if (request !== scope.current) return
       if (exportRows.length === 0) {
         setScanError(true)
         setScanMessage("La lista de precios no tiene registros para esta empresa")
@@ -204,14 +258,17 @@ export default function EtiquetasPage() {
     } finally {
       setPriceListExportLoading(false)
     }
-  }, [configReady, cid, plid, selectedPriceListName, activeCompanyName])
+  }, [labelsOnly, pricesReady, busy, cid, plid, selectedPriceListName, activeCompanyName, refreshStatus])
 
   const totalLabels = rows.reduce((s, r) => s + r.quantity, 0)
   const estimatedPages = estimateLabelPages(totalLabels, labelFormat)
 
   useEffect(() => {
+    if (labelsOnly) return
+    let cancelled = false
     getCompanies()
       .then((list) => {
+        if (cancelled) return
         setCompanies(list)
         const urlCompany = searchParams.get("company_id")
         const stored = getStoredCompanyId()
@@ -222,10 +279,12 @@ export default function EtiquetasPage() {
             : list.find((c) => c.company_id === stored)?.company_id ?? list[0]?.company_id
         if (defaultId != null) setCompanyId(String(defaultId))
       })
-      .catch(() => setCompanies([]))
-  }, [searchParams])
+      .catch(() => { if (!cancelled) setCompanies([]) })
+    return () => { cancelled = true }
+  }, [searchParams, labelsOnly])
 
   useEffect(() => {
+    if (labelsOnly) return
     if (!companyId) {
       setPriceLists([])
       setPriceListId("")
@@ -237,23 +296,27 @@ export default function EtiquetasPage() {
     const company = companies.find((c) => String(c.company_id) === companyId)
     const companyName = company?.name ?? getStoredCompanyName() ?? ""
 
+    let cancelled = false
     getPriceLists(cid)
       .then((lists) => {
+        if (cancelled) return
         setPriceLists(lists)
         const resolved = resolveEtiquetasPriceList(companyName, lists)
-        setPriceListId(resolved.priceListId)
+        setPriceListId(resolved.auto ? resolved.priceListId : "")
         setAutoPriceList(resolved.auto)
         setAppliedPriceListName(resolved.priceListName)
         setPriceListWarning(resolved.warning)
       })
       .catch(() => {
+        if (cancelled) return
         setPriceLists([])
         setPriceListId("")
         setAutoPriceList(false)
         setAppliedPriceListName("")
-        setPriceListWarning(null)
+        setPriceListWarning("No se pudieron cargar las listas. Recargue la página.")
       })
-  }, [companyId, cid, companies])
+    return () => { cancelled = true }
+  }, [companyId, cid, companies, labelsOnly])
 
   useEffect(() => {
     focusBarcodeInput()
@@ -261,9 +324,14 @@ export default function EtiquetasPage() {
 
   /** Prefill desde Promociones: snapshot congelado → cola de etiquetas formato C */
   useEffect(() => {
-    if (promotionPrefillDone.current) return
+    if (labelsOnly || promotionPrefillDone.current) return
     if (searchParams.get("from") !== "promotion") return
-    if (!configReady) return
+    if (!pricesReady) return
+    const company = searchParams.get("company_id")
+    if (company && Number(company) !== cid) {
+      setPrintWarning("La promoción corresponde a otra empresa. Revise la selección.")
+      return
+    }
 
     const barcode = (searchParams.get("barcode") || "").trim()
     if (!barcode) return
@@ -272,9 +340,11 @@ export default function EtiquetasPage() {
     const saleRaw = searchParams.get("sale_price")
     const regular = regularRaw ? parseFloat(regularRaw) : NaN
     const sale = saleRaw ? parseFloat(saleRaw) : NaN
-    const snapshotId = searchParams.get("snapshot_id")
+    const snapshotId = Number(searchParams.get("snapshot_id"))
     const formatParam = searchParams.get("format")
 
+    const request = scope.current
+    setLoading(true)
     promotionPrefillDone.current = true
     if (formatParam === "A" || formatParam === "B" || formatParam === "C") {
       setLabelFormat(formatParam)
@@ -284,31 +354,30 @@ export default function EtiquetasPage() {
 
     void lookupLabelProduct(cid, plid, barcode)
       .then((product) => {
+        if (request !== scope.current) return
         if (!product) {
           setScanError(true)
           setScanMessage(`No se encontró el producto de la promoción (${barcode})`)
           return
         }
-        const salePrice = Number.isFinite(sale) ? sale : product.price
+        const salePrice = Number.isFinite(sale) ? sale : null
         const regularPrice = Number.isFinite(regular) ? regular : null
         const row: LabelRow = {
-          ...resolvedToRow(product, 1),
+          ...resolvedToRow(product, cid),
           isOffer: true,
-          price: salePrice,
           salePrice,
           regularPrice,
+          promotionSnapshotId: Number.isSafeInteger(snapshotId) && snapshotId > 0 ? snapshotId : undefined,
         }
         setRows([row])
-        if (snapshotId) {
-          const sid = parseInt(snapshotId, 10)
-          if (Number.isFinite(sid)) markPromotionLabelGenerated(sid)
-        }
       })
-      .catch(() => {
+      .catch((e) => {
+        if (request !== scope.current) return
         setScanError(true)
-        setScanMessage("No se pudo cargar el producto desde la promoción")
+        setScanMessage(e instanceof Error ? e.message : "No se pudo cargar el producto desde la promoción")
       })
-  }, [searchParams, configReady, cid, plid])
+      .finally(() => { if (request === scope.current) setLoading(false) })
+  }, [searchParams, pricesReady, cid, plid, labelsOnly])
 
   const addResolved = useCallback(
     (product: LabelProductResolved, quantity = 1) => {
@@ -321,22 +390,23 @@ export default function EtiquetasPage() {
               : r,
           )
         }
-        return [...prev, resolvedToRow(product, quantity)]
+        return [...prev, resolvedToRow(product, cid, quantity)]
       })
     },
-    [],
+    [cid],
   )
 
   const handleScan = useCallback(async () => {
-    if (scanLockRef.current) return
+    if (scanLockRef.current || busy) return
     const bc = barcodeInput.trim()
     if (!bc) return
-    if (!configReady) {
-      setScanMessage("Seleccione empresa y lista de precios")
+    if (!pricesReady) {
+      setScanMessage("Verifique la lista de precios antes de agregar productos.")
       setScanError(true)
       focusBarcodeInput()
       return
     }
+    const request = scope.current
     scanLockRef.current = true
     setBarcodeInput("")
     setScanMessage(null)
@@ -344,6 +414,7 @@ export default function EtiquetasPage() {
     setLoading(true)
     try {
       const product = await lookupLabelProduct(cid, plid, bc)
+      if (request !== scope.current) return
       if (!product) {
         setScanMessage(`No encontrado: ${bc}`)
         setScanError(true)
@@ -352,43 +423,51 @@ export default function EtiquetasPage() {
         setScanMessage(product.display_name)
         setScanError(false)
       }
-    } catch {
-      setScanMessage("Error al buscar producto")
+    } catch (e) {
+      setScanMessage(e instanceof Error ? e.message : "Error al buscar producto")
       setScanError(true)
     } finally {
       setLoading(false)
       scanLockRef.current = false
       focusBarcodeInput()
     }
-  }, [barcodeInput, configReady, cid, plid, addResolved, focusBarcodeInput])
+  }, [barcodeInput, pricesReady, busy, cid, plid, addResolved, focusBarcodeInput])
 
   const handleSearch = useCallback(async () => {
+    const request = scope.current
+    const search = ++searchRequest.current
     const term = searchInput.trim()
-    if (term.length < 2) {
+    if (!pricesReady || busy || term.length < 2) {
       setSearchResults([])
       return
     }
     try {
-      const res = await getProductsMaster({ search: term, limit: 8 })
+      const res = await searchLabelProducts(cid, plid, term)
+      if (request !== scope.current || search !== searchRequest.current) return
       setSearchResults(
         res.items.map((it) => ({
           barcode: it.barcode,
           name: [it.product_name, it.variant_name].filter(Boolean).join(" "),
         })),
       )
-    } catch {
+    } catch (e) {
+      if (request !== scope.current || search !== searchRequest.current) return
       setSearchResults([])
+      setScanError(true)
+      setScanMessage(e instanceof Error ? e.message : "No se pudo consultar la lista de precios.")
     }
-  }, [searchInput])
+  }, [searchInput, pricesReady, busy, cid, plid])
 
   const pickSearchResult = useCallback(
     async (barcode: string) => {
-      if (!configReady) return
+      if (!pricesReady || busy) return
+      const request = scope.current
       setLoading(true)
       setSearchResults([])
       setSearchInput("")
       try {
         const product = await lookupLabelProduct(cid, plid, barcode)
+        if (request !== scope.current) return
         if (product) {
           addResolved(product, 1)
           setScanMessage(product.display_name)
@@ -397,17 +476,21 @@ export default function EtiquetasPage() {
           setScanMessage("No encontrado")
           setScanError(true)
         }
+      } catch (e) {
+        setScanError(true)
+        setScanMessage(e instanceof Error ? e.message : "Error al buscar producto")
       } finally {
         setLoading(false)
         focusBarcodeInput()
       }
     },
-    [configReady, cid, plid, addResolved, focusBarcodeInput],
+    [pricesReady, busy, cid, plid, addResolved, focusBarcodeInput],
   )
 
   const handleExcel = useCallback(
     async (file: File) => {
-      if (!configReady) return
+      if (!pricesReady || busy) return
+      const request = scope.current
       setLoading(true)
       try {
         const buffer = await file.arrayBuffer()
@@ -419,6 +502,7 @@ export default function EtiquetasPage() {
         }
         const merged = mergeEtiquetasExcelRows(parsed.rows)
         const { resolved, errors } = await resolveLabelProductsBatch(cid, plid, merged)
+        if (request !== scope.current) return
         const qtyByBarcode = new Map(merged.map((m) => [m.barcode, m.quantity]))
         const barcodeMappings: { read: string; matched: string }[] = []
         for (const item of resolved) {
@@ -458,7 +542,7 @@ export default function EtiquetasPage() {
         if (fileRef.current) fileRef.current.value = ""
       }
     },
-    [configReady, cid, plid],
+    [pricesReady, busy, cid, plid],
   )
 
   const confirmExcelImport = useCallback(() => {
@@ -475,7 +559,7 @@ export default function EtiquetasPage() {
               : r,
           )
         } else {
-          next.push(resolvedToRow(item, item.quantity))
+          next.push(resolvedToRow(item, cid, item.quantity))
         }
       }
       return next
@@ -489,29 +573,57 @@ export default function EtiquetasPage() {
     setExcelReviewOpen(false)
     setExcelReview(null)
     focusBarcodeInput()
-  }, [excelReview, focusBarcodeInput])
+  }, [excelReview, focusBarcodeInput, cid])
 
-  const printItems: LabelPrintItem[] = rows.map((r) => ({
-    barcode: r.barcode,
-    productType: r.productType,
-    productName: r.productName,
-    variantName: r.variantName,
-    price: r.price,
-    sale_price: labelFormat === "C" ? (r.salePrice ?? r.price) : r.price,
-    regular_price: labelFormat === "C" ? r.regularPrice : null,
-    isOffer: r.isOffer,
-    quantity: r.quantity,
-  }))
+  const printItems = rows.map((r) => labelPrintItem(r, labelFormat))
 
   const handleExportPdf = async () => {
+    if (!canPrint || pdfLock.current) return
+    const request = scope.current
+    pdfLock.current = true
+    setPrintWarning(null)
     setPdfLoading(true)
     try {
-      await generateLabelsPdf(printItems, labelFormat, {
+      if (!(await refreshStatus())) {
+        setPreviewOpen(false)
+        return
+      }
+      const { resolved, errors } = await resolveLabelProductsBatch(
+        cid, plid, rows.map(({ barcode }) => ({ barcode, quantity: 1 })),
+      )
+      if (request !== scope.current) return
+      if (errors.length) {
+        throw new Error(`${errors[0].barcode} — ${errors[0].error}. Revise el código o retírelo de la cola.`)
+      }
+      const { refreshed, changed } = revalidateLabels(rows, resolved, cid, plid, labelFormat)
+      setRows(refreshed)
+      if (changed.length) {
+        setPreviewOpen(false)
+        setPrintWarning(`Se actualizaron precios de lista en la cola (${changed.length}). ${changed.slice(0, 3).join(", ")}${changed.length > 3 ? "…" : "."} Revise los cambios y vuelva a exportar.`)
+        return
+      }
+      await generateLabelsPdf(refreshed.map((row) => labelPrintItem(row, labelFormat)), labelFormat, {
         showProductType,
         showBarcode,
         showPrice,
       })
+      // Evitar marcar como impresa una promoción que quedó pendiente de validación.
+      if (editableOffers && showPrice) {
+        for (const row of refreshed) {
+          if (row.isOffer && row.promotionSnapshotId) {
+            try {
+              markPromotionLabelGenerated(row.promotionSnapshotId)
+            } catch {
+              setPrintWarning("Se generó el PDF, pero el navegador no guardó el estado de la promoción.")
+            }
+          }
+        }
+      }
+    } catch (e) {
+      setPreviewOpen(false)
+      setPrintWarning(e instanceof Error ? e.message : "No se pudo validar el PDF. Vuelva a intentarlo.")
     } finally {
+      pdfLock.current = false
       setPdfLoading(false)
     }
   }
@@ -519,7 +631,7 @@ export default function EtiquetasPage() {
   const gridPreview = LABEL_FORMATS[labelFormat]
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" inert={pdfLoading} aria-busy={pdfLoading}>
       {/* Graphite Premium 6.0 · encabezado unificado (sin tocar impresión) */}
       <div className="flex flex-col gap-4 border-b border-lq-line pb-5 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
@@ -538,22 +650,28 @@ export default function EtiquetasPage() {
             variant="outline"
             className="h-11 sm:h-9"
             onClick={() => setPreviewOpen(true)}
-            disabled={rows.length === 0}
+            disabled={!canPrint}
           >
             <FileText className="mr-2 h-4 w-4" />
             Vista previa
           </Button>
-          <Button className="h-11 sm:h-9" onClick={handleExportPdf} disabled={rows.length === 0 || pdfLoading}>
+          <Button className="h-11 sm:h-9" onClick={handleExportPdf} disabled={!canPrint}>
             {pdfLoading ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             ) : (
               <Printer className="mr-2 h-4 w-4" />
             )}
-            Exportar PDF
+            {pdfLoading ? "Validando precios…" : "Exportar PDF"}
           </Button>
         </div>
       </div>
 
+      {printWarning && (
+        <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          {printWarning}
+        </div>
+      )}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Configuración</CardTitle>
@@ -562,7 +680,19 @@ export default function EtiquetasPage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2 sm:col-span-2">
               <Label>Empresa activa</Label>
-              <Select value={companyId} onValueChange={setCompanyId}>
+              <Select
+                value={companyId}
+                disabled={busy || labelsOnly}
+                onValueChange={(value) => {
+                  if (value === companyId || !resetQueue()) return
+                  setPriceListId("")
+                  setPriceLists([])
+                  setAutoPriceList(false)
+                  setAppliedPriceListName("")
+                  setPriceListWarning(null)
+                  setCompanyId(value)
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue placeholder="Seleccionar empresa" />
                 </SelectTrigger>
@@ -591,11 +721,12 @@ export default function EtiquetasPage() {
                 <Select
                   value={priceListId}
                   onValueChange={(v) => {
+                    if (v === priceListId || !resetQueue()) return
                     setPriceListId(v)
                     const pl = priceLists.find((p) => String(p.id) === v)
                     setAppliedPriceListName(pl?.name ?? "")
                   }}
-                  disabled={!companyId || priceLists.length === 0}
+                  disabled={busy || !companyId || priceLists.length === 0}
                 >
                   <SelectTrigger>
                     <SelectValue placeholder="Seleccionar lista de precios" />
@@ -609,11 +740,31 @@ export default function EtiquetasPage() {
                   </SelectContent>
                 </Select>
               )}
-              {priceListWarning && (
+              {priceListWarning && !priceListId && (
                 <p className="flex items-start gap-1.5 text-xs text-amber-700">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  Seleccione la lista manualmente o revise el mapeo en consola.
+                  {priceLists.length ? "Seleccione la lista de precios para esta empresa." : "No hay listas disponibles. Recargue la página."}
                 </p>
+              )}
+              {configReady && (
+                <div aria-live="polite" className="space-y-1 text-xs text-muted-foreground">
+                  {!priceStatus ? (
+                    <p>Consultando precios en Bsale…</p>
+                  ) : (
+                    <>
+                      {statusTime && <p>Última actualización en Chile · {statusTime}</p>}
+                      {!pricesReady && (
+                        <div role="alert" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950">
+                          <p>{priceStatus.message || "No hay una actualización vigente para esta lista."}</p>
+                          <p>La impresión queda pendiente hasta validar los precios.</p>
+                          <Button variant="outline" size="sm" className="mt-2" disabled={busy} onClick={() => void refreshStatus()}>
+                            Reintentar
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               )}
             </div>
 
@@ -728,7 +879,7 @@ export default function EtiquetasPage() {
                 autoFocus
               />
             </div>
-            <Button size="lg" onClick={() => void handleScan()} disabled={loading}>
+            <Button size="lg" onClick={() => void handleScan()} disabled={busy || !pricesReady}>
               {loading ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               ) : (
@@ -759,10 +910,14 @@ export default function EtiquetasPage() {
                   id="product-search"
                   placeholder="Nombre del producto..."
                   value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
+                  onChange={(e) => {
+                    searchRequest.current += 1
+                    setSearchResults([])
+                    setSearchInput(e.target.value)
+                  }}
                   onKeyDown={(e) => e.key === "Enter" && void handleSearch()}
                 />
-                <Button type="button" variant="outline" onClick={() => void handleSearch()}>
+                <Button type="button" variant="outline" disabled={busy || !pricesReady} onClick={() => void handleSearch()}>
                   <Search className="h-4 w-4" />
                 </Button>
               </div>
@@ -773,6 +928,7 @@ export default function EtiquetasPage() {
                       <button
                         type="button"
                         className="w-full px-3 py-2 text-left text-sm hover:bg-muted"
+                        disabled={busy || !pricesReady}
                         onClick={() => void pickSearchResult(r.barcode)}
                       >
                         <span className="font-medium">{r.name}</span>
@@ -804,24 +960,26 @@ export default function EtiquetasPage() {
                 <Download className="mr-2 h-4 w-4" />
                 Descargar plantilla Excel
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void handleDownloadPriceList()}
-                disabled={priceListExportLoading || !configReady}
-              >
-                {priceListExportLoading ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="mr-2 h-4 w-4" />
-                )}
-                Descargar lista de precios
-              </Button>
+              {!labelsOnly && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handleDownloadPriceList()}
+                  disabled={busy || !pricesReady}
+                >
+                  {priceListExportLoading ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="mr-2 h-4 w-4" />
+                  )}
+                  Descargar lista de precios
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => fileRef.current?.click()}
-                disabled={loading || !configReady}
+                disabled={busy || !pricesReady}
               >
                 <Upload className="mr-2 h-4 w-4" />
                 Cargar Excel
@@ -879,7 +1037,10 @@ export default function EtiquetasPage() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setRows([])}
+                  onClick={() => {
+                    setRows([])
+                    setPrintWarning(null)
+                  }}
                 className="text-destructive hover:text-destructive"
               >
                 Limpiar lista
@@ -903,11 +1064,11 @@ export default function EtiquetasPage() {
                     <th className="pb-3 pr-2">Producto</th>
                     <th className="pb-3 pr-2">Tipo</th>
                     <th className="pb-3 pr-2 text-right">Precio</th>
-                    {labelFormat === "C" && (
+                    {editableOffers && (
                       <th className="pb-3 pr-2 text-right">Precio ref.</th>
                     )}
                     <th className="pb-3 pr-2 text-center">Cant.</th>
-                    {labelFormat === "C" && (
+                    {editableOffers && (
                       <th className="pb-3 pr-2 text-center">Oferta</th>
                     )}
                     <th className="pb-3" />
@@ -920,12 +1081,13 @@ export default function EtiquetasPage() {
                       <td className="py-3 pr-2 font-medium">{row.displayName}</td>
                       <td className="py-3 pr-2 text-muted-foreground">{row.productType || "—"}</td>
                       <td className="py-3 pr-2 text-right font-semibold">
-                        {formatCurrency(labelFormat === "C" ? row.salePrice ?? row.price : row.price)}
+                        {formatCurrency(labelFormat === "C" && row.isOffer ? row.salePrice ?? row.price : row.price)}
                       </td>
-                      {labelFormat === "C" && (
+                      {editableOffers && (
                         <td className="py-3 pr-2">
                           <Input
                             type="number"
+                            min={1}
                             className="h-8 w-24 text-right text-xs"
                             placeholder="Antes"
                             value={row.regularPrice ?? ""}
@@ -937,6 +1099,7 @@ export default function EtiquetasPage() {
                                     ? {
                                         ...r,
                                         regularPrice: v === "" ? null : Number(v),
+                                        isOffer: v !== "" || r.isOffer,
                                       }
                                     : r,
                                 ),
@@ -980,7 +1143,7 @@ export default function EtiquetasPage() {
                           </Button>
                         </div>
                       </td>
-                      {labelFormat === "C" && (
+                      {editableOffers && (
                         <td className="py-3 pr-2 text-center">
                           <Switch
                             checked={row.isOffer}
@@ -991,7 +1154,6 @@ export default function EtiquetasPage() {
                                     ? {
                                         ...r,
                                         isOffer: checked,
-                                        salePrice: r.salePrice ?? r.price,
                                       }
                                     : r,
                                 ),
@@ -1272,9 +1434,9 @@ export default function EtiquetasPage() {
             <Button variant="outline" onClick={() => setPreviewOpen(false)}>
               Cerrar
             </Button>
-            <Button onClick={() => void handleExportPdf()} disabled={pdfLoading}>
+            <Button onClick={() => void handleExportPdf()} disabled={!canPrint}>
               <Printer className="mr-2 h-4 w-4" />
-              Exportar PDF
+              {pdfLoading ? "Validando precios…" : "Exportar PDF"}
             </Button>
           </div>
         </DialogContent>

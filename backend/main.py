@@ -3,7 +3,8 @@ import os
 
 from typing import Annotated
 
-from fastapi import FastAPI, Header
+from fastapi import Depends, FastAPI, Header
+from backend.auth.labels import enforce_labels_only
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,7 @@ def _cors_allow_origin_regex() -> str | None:
 app = FastAPI(
     title="Quillotana Analytics API",
     version="1.0",
+    dependencies=[Depends(enforce_labels_only)],
 )
 # CORS: middleware ASGI propio (preflight + ACAO en cada respuesta) además de ser tolerante
 # con proxies; el panel usa Bearer, sin cookies → no hace falta Access-Control-Allow-Credentials.

@@ -1,4 +1,4 @@
-"""Jerarquía OWNER > GERENCIA > ADM > OPERATIVO.
+"""Jerarquía OWNER > GERENCIA > ADM > OPERATIVO > ETIQUETAS.
 
 OWNER no es un rol en bsale.users: se reconoce por AUTH_OWNER_USER_IDS
 (IDs reales de bsale.users) frente a la identidad enriquecida del JWT.
@@ -15,7 +15,12 @@ RANK_OWNER = 40
 RANK_GERENCIA = 30
 RANK_ADM = 20
 RANK_OPERATIVO = 10
+RANK_ETIQUETAS = 5
 RANK_UNKNOWN = 0
+
+ROLE_ETIQUETAS = "etiquetas"
+ETIQUETAS_COMPANY_ID = 3
+ETIQUETAS_OFFICE_ID = 3
 
 
 def owner_user_ids() -> frozenset[int]:
@@ -69,6 +74,8 @@ def role_rank(role: str | None) -> int:
         return RANK_ADM
     if r == "operativo":
         return RANK_OPERATIVO
+    if r == ROLE_ETIQUETAS:
+        return RANK_ETIQUETAS
     return RANK_UNKNOWN
 
 

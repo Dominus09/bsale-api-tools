@@ -46,9 +46,24 @@ function mergeDual(
   normal: LabelProductResolved | null,
   socio: LabelProductResolved | null,
   quantity: number,
+  normalListId: number,
+  socioListId: number,
 ): Etiquetas2ProductRow | null {
   const base = normal ?? socio
   if (!base) return null
+  if (
+    normal && socio &&
+    (normal.variant_id !== socio.variant_id || normal.barcode !== socio.barcode)
+  ) {
+    throw new Error(`Las listas no coinciden para el código ${base.barcode}. Revise la variante en Bsale.`)
+  }
+  if (
+    normalListId === socioListId ||
+    (normal?.price != null && normal.price_list_id !== normalListId) ||
+    (socio?.price != null && socio.price_list_id !== socioListId)
+  ) {
+    throw new Error(`Revise las listas de precios del código ${base.barcode}.`)
+  }
 
   const normalPrice =
     normal?.price != null && Number.isFinite(normal.price) ? normal.price : null
@@ -84,25 +99,39 @@ export async function lookupDualLabelProduct(
     lookupLabelProduct(companyId, normalListId, barcode),
     lookupLabelProduct(companyId, socioListId, barcode),
   ])
-  return mergeDual(normal, socio, 1)
+  return mergeDual(normal, socio, 1, normalListId, socioListId)
 }
 
-function indexResolved(
-  items: (LabelProductResolved & { quantity: number })[],
-): {
-  byVariant: Map<number, LabelProductResolved & { quantity: number }>
-  byBarcode: Map<string, LabelProductResolved & { quantity: number }>
-} {
-  const byVariant = new Map<number, LabelProductResolved & { quantity: number }>()
-  const byBarcode = new Map<string, LabelProductResolved & { quantity: number }>()
-  for (const it of items) {
-    byVariant.set(it.variant_id, it)
-    const bc = (it.matched_barcode || it.barcode || "").trim()
-    if (bc) byBarcode.set(bc, it)
-    const read = (it.read_barcode || "").trim()
-    if (read) byBarcode.set(read, it)
+export function hasDualPrices(row: Etiquetas2ProductRow): boolean {
+  return [row.normalPrice, row.socioPrice].every(
+    (price) => price != null && Number.isFinite(price) && Math.round(price) > 0,
+  )
+}
+
+/** Conservar el orden y las copias de la cola. Un código reasignado exige volver a escanear. */
+export function revalidateDualLabelRows(
+  rows: Etiquetas2ProductRow[],
+  resolved: Etiquetas2ProductRow[],
+) {
+  const byBarcode = new Map(resolved.map((row) => [row.barcode, row]))
+  const changed: string[] = []
+  if (byBarcode.size !== resolved.length || resolved.length !== rows.length) {
+    throw new Error("Hay productos sin confirmar o duplicados. Revise los códigos de la cola.")
   }
-  return { byVariant, byBarcode }
+  const refreshed = rows.map((row) => {
+    const fresh = byBarcode.get(row.barcode)
+    if (!fresh || fresh.variantId !== row.variantId) {
+      throw new Error(`Cambió la variante del código ${row.barcode}. Retírela y vuelva a escanearla.`)
+    }
+    if (!hasDualPrices(fresh)) {
+      throw new Error(`Falta el precio normal o socio de ${row.displayName} (${row.barcode}). Revise Bsale.`)
+    }
+    if (fresh.normalPrice !== row.normalPrice || fresh.socioPrice !== row.socioPrice) {
+      changed.push(fresh.displayName)
+    }
+    return { ...fresh, id: row.id, quantity: row.quantity }
+  })
+  return { refreshed, changed }
 }
 
 /**
@@ -126,29 +155,30 @@ export async function resolveDualLabelProductsBatch(
     resolveLabelProductsBatch(companyId, socioListId, items),
   ])
 
-  const nIdx = indexResolved(normalBatch.resolved)
-  const sIdx = indexResolved(socioBatch.resolved)
-
-  const seenVariants = new Set<number>()
+  const socios = new Map(socioBatch.resolved.map((s) => [s.variant_id, s]))
+  if (
+    socios.size !== socioBatch.resolved.length ||
+    new Set(normalBatch.resolved.map((r) => r.variant_id)).size !== normalBatch.resolved.length
+  ) {
+    throw new Error("Hay variantes duplicadas. Revise los códigos de ambas listas.")
+  }
   const resolved: Etiquetas2ProductRow[] = []
 
-  // Preferir filas presentes en Normal; completar Socio por variant_id.
+  // El código de barras por sí solo no identifica una variante.
   for (const n of normalBatch.resolved) {
-    seenVariants.add(n.variant_id)
-    const s =
-      sIdx.byVariant.get(n.variant_id) ??
-      sIdx.byBarcode.get((n.barcode || "").trim()) ??
-      null
-    const row = mergeDual(n, s, n.quantity)
+    const s = socios.get(n.variant_id) ?? null
+    const row = mergeDual(n, s, n.quantity, normalListId, socioListId)
     if (row) resolved.push(row)
+    socios.delete(n.variant_id)
   }
 
   // Productos solo en Socio (sin precio Normal) — aún se listan para revisión.
-  for (const s of socioBatch.resolved) {
-    if (seenVariants.has(s.variant_id)) continue
-    seenVariants.add(s.variant_id)
-    const row = mergeDual(null, s, s.quantity)
+  for (const s of socios.values()) {
+    const row = mergeDual(null, s, s.quantity, normalListId, socioListId)
     if (row) resolved.push(row)
+  }
+  if (new Set(resolved.map((r) => r.barcode)).size !== resolved.length) {
+    throw new Error("El mismo código aparece en más de una variante. Revise las listas en Bsale.")
   }
 
   const errors = [

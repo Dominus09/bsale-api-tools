@@ -25,7 +25,12 @@ from backend.auth.audit import (
     record_auth_event,
 )
 from backend.auth.passwords import hash_password
-from backend.auth.hierarchy import is_owner_id
+from backend.auth.hierarchy import (
+    ETIQUETAS_COMPANY_ID,
+    ETIQUETAS_OFFICE_ID,
+    ROLE_ETIQUETAS,
+    is_owner_id,
+)
 from backend.auth.permissions import ADMIN_ROLES, normalized_role
 from backend.auth.user_admin_access import ASSIGNABLE_ROLES, assert_panel_action_allowed
 from backend.db import get_connection
@@ -343,7 +348,7 @@ def list_companies_catalog() -> list[dict[str, Any]]:
 def roles_catalog() -> dict[str, Any]:
     return {
         "assignable_roles": sorted(ASSIGNABLE_ROLES),
-        "hierarchy": ["OWNER", "GERENCIA", "ADM", "OPERATIVO"],
+        "hierarchy": ["OWNER", "GERENCIA", "ADM", "OPERATIVO", "ETIQUETAS"],
         "module_matrix": [
             {
                 "role": "owner",
@@ -401,14 +406,30 @@ def roles_catalog() -> dict[str, Any]:
                     "gondolas_cancel": False,
                 },
             },
+            {
+                "role": ROLE_ETIQUETAS,
+                "label": "Solo etiquetas de precios del supermercado",
+                "modules": {
+                    "user_admin": False,
+                    "user_admin_view": False,
+                    "diagnostics": False,
+                    "costs": False,
+                    "margins": False,
+                    "promotions_approve": False,
+                    "gondolas_operate": False,
+                    "gondolas_cancel": False,
+                    "price_labels": True,
+                },
+            },
         ],
         "notes": [
             "OWNER se configura con AUTH_OWNER_USER_IDS (ID de bsale.users); no es un rol asignable.",
-            "Jerarquía: OWNER > GERENCIA > ADM > OPERATIVO.",
+            "Jerarquía: OWNER > GERENCIA > ADM > OPERATIVO > ETIQUETAS.",
             "Mutar usuarios: OWNER o correo en AUTH_USER_ADMIN_EMAILS.",
             "Asignar ADM: OWNER o GERENCIA en AUTH_ASSIGN_ADM_EMAILS.",
             "Solo OWNER puede crear o promover a GERENCIA.",
-            "ADM autorizado solo administra OPERATIVO.",
+            "ADM autorizado solo administra OPERATIVO y ETIQUETAS.",
+            "ETIQUETAS solo se asigna a cuentas nuevas para Supermercado La Quillotana.",
             "Las cuentas OWNER no se gestionan desde este panel.",
         ],
     }
@@ -473,6 +494,16 @@ def create_user(
     apps_n = ma.normalize_apps(apps)
     profiles_n = ma.normalize_profiles(profiles)
     offices_n = ma.normalize_office_scopes(office_scopes)
+    if role_n == ROLE_ETIQUETAS and (
+        company_ids != [ETIQUETAS_COMPANY_ID]
+        or apps_n != [ma.APP_ERP]
+        or profiles_n
+        or offices_n != [(ETIQUETAS_COMPANY_ID, ETIQUETAS_OFFICE_ID)]
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Etiquetas requiere solo ERP, La Quillotana SpA y su supermercado, sin perfiles PWA.",
+        )
     if apps_n is not None and profiles_n is not None:
         ma.validate_apps_profiles_consistency(apps_n, profiles_n)
     elif profiles_n:
@@ -518,6 +549,8 @@ def create_user(
         )
         row = cur.fetchone()
         user_id = int(row[0])
+        if role_n == ROLE_ETIQUETAS and is_owner_id(user_id):
+            raise HTTPException(status_code=409, detail="El ID está reservado para un propietario.")
         companies = list(company_ids or [])
         _set_user_companies(cur, user_id, companies)
         multi_written = ma.apply_multiapp_writes(
@@ -608,6 +641,14 @@ def update_user(
             changing_companies=company_ids is not None,
         )
         _guard_self_privilege_change(actor=actor, user_id=user_id, role=role, active=active)
+
+        if normalized_role({"role": prev_role}) == ROLE_ETIQUETAS and any(
+            value is not None for value in (email, company_ids, apps, profiles, office_scopes)
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="En una cuenta de etiquetas solo se pueden editar el nombre y el estado.",
+            )
 
         _ensure_not_last_admin(
             cur,

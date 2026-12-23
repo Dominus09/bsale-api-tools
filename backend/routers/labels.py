@@ -2,92 +2,20 @@
 
 from __future__ import annotations
 
-import logging
-from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
 
-from backend.db import get_connection
+from backend.auth.labels import check_label_list
+from backend.auth.multiapp import require_erp_app
+from backend.services.label_prices import load_rows, price_book
 from backend.utils.label_barcode_variants import (
     barcode_lookup_candidates,
     normalize_barcode_read,
 )
 
 router = APIRouter(tags=["labels"])
-logger = logging.getLogger(__name__)
-
-_LABEL_PRODUCT_SQL = """
-SELECT
-    v.bsale_id AS variant_id,
-    BTRIM(v.bar_code) AS barcode,
-    v.code AS sku,
-    p.name AS product_name,
-    v.description AS variant_name,
-    pt.name AS product_type,
-    COALESCE(vp.price_gross, vp.price_net)::numeric AS price,
-    vp.price_list_id,
-    pl.name AS price_list_name
-FROM bsale.variants v
-INNER JOIN bsale.products p
-    ON p.company_id = v.company_id
-   AND p.bsale_id = v.product_id
-LEFT JOIN bsale.product_types pt
-    ON pt.company_id = p.company_id
-   AND pt.bsale_id = p.product_type_id
-LEFT JOIN bsale.variant_prices vp
-    ON vp.company_id = v.company_id
-   AND vp.variant_id = v.bsale_id
-   AND vp.price_list_id = %s
-LEFT JOIN bsale.price_lists pl
-    ON pl.company_id = vp.company_id
-   AND pl.bsale_id = vp.price_list_id
-WHERE v.company_id = %s
-  AND BTRIM(v.bar_code) = BTRIM(%s)
-ORDER BY v.bsale_id
-LIMIT 1
-"""
-
-
-_PRICE_LIST_EXPORT_SQL = """
-SELECT
-    pt.name AS product_type,
-    p.name AS product_name,
-    v.description AS variant_name,
-    BTRIM(v.bar_code) AS barcode,
-    v.code AS sku,
-    vp.price_gross,
-    pl.name AS price_list_name,
-    vp.variant_id
-FROM bsale.variant_prices vp
-LEFT JOIN bsale.variants v
-    ON v.company_id = vp.company_id
-   AND v.bsale_id = vp.variant_id
-LEFT JOIN bsale.products p
-    ON p.company_id = v.company_id
-   AND p.bsale_id = v.product_id
-LEFT JOIN bsale.product_types pt
-    ON pt.company_id = p.company_id
-   AND pt.bsale_id = p.product_type_id
-LEFT JOIN bsale.price_lists pl
-    ON pl.company_id = vp.company_id
-   AND pl.bsale_id = vp.price_list_id
-WHERE vp.company_id = %s
-  AND vp.price_list_id = %s
-ORDER BY p.name NULLS LAST, v.description NULLS LAST, vp.variant_id
-"""
-
-
-def _to_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, Decimal):
-        return float(value)
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _normalize_barcode_value(value: Any) -> str:
@@ -119,51 +47,28 @@ def _serialize_label_row(row: tuple) -> dict[str, Any]:
         "variant_name": vname or None,
         "product_type": (product_type or "").strip() or None,
         "display_name": display or pname or vname,
-        "price": _to_float(price),
+        "price": price,
         "price_list_id": int(price_list_id) if price_list_id is not None else None,
         "price_list_name": (price_list_name or "").strip() or None,
     }
 
 
-def _fetch_label_product(
-    cur: Any,
-    *,
-    company_id: int,
-    price_list_id: int,
-    barcode: str,
-) -> dict[str, Any] | None:
-    bc = (barcode or "").strip()
-    if not bc:
-        return None
-    cur.execute(
-        _LABEL_PRODUCT_SQL,
-        (price_list_id, company_id, bc),
-    )
-    row = cur.fetchone()
-    if not row:
-        return None
-    return _serialize_label_row(row)
+def _index(company: int, lid: int, codes: list[str]) -> dict[str, list[dict[str, Any]]]:
+    index: dict[str, list[dict[str, Any]]] = {}
+    for row in load_rows(company, lid, codes=codes):
+        product = _serialize_label_row(row)
+        index.setdefault(product["barcode"], []).append(product)
+    return index
 
 
-def _resolve_label_product(
-    cur: Any,
-    *,
-    company_id: int,
-    price_list_id: int,
-    read_barcode: str,
-) -> tuple[dict[str, Any] | None, list[str], str | None]:
-    """Prueba variantes (padding) y devuelve producto, candidatos y barcode que coincidió."""
-    candidates = barcode_lookup_candidates(read_barcode)
-    for candidate in candidates:
-        product = _fetch_label_product(
-            cur,
-            company_id=company_id,
-            price_list_id=price_list_id,
-            barcode=candidate,
-        )
-        if product is not None:
-            return product, candidates, candidate
-    return None, candidates, None
+def _match(index: dict[str, list[dict[str, Any]]], codes: list[str]) -> dict[str, Any] | None:
+    for code in codes:
+        hits = index.get(code, [])
+        if len(hits) > 1:
+            raise HTTPException(409, f"El código {code} pertenece a varias variantes. Revise Bsale.")
+        if hits:
+            return hits[0]
+    return None
 
 
 class LabelResolveItemIn(BaseModel):
@@ -198,131 +103,99 @@ class LabelResolveBody(BaseModel):
     items: list[LabelResolveItemIn] = Field(..., min_length=1, max_length=500)
 
 
+@router.get("/labels/price-status")
+def label_price_status(
+    company_id: int = Query(..., ge=1),
+    price_list_id: int = Query(..., ge=1),
+    user: dict = Depends(require_erp_app),
+) -> dict[str, Any]:
+    check_label_list(user, company_id, price_list_id)
+    return price_book(company_id, price_list_id).status()
+
+
+@router.get("/labels/search")
+def search_label_products(
+    company_id: int = Query(..., ge=1),
+    price_list_id: int = Query(..., ge=1),
+    term: str = Query(..., min_length=2, max_length=120),
+    user: dict = Depends(require_erp_app),
+) -> dict[str, Any]:
+    """Búsqueda limitada a la lista elegida, sin acceso al maestro logístico."""
+    check_label_list(user, company_id, price_list_id)
+    if len(term.strip()) < 2:
+        return {"items": []}
+    rows = load_rows(company_id, price_list_id, term=term.strip())
+    return {"items": [{"barcode": r[1], "product_name": r[3], "variant_name": r[4]} for r in rows]}
+
+
 @router.get("/labels/product")
 def get_label_product(
     company_id: int = Query(..., ge=1),
     price_list_id: int = Query(..., ge=1),
     barcode: str = Query(..., min_length=1, max_length=50),
+    user: dict = Depends(require_erp_app),
 ) -> dict[str, Any]:
-    """Resuelve un producto por código de barras para etiquetas de sucursal."""
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        product = _fetch_label_product(
-            cur,
-            company_id=company_id,
-            price_list_id=price_list_id,
-            barcode=_normalize_barcode_value(barcode),
-        )
-        cur.close()
-    finally:
-        conn.close()
-
+    check_label_list(user, company_id, price_list_id)
+    codes = barcode_lookup_candidates(barcode)
+    product = _match(_index(company_id, price_list_id, codes), codes)
     if product is None:
-        raise HTTPException(status_code=404, detail="Producto no encontrado")
+        raise HTTPException(404, "Producto sin precio vigente en esta lista.")
     return product
-
-
-def _serialize_price_list_row(row: tuple) -> dict[str, Any]:
-    (
-        product_type,
-        product_name,
-        variant_name,
-        barcode,
-        sku,
-        price_gross,
-        price_list_name,
-        variant_id,
-    ) = row
-    return {
-        "product_type": (product_type or "").strip() or None,
-        "product_name": (product_name or "").strip() or None,
-        "variant_name": (variant_name or "").strip() or None,
-        "barcode": (barcode or "").strip() or None,
-        "sku": (sku or "").strip() or None,
-        "price_gross": _to_float(price_gross),
-        "price_list_name": (price_list_name or "").strip() or None,
-        "variant_id": int(variant_id),
-    }
 
 
 @router.get("/labels/price-list-export")
 def export_price_list(
     company_id: int = Query(..., ge=1),
     price_list_id: int = Query(..., ge=1),
+    user: dict = Depends(require_erp_app),
 ) -> dict[str, Any]:
-    """Todos los precios de ``bsale.variant_prices`` de una empresa y lista (solo lectura)."""
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute(_PRICE_LIST_EXPORT_SQL, (company_id, price_list_id))
-        rows = [_serialize_price_list_row(r) for r in cur.fetchall()]
-        cur.close()
-    finally:
-        conn.close()
+    check_label_list(user, company_id, price_list_id, export=True)
+    rows = []
+    for raw in load_rows(company_id, price_list_id):
+        row = _serialize_label_row(raw)
+        row["price_gross"] = row.pop("price")
+        row.pop("price_list_id")
+        row.pop("display_name")
+        rows.append(row)
     return {"company_id": company_id, "price_list_id": price_list_id, "rows": rows}
 
 
 @router.post("/labels/resolve")
-async def resolve_label_products(request: Request) -> dict[str, Any]:
-    """Resuelve lote de barcodes (Excel / cola de impresión)."""
-    raw_body = await request.json()
-    logger.info("labels/resolve request payload received: %s", raw_body)
-
-    try:
-        body = LabelResolveBody.model_validate(raw_body)
-    except ValidationError as exc:
-        logger.warning("labels/resolve validation error: %s", exc.errors())
-        raise HTTPException(status_code=422, detail=exc.errors()) from exc
-
-    conn = get_connection()
-    resolved_map: dict[int, dict[str, Any]] = {}
-    resolved_order: list[int] = []
+def resolve_label_products(
+    body: LabelResolveBody, user: dict = Depends(require_erp_app),
+) -> dict[str, Any]:
+    """Resuelve el lote con una única lectura de la lista, sin bloquear el ciclo async."""
+    check_label_list(user, body.company_id, body.price_list_id)
+    items = [(item, barcode_lookup_candidates(item.barcode)) for item in body.items]
+    codes = list(dict.fromkeys(code for _, candidates in items for code in candidates))
+    index = _index(body.company_id, body.price_list_id, codes)
+    resolved: dict[int, dict[str, Any]] = {}
     errors: list[dict[str, Any]] = []
-    try:
-        cur = conn.cursor()
-        for idx, item in enumerate(body.items):
-            read_bc = item.barcode.strip()
-            product, tried, _matched_candidate = _resolve_label_product(
-                cur,
-                company_id=body.company_id,
-                price_list_id=body.price_list_id,
-                read_barcode=read_bc,
-            )
-            if product is None:
-                errors.append(
-                    {
-                        "line": idx,
-                        "barcode": read_bc,
-                        "read_barcode": read_bc,
-                        "tried_barcodes": tried,
-                        "error": "Producto no encontrado",
-                    }
-                )
-                continue
-
-            canonical_bc = product["barcode"]
-            vid = int(product["variant_id"])
-            if vid in resolved_map:
-                resolved_map[vid]["quantity"] += item.quantity
-                extra_reads = resolved_map[vid].setdefault("extra_read_barcodes", [])
-                if read_bc not in extra_reads and read_bc != resolved_map[vid].get(
-                    "read_barcode"
-                ):
-                    extra_reads.append(read_bc)
-                continue
-
-            resolved_map[vid] = {
-                **product,
-                "quantity": item.quantity,
-                "read_barcode": read_bc,
-                "matched_barcode": canonical_bc if canonical_bc != read_bc else None,
-                "tried_barcodes": tried if canonical_bc != read_bc else None,
-            }
-            resolved_order.append(vid)
-        cur.close()
-    finally:
-        conn.close()
-
-    resolved = [resolved_map[vid] for vid in resolved_order]
-    return {"resolved": resolved, "errors": errors}
+    for idx, (item, candidates) in enumerate(items):
+        read = item.barcode.strip()
+        error = "Producto sin precio vigente en esta lista."
+        try:
+            product = _match(index, candidates)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            product, error = None, exc.detail
+        if product is None:
+            errors.append({"line": idx, "barcode": read, "read_barcode": read,
+                           "tried_barcodes": candidates, "error": error})
+            continue
+        vid = product["variant_id"]
+        if vid in resolved:
+            existing = resolved[vid]
+            existing["quantity"] += item.quantity
+            extra = existing.setdefault("extra_read_barcodes", [])
+            if read != existing["read_barcode"] and read not in extra:
+                extra.append(read)
+            continue
+        matched = product["barcode"] != read
+        resolved[vid] = {
+            **product, "quantity": item.quantity, "read_barcode": read,
+            "matched_barcode": product["barcode"] if matched else None,
+            "tried_barcodes": candidates if matched else None,
+        }
+    return {"resolved": list(resolved.values()), "errors": errors}

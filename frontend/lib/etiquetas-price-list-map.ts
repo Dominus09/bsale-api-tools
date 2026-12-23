@@ -4,6 +4,7 @@ import type { PriceListRef } from "@/lib/api"
 export const ETIQUETAS_COMPANY_PRICE_LIST: Readonly<Record<string, string>> = {
   "la quillotana spa": "Supermercado La Quillotana",
   minimarket: "Minimarket",
+  "minimarkets la quillotana": "Minimarket",
   "carlos romero": "Quillotana V",
 }
 

@@ -413,6 +413,7 @@ export async function getAuthMe(): Promise<AuthMeResponse> {
     // Bearer: localStorage.token vía getAuthHeaders — sin fallback de rol.
     res = await fetch(`${API_URL}/auth/me`, {
       headers: getAuthHeaders(),
+      cache: "no-store",
     })
   } catch (error) {
     const mapped = toNetworkAwareError(error)
@@ -5713,6 +5714,45 @@ export function getStoredCompanyName(): string | null {
   return localStorage.getItem("company_name")
 }
 
+export interface LabelPriceStatus {
+  updated_at: string | null
+  ready: boolean
+  message: string | null
+  source: string
+}
+
+async function labelQuery<T>(
+  endpoint: "price-status" | "search",
+  companyId: number,
+  priceListId: number,
+  term?: string,
+): Promise<T> {
+  const params = new URLSearchParams({
+    company_id: String(companyId),
+    price_list_id: String(priceListId),
+  })
+  if (term !== undefined) params.set("term", term)
+  const res = await fetch(`${API_URL}/labels/${endpoint}?${params}`, {
+    cache: "no-store",
+    headers: getAuthHeaders(),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(typeof err.detail === "string" ? err.detail : "No se pudo consultar la lista de precios.")
+  }
+  return res.json()
+}
+
+export function getLabelPriceStatus(companyId: number, priceListId: number) {
+  return labelQuery<LabelPriceStatus>("price-status", companyId, priceListId)
+}
+
+export function searchLabelProducts(companyId: number, priceListId: number, term: string) {
+  return labelQuery<{
+    items: { barcode: string; product_name: string; variant_name: string | null }[]
+  }>("search", companyId, priceListId, term)
+}
+
 /** Producto resuelto para etiquetas de sucursal (GET /labels/product) */
 export interface LabelProductResolved {
   variant_id: number
@@ -5746,6 +5786,7 @@ export async function lookupLabelProduct(
     barcode: bc,
   })
   const res = await fetch(`${API_URL}/labels/product?${params}`, {
+    cache: "no-store",
     headers: getAuthHeaders(),
   })
   if (res.status === 404) return null
@@ -5792,8 +5833,6 @@ export async function resolveLabelProductsBatch(
       price_list_id: plid,
       items: chunk,
     }
-    console.log("labels/resolve payload", payload)
-
     const res = await fetch(`${API_URL}/labels/resolve`, {
       method: "POST",
       headers: getAuthHeaders(),
@@ -5837,7 +5876,7 @@ export async function resolveLabelProductsBatch(
   return { resolved, errors }
 }
 
-/** Fila de GET /labels/price-list-export (bsale.variant_prices de una empresa + lista) */
+/** Fila de GET /labels/price-list-export, con el mismo precio bruto que la etiqueta. */
 export interface PriceListExportRow {
   product_type: string | null
   product_name: string | null
@@ -5858,6 +5897,7 @@ export async function getPriceListExport(
     price_list_id: String(priceListId),
   })
   const res = await fetch(`${API_URL}/labels/price-list-export?${params}`, {
+    cache: "no-store",
     headers: getAuthHeaders(),
   })
   if (!res.ok) {

@@ -87,6 +87,7 @@ export default function UsuariosAccesosPage() {
   })
   const [eventsTotal, setEventsTotal] = useState(0)
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [labelDraft, setLabelDraft] = useState<{ email: string; name: string } | null>(null)
   const [sheetMode, setSheetMode] = useState<"view" | "create">("view")
   const [selected, setSelected] = useState<AdminUserRow | null>(null)
 
@@ -166,6 +167,20 @@ export default function UsuariosAccesosPage() {
     if (tab === "historial") void loadEvents()
   }, [canView, tab, loadUsers, loadEvents])
 
+  // El fragmento solo rellena el formulario para administradores autorizados.
+  // No contiene credenciales ni concede permisos o confirma el alta.
+  useEffect(() => {
+    if (!canMutate || !multiappReady || !assignableRoles.includes("etiquetas") || sheetOpen) return
+    const draft = new URLSearchParams(window.location.hash.slice(1))
+    const email = draft.get("alta-etiquetas")?.trim()
+    if (!email || email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search)
+    setLabelDraft({ email, name: (draft.get("nombre") || "").trim().slice(0, 90) })
+    setSelected(null)
+    setSheetMode("create")
+    setSheetOpen(true)
+  }, [assignableRoles, canMutate, multiappReady, sheetOpen])
+
   if (meState === "loading") {
     return (
       <div className="flex min-h-[40vh] flex-col items-center justify-center gap-2 text-lq-muted">
@@ -239,6 +254,7 @@ export default function UsuariosAccesosPage() {
                 type="button"
                 size="sm"
                 onClick={() => {
+                  setLabelDraft(null)
                   setSelected(null)
                   setSheetMode("create")
                   setSheetOpen(true)
@@ -492,6 +508,7 @@ export default function UsuariosAccesosPage() {
 
       <UserAdminSheet
         open={sheetOpen}
+        labelDraft={sheetMode === "create" ? labelDraft : null}
         onOpenChange={setSheetOpen}
         mode={sheetMode}
         user={selected}
