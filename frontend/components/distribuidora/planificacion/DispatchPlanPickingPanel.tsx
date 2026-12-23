@@ -412,6 +412,7 @@ export function DispatchPlanPickingProductoPanel({
           await exportDispatchPlanPickingProductoPdf({
             header: data.header,
             items: data.items,
+            warnings: data.warnings,
             version: data.version,
             generatedAt: data.generated_at,
           })

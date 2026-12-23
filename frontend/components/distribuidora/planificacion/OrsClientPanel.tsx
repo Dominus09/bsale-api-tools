@@ -253,7 +253,7 @@ export function OrsClientPanel({
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="space-y-1">
-                      <span className="text-[11px] text-muted-foreground">Choferes</span>
+                      <span className="text-[11px] text-muted-foreground">Choferes para costos</span>
                       <Select
                         value={String(panelDriverCount)}
                         onValueChange={(v) =>
@@ -264,7 +264,7 @@ export function OrsClientPanel({
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          {CREW_COUNT_OPTIONS.map((n) => (
+                          {CREW_COUNT_OPTIONS.filter((n) => n > 0).map((n) => (
                             <SelectItem key={`d-${n}`} value={String(n)}>
                               {n}
                             </SelectItem>

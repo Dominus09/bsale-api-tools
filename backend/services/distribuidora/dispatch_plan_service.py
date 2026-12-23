@@ -10,6 +10,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from io import BytesIO
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -17,6 +18,7 @@ from backend.auth.permissions import has_margin_view_access
 from backend.db import get_connection
 from backend.repositories.distribuidora import dispatch_plan_picking_repo as picking_repo
 from backend.repositories.distribuidora import dispatch_plan_repo as repo
+from backend.services.distribuidora import dispatch_plan_driver_service as driver_svc
 from backend.services.distribuidora.dispatch_commercial_margin_service import (
     audit_bsale_margin_fields,
     compute_plan_commercial_margin,
@@ -315,20 +317,11 @@ def list_session_plans(plan_session_id: str) -> list[dict[str, Any]]:
         cur = conn.cursor()
         try:
             rows = repo.list_plans_by_session(cur, plan_session_id)
-        except Exception as exc:
-            log_error(
-                "GET /dispatch-plans/by-session",
-                exc,
-                extra={"session": plan_session_id[:12]},
-            )
-            rows = []
-        cur.close()
+        finally:
+            cur.close()
         out = serialize_rows(rows)
         log_debug("GET /dispatch-plans/by-session", rows=len(out))
         return out
-    except Exception as exc:
-        log_error("GET /dispatch-plans/by-session", exc)
-        return []
     finally:
         conn.close()
 
@@ -465,6 +458,8 @@ def confirm_dispatch_plan(
     route_geometry: dict[str, Any] | None,
     orders: list[dict[str, Any]],
     planning_date: date | None = None,
+    driver_user_id: int | None = None,
+    actor: dict[str, Any] | None = None,
     planning_origin: str = "ors",
     ors_metrics_calculated: bool = True,
     conn: Any | None = None,
@@ -473,15 +468,20 @@ def confirm_dispatch_plan(
     """Confirma un plan por camión (motor único ORS / simple_list).
 
     Si ``conn`` se provee, no hace commit/close (el caller controla la TX).
+    ORS asigna al chofer en esta TX. En simple_list la sesión lo asigna
+    antes de confirmar su propia TX.
     Con ``ors_metrics_calculated=False`` persiste métricas ORS como NULL y
     costos CLP en 0 legacy, sin interpretarlos como costo real.
     """
     from backend.services.distribuidora.dispatch_plan_oc_guard import (
+        CONFIRM_BLOCKING_PLAN_STATUSES,
         OcConfirmConflictError,
         OcDocumentStateError,
         acquire_oc_confirm_locks,
+        acquire_ors_truck_session_lock,
         assert_documents_active_for_confirm,
         assert_ocs_available_for_confirm,
+        pre_dispatch_scope,
     )
 
     if not orders:
@@ -501,17 +501,34 @@ def confirm_dispatch_plan(
 
     pname = (planning_name or route_name or "").strip() or f"Camión {truck_id}"
     now = datetime.now(timezone.utc)
-    pdate = planning_date or date.today()
+    pdate = planning_date or (
+        now.astimezone(ZoneInfo("America/Santiago")).date() if origin == "ors" else date.today()
+    )
     doc_ids = [int(o["oc_document_id"]) for o in orders if o.get("oc_document_id")]
+    if origin == "ors":
+        driver_svc.assert_ors_assigner(actor)
+        if type(driver_user_id) is not int or driver_user_id <= 0 or driver_count < 1:
+            raise driver_svc.DriverAssignError(
+                "Selecciona un chofer responsable para cerrar el camión.",
+                code="driver_required",
+            )
+        if len(set(doc_ids)) != len(orders):
+            raise OcDocumentStateError("Hay órdenes repetidas o sin identificador.")
 
     owns_conn = conn is None
     if owns_conn:
         conn = get_connection()
     plan_id: int | None = None
+    conflicts = []
     try:
         cur = conn.cursor()
         locked_ids = acquire_oc_confirm_locks(cur, doc_ids)
         assert_documents_active_for_confirm(cur, locked_ids or doc_ids)
+        if origin == "ors":
+            company_id, office_id = pre_dispatch_scope(cur, doc_ids)
+            eligible = driver_svc.assert_user_is_eligible_driver(
+                cur, driver_user_id, company_id=company_id, office_id=office_id
+            )
         assert_ocs_available_for_confirm(cur, locked_ids or doc_ids)
 
         cur.execute(
@@ -527,21 +544,29 @@ def confirm_dispatch_plan(
             str(truck_row[0]).strip() if truck_row and truck_row[0] else route_name
         )
         truck_max_weight_kg = int(truck_row[1]) if truck_row and truck_row[1] else None
+        if origin == "ors":
+            acquire_ors_truck_session_lock(
+                cur, plan_session_id=plan_session_id, truck_id=truck_id
+            )
         existing = repo.get_latest_plan_for_truck_session(
             cur, plan_session_id=plan_session_id, truck_id=truck_id
         )
-        if existing and existing.get("status") in (
+        blocking_statuses = CONFIRM_BLOCKING_PLAN_STATUSES if origin == "ors" else (
             "planned",
             "invoicing",
             "ready_for_picking",
             "picking_generated",
             "dispatched",
             "delivered",
-        ):
-            raise ValueError(
+        )
+        if existing and existing.get("status") in blocking_statuses:
+            message = (
                 f"Ya existe un plan confirmado para este camión (id={existing['id']}, "
                 f"estado={existing['status']})."
             )
+            if origin == "ors":
+                raise OcConfirmConflictError(message, code="truck_session_conflict")
+            raise ValueError(message)
 
         from backend.utils.dispatch_plan_picking import resolve_crew_from_route_summary
 
@@ -563,7 +588,8 @@ def confirm_dispatch_plan(
             "route_name": (route_name or "").strip() or pname,
             "planning_name": pname,
             "truck_name": frozen_truck_name,
-            "driver_name": crew_driver or None,
+            "driver_user_id": driver_user_id if origin == "ors" else None,
+            "driver_name": eligible["display_name"] if origin == "ors" else crew_driver or None,
             "assistant_names": ", ".join(crew_assistants) if crew_assistants else None,
             "status": "planned",
             "driver_count": max(0, int(driver_count)),
@@ -607,6 +633,15 @@ def confirm_dispatch_plan(
         )
         repo.insert_plan_orders(cur, plan_id, frozen_orders)
         repo.insert_plan_stop_snapshots(cur, plan_id, stops)
+        if origin == "ors":
+            conflicts = driver_svc.record_ors_driver_assignment(
+                cur,
+                plan_id=plan_id,
+                planning_date=pdate,
+                actor=actor,
+                driver_user_id=driver_user_id,
+                driver_name=fields["driver_name"],
+            )
         if owns_conn:
             conn.commit()
         cur.close()
@@ -624,12 +659,54 @@ def confirm_dispatch_plan(
 
     if plan_id is None:
         raise ValueError("No se pudo confirmar el plan")
-    if run_auto_picking and owns_conn:
-        # Solo genera si hay facturas confirmadas; sin facturas permanece pendiente.
-        _try_auto_generate_picking_snapshot(plan_id)
-    if owns_conn:
+    if origin == "simple_list":
+        if not owns_conn:
+            return {"plan": {"id": plan_id}, "planning_origin": origin}
+        if run_auto_picking:
+            _try_auto_generate_picking_snapshot(plan_id)
         return get_dispatch_plan(plan_id) or {"plan": {"id": plan_id}}
-    return {"plan": {"id": plan_id}, "planning_origin": origin}
+
+    warning = None
+    if run_auto_picking and owns_conn:
+        # La asignación ya está guardada. Un fallo posterior no exige crear otro plan.
+        try:
+            _try_auto_generate_picking_snapshot(plan_id)
+        except Exception:
+            logger.exception("auto_picking_failed plan_id=%s", plan_id)
+            warning = "Camión confirmado. Revisa el picking en Planificaciones."
+    result = None
+    if owns_conn:
+        try:
+            result = get_dispatch_plan(plan_id)
+        except Exception:
+            logger.exception("confirm_plan_readback_failed plan_id=%s", plan_id)
+    if not result:
+        # Recuperar la cabecera si solo falló la lectura de líneas. En último
+        # término, devolver los datos que se insertaron y advertir del estado.
+        header = get_plan_header(plan_id) if owns_conn else None
+        if not header and owns_conn:
+            warning = "Camión confirmado. Verifica el estado del picking en Planificaciones."
+        result = {
+            "plan": header or {
+                "id": plan_id,
+                "planning_code": planning_code,
+                "plan_session_id": fields["plan_session_id"],
+                "truck_id": fields["truck_id"],
+                "truck_name": fields["truck_name"],
+                "route_name": fields["route_name"],
+                "planning_name": fields["planning_name"],
+                "status": fields["status"],
+                "planning_origin": origin,
+                "planning_date": pdate.isoformat(),
+                "driver_user_id": fields["driver_user_id"],
+                "driver_name": fields["driver_name"],
+            },
+            "orders": serialize_rows(frozen_orders),
+        }
+    result["same_day_conflicts"] = conflicts
+    if warning:
+        result["picking_warning"] = warning
+    return result
 
 
 def update_dispatch_plan_status(plan_id: int, status: str) -> dict[str, Any]:

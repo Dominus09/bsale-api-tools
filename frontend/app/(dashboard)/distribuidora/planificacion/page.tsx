@@ -60,6 +60,11 @@ import { OrsMapSkeleton } from "@/components/distribuidora/planificacion/OrsMapS
 import { OrsOperationalCostsPanel } from "@/components/distribuidora/planificacion/OrsOperationalCostsPanel"
 import { OrsTopBar } from "@/components/distribuidora/planificacion/OrsTopBar"
 import { OrsTruckSidebar } from "@/components/distribuidora/planificacion/OrsTruckSidebar"
+import {
+  blankDispatch, confirmedDriverId, dispatchForOrders, hasSameDayTrip, validDispatchDate,
+  type DispatchByTruck, type DispatchDraft,
+} from "@/lib/dispatch-truck-draft"
+import { useDispatchDrivers } from "@/components/distribuidora/planificacion/TruckDispatchFields"
 import { OrsDispatchWorkflow } from "@/components/distribuidora/planificacion/OrsDispatchWorkflow"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -141,6 +146,10 @@ export default function PlanificacionDespachoPage() {
   const [crewDefaults, setCrewDefaults] =
     useState<DistribuidoraPlanificacionCrewDefaults | null>(null)
   const [selectedCamion, setSelectedCamion] = useState<string | null>(null)
+  const driverList = useDispatchDrivers()
+  const [dispatchByTruck, setDispatchByTruck] = useState<DispatchByTruck>({})
+  const [plansState, setPlansState] = useState<"loading" | "error" | "ready">("loading")
+  const [confirming, setConfirming] = useState(false)
   const [sessionPlans, setSessionPlans] = useState<DispatchPlanSummary[]>([])
   const [operationalCosts, setOperationalCosts] =
     useState<RouteOperationalCosts>(EMPTY_OPERATIONAL_COSTS)
@@ -158,7 +167,6 @@ export default function PlanificacionDespachoPage() {
   const orsInFlightKeyRef = useRef<string | null>(null)
   const orsSuccessKeyRef = useRef<string | null>(null)
   const sessionLoadedForRef = useRef<string | null>(null)
-  const bootstrapDoneRef = useRef(false)
   const crewDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const ordersRef = useRef(orders)
   const planSessionIdRef = useRef(planSessionId)
@@ -174,6 +182,7 @@ export default function PlanificacionDespachoPage() {
       setSessionPlans([])
       return
     }
+    setPlansState("loading")
     logFrontendPlanDebug("loadSessionPlans", {
       plan_session_id: sessionId,
       force,
@@ -182,8 +191,11 @@ export default function PlanificacionDespachoPage() {
     try {
       const { items } = await fetchDispatchPlansBySessionDeduped(sessionId, { force })
       setSessionPlans(items)
+      setPlansState("ready")
+      return items
     } catch {
-      setSessionPlans([])
+      // Nunca volver a ofrecer la confirmación solo porque falló la lectura.
+      setPlansState("error")
     }
   }, [])
 
@@ -303,13 +315,12 @@ export default function PlanificacionDespachoPage() {
 
   /** Bootstrap único al montar (evita loop por deps de fetchRoutes/loadSessionPlans). */
   useEffect(() => {
-    if (bootstrapDoneRef.current) return
-    bootstrapDoneRef.current = true
 
     const p = readPlanificacionPayload()
     const initial = p?.orders ?? []
     const sessionId = p?.planSessionId ?? null
     setOrders(initial)
+    setDispatchByTruck(dispatchForOrders(initial, p?.dispatchByTruck))
     setPlanSessionId(sessionId)
 
     if (initial.length === 0) {
@@ -334,6 +345,7 @@ export default function PlanificacionDespachoPage() {
             )
           }
           const refreshedPayload = {
+            ...p,
             submittedAt: new Date().toISOString(),
             planSessionId: sessionId ?? p?.planSessionId ?? "",
             orders: workingOrders,
@@ -345,6 +357,7 @@ export default function PlanificacionDespachoPage() {
         /* refresco live opcional */
       }
 
+      if (cancelled) return
       try {
         const trucksRes = await getDistribuidoraTrucks()
         if (!cancelled) setTrucksCatalog(trucksRes.items ?? [])
@@ -363,7 +376,7 @@ export default function PlanificacionDespachoPage() {
           const fromDb = new Map<string, CrewCounts>()
           for (const row of saved.routes) {
             fromDb.set(row.camion, {
-              driverCount: row.driver_count,
+              driverCount: Math.max(1, row.driver_count ?? 1),
               assistantCount: row.assistant_count,
             })
           }
@@ -415,7 +428,7 @@ export default function PlanificacionDespachoPage() {
     const byT = groupOrdersByTruck(orders)
     const planByTruck = new Map<number, DispatchPlanSummary>()
     for (const p of sessionPlans) {
-      if (p.truck_id != null) planByTruck.set(Number(p.truck_id), p)
+      if (p.truck_id != null && !planByTruck.has(Number(p.truck_id))) planByTruck.set(Number(p.truck_id), p)
     }
     return Array.from(byT.entries()).map(([camion, stops]) => {
       const truckId = stops[0]?.truck_id ?? 0
@@ -637,6 +650,23 @@ export default function PlanificacionDespachoPage() {
 
   const activeTruckId = ordersForTruck[0]?.truck_id ?? null
 
+  const draft = activeTruckId ? dispatchByTruck[activeTruckId] ?? blankDispatch : blankDispatch
+  const driverId = confirmedDriverId(draft, driverList.drivers)
+
+  function changeDispatch(value: DispatchDraft) {
+    if (!activeTruckId || activePlan || confirming) return
+    const next = { ...dispatchByTruck, [activeTruckId]: value }
+    setDispatchByTruck(next)
+    try {
+      const saved = readPlanificacionPayload()
+      if (saved && saved.planSessionId === planSessionId) {
+        writePlanificacionPayload({ ...saved, dispatchByTruck: next })
+      }
+    } catch {
+      setLiveRefreshNote("No se pudo conservar el borrador. Revisa chofer y fecha si recargas la página.")
+    }
+  }
+
   const visits = useMemo(
     () => buildOrsVisitRows(routableForTruck, orsRoutes, truckColorMap),
     [routableForTruck, orsRoutes, truckColorMap],
@@ -693,13 +723,19 @@ export default function PlanificacionDespachoPage() {
     [fetchRoutes],
   )
 
-  const handleConfirmPlan = useCallback(async (planningName: string) => {
-    if (!selectedCamion || !planSessionId) return
+  const handleConfirmPlan = async (planningName: string) => {
+    if (!selectedCamion || !planSessionId || activePlan || confirming || plansState !== "ready") {
+      throw new Error("Revisa el estado de esta planificación antes de confirmar.")
+    }
+    if (!driverId || !validDispatchDate(draft.planningDate)) {
+      throw new Error("Selecciona un chofer habilitado y la fecha de despacho.")
+    }
     const truckOrders = orders.filter((o) => o.camion === selectedCamion)
     const truckId = truckOrders[0]?.truck_id
-    if (!truckId) throw new Error("Camión sin truck_id")
+    if (!truckId || truckOrders.some((o) => o.truck_id !== truckId)) {
+      throw new Error("Revisa los camiones en Pre-despacho. Hay datos del vehículo que no coinciden.")
+    }
     const { routable, pendingGeoref } = splitOrdersByGeo(truckOrders)
-    if (routable.length === 0 && pendingGeoref.length === 0) return
     if (routable.length > 0 && (loading || error || !activeRoute)) {
       throw new Error("Primero debe calcular correctamente la ruta ORS antes de confirmar.")
     }
@@ -716,6 +752,8 @@ export default function PlanificacionDespachoPage() {
         route_order: o.stop_index,
         client_id: o.client_id ?? null,
         client_name: o.nombre_fantasia ?? null,
+        city: o.municipality ?? null,
+        address: o.direccion ?? null,
         oc_total_amount: o.total_amount ?? null,
         lat: o.lat ?? null,
         lng: o.lng ?? null,
@@ -726,6 +764,8 @@ export default function PlanificacionDespachoPage() {
         route_order: maxRoutedStop + i + 1,
         client_id: o.client_id ?? null,
         client_name: o.nombre_fantasia ?? null,
+        city: o.municipality ?? null,
+        address: o.direccion ?? null,
         oc_total_amount: o.total_amount ?? null,
         lat: null,
         lng: null,
@@ -734,8 +774,10 @@ export default function PlanificacionDespachoPage() {
     const extrasClp = operationalCosts.per_diem_clp + operationalCosts.other_clp
     const fuelClp = activeRoute?.fuel_cost_clp ?? 0
     const crewClp = activeRoute?.crew_cost_clp ?? 0
-    await confirmDispatchPlan({
+    const body = {
       plan_session_id: planSessionId,
+      driver_user_id: driverId,
+      planning_date: draft.planningDate,
       truck_id: truckId,
       route_name: selectedCamion,
       planning_name: planningName.trim() || selectedCamion,
@@ -762,21 +804,42 @@ export default function PlanificacionDespachoPage() {
         extrasClp,
       route_geometry: activeRoute?.geometry ?? null,
       orders: planOrders,
-    })
-    invalidateSessionPlansCache(planSessionId)
-    await loadSessionPlans(planSessionId, true)
-  }, [
-    selectedCamion,
-    activeRoute,
-    loading,
-    error,
-    planSessionId,
-    orders,
-    crewByCamion,
-    orsPayload,
-    loadSessionPlans,
-    operationalCosts,
-  ])
+    }
+    setConfirming(true)
+    try {
+      const result = await confirmDispatchPlan(body)
+      const plan = result.plan
+      if (!plan?.id) throw new Error("Revisa en Planificaciones si se guardó el camión.")
+      setSessionPlans((prev) => [
+        { ...plan, truck_id: truckId },
+        ...prev.filter((row) => row.truck_id !== truckId),
+      ])
+      const notices: string[] = []
+      if (Number(plan.driver_user_id) !== driverId || plan.planning_date !== draft.planningDate) {
+        notices.push("El plan se guardó. Verifica chofer y fecha en Planificaciones antes de salir.")
+      }
+      if (result.same_day_conflicts?.length) {
+        notices.push("El chofer tiene otro despacho activo ese día. Revisa los horarios.")
+      }
+      if (result.picking_warning) notices.push(result.picking_warning)
+      return notices.join(" ")
+    } catch (error) {
+      // Una respuesta perdida no implica que el servidor haya descartado la operación.
+      invalidateSessionPlansCache(planSessionId)
+      const restored = await loadSessionPlans(planSessionId, true)
+      const saved = restored?.find((plan) => Number(plan.truck_id) === truckId)
+      if (saved) {
+        return Number(saved.driver_user_id) === driverId && saved.planning_date === draft.planningDate
+          ? "Ya existe un plan para este camión. Revisa sus OC en Planificaciones antes de salir."
+          : "Este camión ya tiene un plan. Revisa sus OC, chofer y fecha en Planificaciones."
+      }
+      driverList.refresh()
+      if (error instanceof TypeError) throw new Error("Se perdió la conexión. Revisa el estado en Planificaciones.")
+      throw error
+    } finally {
+      setConfirming(false)
+    }
+  }
 
   const handleRecalculateWeights = useCallback(async () => {
     if (!selectedCamion) return
@@ -793,11 +856,10 @@ export default function PlanificacionDespachoPage() {
     const byId = new Map(merged.map((o) => [o.document_id, o]))
     const nextOrders = orders.map((o) => byId.get(o.document_id) ?? o)
     setOrders(nextOrders)
-    writePlanificacionPayload({
-      submittedAt: new Date().toISOString(),
-      planSessionId: planSessionId ?? "",
-      orders: nextOrders,
-    })
+    const saved = readPlanificacionPayload()
+    if (saved && saved.planSessionId === planSessionId) {
+      writePlanificacionPayload({ ...saved, submittedAt: new Date().toISOString(), orders: nextOrders })
+    }
   }, [selectedCamion, orders, planSessionId])
 
   if (!loading && orders.length === 0) {
@@ -853,6 +915,7 @@ export default function PlanificacionDespachoPage() {
               variant="ghost"
               size="sm"
               className="h-8 gap-1 text-xs text-muted-foreground"
+              disabled={confirming}
               onClick={() => {
                 clearPlanificacionPayload()
                 setOrders([])
@@ -897,12 +960,12 @@ export default function PlanificacionDespachoPage() {
 
       {liveRefreshNote ? (
         <Alert className="mx-4 mt-2 shrink-0 border-red-500/40 bg-red-50/90 dark:bg-red-950/30 md:mx-5">
-          <AlertTitle>🔴 Actualizada en Bsale</AlertTitle>
+          <AlertTitle>Revisa los datos del despacho</AlertTitle>
           <AlertDescription>{liveRefreshNote}</AlertDescription>
         </Alert>
       ) : null}
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 overflow-x-auto">
         <OrsTruckSidebar
           trucks={truckSidebarRows}
           selectedCamion={selectedCamion}
@@ -917,11 +980,11 @@ export default function PlanificacionDespachoPage() {
               operationalCosts.diesel_clp_per_liter,
             )
           }}
-          loading={loading}
+          loading={loading || confirming}
         />
         <aside className="flex min-h-0 w-[min(100%,20rem)] shrink-0 flex-col overflow-hidden border-r border-border/80 md:w-80 lg:w-[22rem]">
           {pendingGeorefForTruck.length > 0 ? (
-            <div className="border-b border-amber-500/30 bg-amber-50/60 px-3 py-2 dark:bg-amber-950/30">
+            <div className="max-h-[25%] overflow-y-auto border-b border-amber-500/30 bg-amber-50/60 px-3 py-2 dark:bg-amber-950/30">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-900 dark:text-amber-200">
                 Pendientes de georreferenciar ({pendingGeorefForTruck.length})
               </p>
@@ -991,8 +1054,16 @@ export default function PlanificacionDespachoPage() {
           />
           </div>
           <OrsDispatchWorkflow
+            key={activeTruckId}
             plan={activePlan}
+            draft={draft}
+            driverList={driverList}
+            onDispatchChange={changeDispatch}
+            sameDay={!!activeTruckId && hasSameDayTrip(dispatchByTruck, activeTruckId)}
+            plansState={plansState}
             canConfirm={
+              !!driverId && validDispatchDate(draft.planningDate) &&
+              plansState === "ready" && !confirming &&
               !loading &&
               !error &&
               !activePlan &&
@@ -1010,7 +1081,7 @@ export default function PlanificacionDespachoPage() {
           />
         </aside>
 
-        <main className="relative min-w-0 flex-1 p-2 md:p-3">
+        <main className="relative min-w-64 flex-1 p-2 md:p-3">
           {loading ? (
             <OrsMapSkeleton />
           ) : (

@@ -500,22 +500,8 @@ function findStopIndicesAlongOrsPath(
         break
       }
     }
-    if (hit < 0) {
-      let best = from
-      let bestD = Infinity
-      for (let i = from; i < path.length; i++) {
-        const d = map.distance(path[i]!, t)
-        if (d < bestD) {
-          bestD = d
-          best = i
-        }
-      }
-      hit = best
-    }
-    const prev = out.length ? out[out.length - 1]! : -1
-    if (hit <= prev) {
-      hit = Math.min(prev + 1, path.length - 1)
-    }
+    // Si falta una parada o se agotó la geometría, usar el trazado por waypoints.
+    if (hit < 0) return []
     out.push(hit)
     from = hit + 1
   }
@@ -585,19 +571,15 @@ function MapaRuteroSimulacionVehiculo({
     const STRAIGHT_DENSIFY_M = 22
     const ORS_STOP_RADIUS_M = 130
 
-    let fullPath: L.LatLngTuple[]
-    let stopIndices: number[]
-    let useOrs = false
+    let fullPath: L.LatLngTuple[] = []
+    let stopIndices: number[] = []
 
     if (orsPolyline && orsPolyline.length >= 2) {
       fullPath = densificarRutaParaSimulacion(map, orsPolyline, ORS_DENSIFY_M)
       stopIndices = findStopIndicesAlongOrsPath(map, fullPath, stops, ORS_STOP_RADIUS_M)
-      if (stopIndices.length === stopsCount && fullPath.length >= 2) {
-        useOrs = true
-      }
     }
 
-    if (!useOrs) {
+    if (fullPath.length < 2 || stopIndices.length !== stopsCount) {
       if (orsPolyline && orsPolyline.length >= 2) {
         console.warn(
           "[mapa rutero] Simulación: la polyline ORS no encaja con las paradas; se usa recorrido recto entre waypoints.",
@@ -617,7 +599,7 @@ function MapaRuteroSimulacionVehiculo({
     let dwellUntil = 0
     let nextStopToTrigger = 0
     let pendingPostDwellAdvance = false
-    let timeoutId: ReturnType<typeof setTimeout> | undefined
+    let timeoutId: number | undefined
 
     const start = fullPath[0]!
     const marker = L.marker(start, {
@@ -1586,16 +1568,15 @@ export default function MapaRuteroClient() {
     vendedorFilter !== FILTER_ALL && diaFilter !== FILTER_ALL && !loading && !error
 
   const rutaOrdenFirma = useMemo(() => {
-    if (!isDistribuidoraRutaDetalleOk(rutaDetalle)) return ""
-    const arr = rutaDetalle.clientes as RutaClienteFila[]
-    return [...arr]
+    if (!rutaDetalle || !isDistribuidoraRutaDetalleOk(rutaDetalle)) return ""
+    return rutaClientesOrdenados(rutaDetalle)
       .sort((a, b) => Number(a.orden_visita ?? 0) - Number(b.orden_visita ?? 0))
       .map((r) => `${Number(r.bsale_id)}:${Number(r.orden_visita ?? 0)}`)
       .join("|")
   }, [rutaDetalle])
 
   useEffect(() => {
-    if (!puedeEditarOrden || rutaDetalleLoading || !isDistribuidoraRutaDetalleOk(rutaDetalle)) {
+    if (!puedeEditarOrden || rutaDetalleLoading || !rutaDetalle || !isDistribuidoraRutaDetalleOk(rutaDetalle)) {
       setRutaSugerencias([])
       setRutaSugerenciasError("")
       setRutaSugerenciasLoading(false)
@@ -1648,7 +1629,7 @@ export default function MapaRuteroClient() {
   }, [])
 
   const iniciarSimulacion = useCallback(() => {
-    if (!puedeEditarOrden || !isDistribuidoraRutaDetalleOk(rutaDetalle)) return
+    if (!puedeEditarOrden || !rutaDetalle || !isDistribuidoraRutaDetalleOk(rutaDetalle)) return
     const bc = baseCoordsParaMapa(rutaDetalle, bases, vendedorFilter)
     if (!bc || !Number.isFinite(bc.lat) || !Number.isFinite(bc.lon)) {
       setOrdenMensaje("No hay coordenadas de base para simular.")
@@ -1748,6 +1729,7 @@ export default function MapaRuteroClient() {
 
   const puedeSimularRuta =
     puedeEditarOrden &&
+    rutaDetalle != null &&
     isDistribuidoraRutaDetalleOk(rutaDetalle) &&
     !rutaDetalleLoading &&
     baseCoordsParaMapa(rutaDetalle, bases, vendedorFilter) != null &&
@@ -1790,7 +1772,7 @@ export default function MapaRuteroClient() {
 
   const onSugerenciaAplicar = useCallback(
     async (s: DistribuidoraRutaSugerenciaJson) => {
-      if (!puedeEditarOrden || ordenGuardando || !isDistribuidoraRutaDetalleOk(rutaDetalle)) return
+      if (!puedeEditarOrden || ordenGuardando || !rutaDetalle || !isDistribuidoraRutaDetalleOk(rutaDetalle)) return
       setOrdenMensaje("")
       try {
         const rows = rutaClientesOrdenados(rutaDetalle)

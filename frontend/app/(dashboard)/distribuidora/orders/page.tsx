@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
-import { Loader2, MapPin, Package, RefreshCw, Search, Truck } from "lucide-react"
+import { ArrowRight, Loader2, RefreshCw, Search, Truck, Undo2 } from "lucide-react"
 
 import {
   distribuidoraTruckCapacityLabel,
@@ -25,7 +25,13 @@ import {
   PreDespachoLoadingOverlay,
   type PreDespachoLoadingPhase,
 } from "@/components/distribuidora/orders/PreDespachoLoadingOverlay"
-import { PreDespachoKpiStrip } from "@/components/distribuidora/orders/PreDespachoKpiStrip"
+import { PreDespachoReview } from "@/components/distribuidora/orders/PreDespachoReview"
+import { PreDespachoLoadBoard, SelectedOrdersBar } from "@/components/distribuidora/orders/PreDespachoLoadBoard"
+import {
+  buildLoadBoard, matchesLoad, rowHasGeo, type LoadFilter, type TruckAssignments,
+} from "@/lib/pre-despacho-carga"
+import { formatPreDespachoDeliveryDay } from "@/lib/delivery-day-detect"
+import { summarizeGroupWeights } from "@/lib/pre-despacho-weight"
 import { PreDespachoPlanningTable } from "@/components/distribuidora/orders/PreDespachoPlanningTable"
 import { PreDespachoStatusChips } from "@/components/distribuidora/orders/PreDespachoStatusChips"
 import {
@@ -64,10 +70,8 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import {
   aggregateDispatchPrepByMunicipality,
-  computePreDespachoStats,
   computeResumenKpis,
   filterPlanningRowsByStatus,
-  type PreDespachoOperationalStats,
 } from "@/lib/pre-despacho-stats"
 import {
   matchesPurchaseStatusFilter,
@@ -115,43 +119,12 @@ function formatClp(n: number): string {
   return clp.format(Number.isFinite(n) ? n : 0)
 }
 
-const RESUMEN_ESTADO_OPTIONS: {
-  value: PurchaseInvoiceStatusFilter
-  label: string
-}[] = [
-  { value: "pending", label: "Pendientes" },
-  { value: "probable", label: "Probables" },
-  { value: "confirmed", label: "Facturadas" },
-  { value: "all", label: "Todos" },
-]
-
-const EMPTY_STATUS_COUNTS: Record<PurchaseInvoiceStatusFilter, number> = {
-  all: 0,
-  pending: 0,
-  probable: 0,
-  confirmed: 0,
-}
-
-const EMPTY_OPERATIONAL_STATS: PreDespachoOperationalStats = {
-  totalOrders: 0,
-  totalAmount: 0,
-  pending: 0,
-  invoiced: 0,
-  probable: 0,
-}
-
-const EMPTY_RESUMEN_KPIS = { comunas: 0, pedidos: 0, ventas: 0 }
-
 /** Valor sentinela en `<select>` nativo para “sin camión”. */
 const TRUCK_UNSET = "__unset__"
 
 const LAST_GROUP_TRUCK_STORAGE_KEY = "distribuidora_last_group_truck_id"
 
-type PlanningSortKey = "oc" | "municipality" | "amount"
-
-function rowHasGeo(r: DistribuidoraDispatchPrepPlanningRow): boolean {
-  return Boolean(r.has_georef && r.lat != null && r.lng != null)
-}
+type PlanningSortKey = "oc" | "municipality" | "amount" | "weight"
 
 function dayFiltersEqual(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false
@@ -232,6 +205,7 @@ export default function DistribuidoraOrdersPage() {
   const planningAutoRetryRef = useRef(false)
   const [trucks, setTrucks] = useState<DistribuidoraTruck[]>([])
   const [trucksError, setTrucksError] = useState<string | null>(null)
+  const [reviewOrders, setReviewOrders] = useState<PlanificacionStoredOrder[] | null>(null)
   const [planificacionFeedback, setPlanificacionFeedback] = useState<string | null>(null)
 
   const [weightSheetOpen, setWeightSheetOpen] = useState(false)
@@ -247,10 +221,15 @@ export default function DistribuidoraOrdersPage() {
   const [planningSortBy, setPlanningSortBy] = useState<PlanningSortKey>("oc")
   const [groupByMunicipality, setGroupByMunicipality] = useState(false)
   const [truckIdByDoc, setTruckIdByDoc] = useState<Record<number, number | null>>({})
+  const [previousAssignments, setPreviousAssignments] = useState<TruckAssignments | null>(null)
+  const [loadFilter, setLoadFilter] = useState<LoadFilter>("all")
+  const [city, setCity] = useState("")
+  const [deliveryDay, setDeliveryDay] = useState("")
+  const [selection, setSelection] = useState<Set<number>>(new Set())
   const [bulkTruckSuggest, setBulkTruckSuggest] = useState<{
     municipality: string
     truckId: number
-    count: number
+    ids: number[]
   } | null>(null)
   const [lastSuggestedGroupTruckId, setLastSuggestedGroupTruckId] = useState<
     number | null
@@ -345,10 +324,14 @@ export default function DistribuidoraOrdersPage() {
         signal: opts.signal,
       })
       const newItems = Array.isArray(plan.items) ? plan.items : []
-      for (const r of newItems) {
-        console.info(
-          `[PLANNING_WEIGHT] order_id=${r.document_id} weight_source=${r.peso_fuente ?? "order_weight_summary"} total_weight=${r.peso_total_kg ?? r.weight_kg} coverage=${r.porcentaje_cobertura_peso} missing=${r.productos_sin_peso}`,
-        )
+      opts.signal?.throwIfAborted()
+      if (!append) {
+        setPreviousAssignments(null)
+        setSelection(new Set())
+        setLoadFilter("all")
+        setCity("")
+        setDeliveryDay("")
+        setPlanificacionFeedback(null)
       }
       setPlanningRows((prev) => (append ? [...prev, ...newItems] : newItems))
       const docIds = newItems.map((r) => r.document_id)
@@ -518,7 +501,7 @@ export default function DistribuidoraOrdersPage() {
     const nextDays = [...draftDayFilters]
     const nextEstado = draftEstadoResumen
     const needsApi =
-      !hasSearched ||
+      !hasSearched || showingStaleCache || error != null || draftSearch.trim() !== appliedSearch ||
       nextFrom !== appliedDateFrom ||
       nextTo !== appliedDateTo ||
       nextOnly !== appliedOnlyNotInvoiced ||
@@ -571,7 +554,7 @@ export default function DistribuidoraOrdersPage() {
       setError(dispatchPrepLoadErrorMessage(e))
       if (planningRows.length > 0) setShowingStaleCache(true)
     } finally {
-      setLoading(false)
+      if (!ac.signal.aborted) setLoading(false)
     }
   }, [
     draftDateFrom,
@@ -580,6 +563,9 @@ export default function DistribuidoraOrdersPage() {
     draftDayFilters,
     draftEstadoResumen,
     draftSearch,
+    appliedSearch,
+    showingStaleCache,
+    error,
     hasSearched,
     appliedDateFrom,
     appliedDateTo,
@@ -592,6 +578,7 @@ export default function DistribuidoraOrdersPage() {
   ])
 
   const onBuscar = useCallback(() => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
     if (isWidePreDespachoRange(draftDateFrom, draftDateTo)) {
       setWideRangeConfirmOpen(true)
       return
@@ -638,7 +625,7 @@ export default function DistribuidoraOrdersPage() {
           setError(dispatchPrepLoadErrorMessage(e))
           if (planningRows.length > 0) setShowingStaleCache(true)
         } finally {
-          setLoading(false)
+          if (!ac.signal.aborted) setLoading(false)
         }
       })()
     },
@@ -746,10 +733,23 @@ export default function DistribuidoraOrdersPage() {
     [resumenRows],
   )
 
-  const operationalStats = useMemo(
-    () => computePreDespachoStats(safePlanningRows),
-    [safePlanningRows],
+  const board = useMemo(
+    () => buildLoadBoard(safePlanningRows, trucks, truckIdByDoc),
+    [safePlanningRows, trucks, truckIdByDoc],
   )
+
+  const changeStatus = (status: PurchaseInvoiceStatusFilter) => {
+    setDraftEstadoResumen(status)
+    setAppliedEstadoResumen(status)
+    setSelection(new Set())
+  }
+
+  const changeLoadFilter = (filter: LoadFilter) => {
+    setLoadFilter(filter)
+    setCity("")
+    setDeliveryDay("")
+    changeStatus("all")
+  }
 
   const statusFilterCounts = useMemo((): Record<
     PurchaseInvoiceStatusFilter,
@@ -783,9 +783,22 @@ export default function DistribuidoraOrdersPage() {
   }, [safePlanningRows])
 
   const filteredPlanningRows = useMemo(
-    () => filterPlanningRowsByStatus(safePlanningRows, appliedEstadoResumen),
-    [safePlanningRows, appliedEstadoResumen],
+    () => filterPlanningRowsByStatus(safePlanningRows, appliedEstadoResumen).filter(row =>
+      matchesLoad(row, loadFilter, board, truckIdByDoc) &&
+      (!city || normMunicipality(row.municipality) === city) &&
+      (!deliveryDay || formatPreDespachoDeliveryDay(row) === deliveryDay)),
+    [safePlanningRows, appliedEstadoResumen, board, loadFilter, truckIdByDoc, city, deliveryDay],
   )
+  // El lote solo puede modificar OC visibles, incluso si un peso cambia con la selección abierta.
+  const selectedIds = useMemo(
+    () => new Set(filteredPlanningRows.filter(r => selection.has(r.document_id)).map(r => r.document_id)),
+    [filteredPlanningRows, selection],
+  )
+  const dataStale = showingStaleCache || Boolean(error) || appliedSearch !== draftSearch.trim()
+  const filterActive = city || deliveryDay || loadFilter !== "all" || appliedEstadoResumen !== "all"
+  const cityOptions = useMemo(() => Array.from(new Set(safePlanningRows.map(row =>
+    normMunicipality(row.municipality)))).sort((a, b) => a.localeCompare(b, "es")), [safePlanningRows])
+  const dayOptions = useMemo(() => Array.from(new Set(safePlanningRows.map(formatPreDespachoDeliveryDay))), [safePlanningRows])
 
   const validTruckIdSet = useMemo(
     () => new Set(trucks.map((t) => t.id)),
@@ -810,6 +823,12 @@ export default function DistribuidoraOrdersPage() {
           "es",
         ),
       )
+    } else if (planningSortBy === "weight") {
+      const weights = new Map(list.map(row => {
+        const w = summarizeGroupWeights([row])
+        return [row.document_id, w.unavailableCount ? -1 : w.knownKg] as const
+      }))
+      list.sort((a, b) => (weights.get(b.document_id) ?? -1) - (weights.get(a.document_id) ?? -1))
     } else {
       list.sort((a, b) => {
         const ma = Number(a.total_amount)
@@ -836,28 +855,6 @@ export default function DistribuidoraOrdersPage() {
       }),
     [truckIdByDoc, sortedPlanningRows, validTruckIdSet],
   )
-
-  const logisticsKpis = useMemo(() => {
-    const truckIds = new Set<number>()
-    let count = 0
-    let amount = 0
-    const comunas = new Set<string>()
-    for (const r of sortedPlanningRows) {
-      if (!rowHasGeo(r)) continue
-      const tid = truckIdByDoc[r.document_id]
-      if (!isValidTruckId(tid, trucks)) continue
-      count += 1
-      amount += Number(r.total_amount ?? 0)
-      comunas.add(normMunicipality(r.municipality))
-      truckIds.add(tid)
-    }
-    return {
-      trucksUsed: truckIds.size,
-      orders: count,
-      amount,
-      comunas: comunas.size,
-    }
-  }, [sortedPlanningRows, truckIdByDoc, trucks])
 
   const groupedBlocks = useMemo(() => {
     type Block = {
@@ -887,22 +884,7 @@ export default function DistribuidoraOrdersPage() {
     })
   }, [sortedPlanningRows, groupByMunicipality])
 
-  const planificacionSelectionStats = useMemo(() => {
-    let routable = 0
-    let sinGeoref = 0
-    for (const r of safePlanningRows) {
-      const tid = truckIdByDoc[r.document_id]
-      if (!isValidTruckId(tid, trucks)) continue
-      if (rowHasGeo(r)) routable += 1
-      else sinGeoref += 1
-    }
-    return { routable, sinGeoref, total: routable + sinGeoref }
-  }, [trucks, safePlanningRows, truckIdByDoc])
-
-  const canPassToPlanificacion = useMemo(() => {
-    if (trucks.length === 0) return false
-    return planificacionSelectionStats.total > 0
-  }, [trucks.length, planificacionSelectionStats.total])
+  const canPassToPlanificacion = !dataStale && board.assigned.count > 0 && !hasPendingChanges
 
   const onPassToPlanificacion = useCallback(() => {
     setPlanificacionFeedback(null)
@@ -912,15 +894,25 @@ export default function DistribuidoraOrdersPage() {
     }
     const byTruck: Record<number, number> = {}
     const stored: PlanificacionStoredOrder[] = []
+    const labels = trucks.map(distribuidoraTruckCapacityLabel)
+    const seen = new Set<number>()
 
     for (const r of safePlanningRows) {
       const tid = truckIdByDoc[r.document_id]
       const truck =
         tid != null ? trucks.find((t) => t.id === tid) : undefined
       if (!isValidTruckId(tid, trucks) || !truck) continue
+      if (seen.has(r.document_id)) {
+        setPlanificacionFeedback("Hay una OC repetida. Recarga la vista antes de continuar.")
+        return
+      }
+      seen.add(r.document_id)
       const geo = rowHasGeo(r)
       const idx = (byTruck[tid] = (byTruck[tid] ?? 0) + 1)
-      const camion = distribuidoraTruckCapacityLabel(truck)
+      const label = distribuidoraTruckCapacityLabel(truck)
+      // ORS agrupa por etiqueta. Separar camiones del mismo modelo y capacidad.
+      const camion = labels.indexOf(label) === labels.lastIndexOf(label)
+        ? label : label + " · " + (truck.plate || "#" + tid)
       stored.push({
         document_id: r.document_id,
         client_id: r.client_id ?? null,
@@ -933,6 +925,10 @@ export default function DistribuidoraOrdersPage() {
         nombre_fantasia: r.nombre_fantasia ?? null,
         total_amount: r.total_amount != null ? Number(r.total_amount) : null,
         weight_kg: r.weight_kg != null ? Number(r.weight_kg) : null,
+        peso_total_kg: r.peso_total_kg,
+        weight: r.weight,
+        porcentaje_cobertura_peso: r.porcentaje_cobertura_peso,
+        productos_sin_peso: r.productos_sin_peso,
         stop_index: idx,
         municipality: r.municipality ?? null,
         direccion: r.direccion ?? null,
@@ -947,13 +943,8 @@ export default function DistribuidoraOrdersPage() {
       return
     }
 
-    writePlanificacionPayload({
-      submittedAt: new Date().toISOString(),
-      planSessionId: createPlanSessionId(),
-      orders: stored,
-    })
-    router.push("/distribuidora/planificacion")
-  }, [trucks, safePlanningRows, truckIdByDoc, router])
+    setReviewOrders(stored)
+  }, [trucks, safePlanningRows, truckIdByDoc])
 
   const trucksOrderedForGroupMenu = useMemo(() => {
     const list = [...trucks]
@@ -968,95 +959,53 @@ export default function DistribuidoraOrdersPage() {
     return list
   }, [trucks, lastSuggestedGroupTruckId])
 
-  const assignTruckToGroupWithChoice = useCallback(
-    (
-      municipalityLabel: string,
-      truckId: number,
-      groupRows: DistribuidoraDispatchPrepPlanningRow[],
-    ) => {
-      const noGeoCount = groupRows.filter((r) => !rowHasGeo(r)).length
-      setTruckIdByDoc((prev) => {
-        const next = { ...prev }
-        for (const r of groupRows) {
-          next[r.document_id] = truckId
-        }
-        writePreDespachoTruckAssignments(appliedDateFrom, appliedDateTo, next)
-        return next
-      })
-      try {
-        sessionStorage.setItem(LAST_GROUP_TRUCK_STORAGE_KEY, String(truckId))
-      } catch {
-        /* ignore */
-      }
-      setLastSuggestedGroupTruckId(truckId)
-      const truck = trucks.find((t) => t.id === truckId)
-      const truckName = truck?.name ?? "Camión"
-      toast({
-        title: "Camión asignado al grupo",
-        description: `Camión ${truckName} asignado a ${groupRows.length} pedido(s) en ${municipalityLabel}${
-          noGeoCount > 0
-            ? `. ${noGeoCount} quedan como pendientes de georreferenciar.`
-            : ""
-        }`,
-      })
-    },
-    [trucks, appliedDateFrom, appliedDateTo],
-  )
-
-  const confirmBulkTruckSuggest = useCallback(() => {
-    const sug = bulkTruckSuggest
-    if (!sug) return
-    const { municipality, truckId } = sug
-    setTruckIdByDoc((prev) => {
-      const next = { ...prev }
-      for (const x of safePlanningRows) {
-        if (normMunicipality(x.municipality) !== municipality) continue
-        if (!rowHasGeo(x)) continue
-        const t = prev[x.document_id]
-        if (t == null || !isValidTruckId(t, trucks)) next[x.document_id] = truckId
-      }
+  function saveAssignments(next: TruckAssignments, undo = false) {
+    try {
       writePreDespachoTruckAssignments(appliedDateFrom, appliedDateTo, next)
-      return next
-    })
-    setBulkTruckSuggest(null)
-  }, [bulkTruckSuggest, safePlanningRows, trucks, appliedDateFrom, appliedDateTo])
+    } catch {
+      toast({ title: "No se pudieron guardar las asignaciones en esta pestaña.", variant: "destructive" })
+      return false
+    }
+    setPreviousAssignments(undo ? null : truckIdByDoc)
+    setTruckIdByDoc(next)
+    setSelection(new Set())
+    setPlanificacionFeedback(null)
+    return true
+  }
 
-  const onPlanningTruckChange = useCallback(
-    (row: DistribuidoraDispatchPrepPlanningRow, raw: string) => {
-      const nextVal = raw === TRUCK_UNSET ? null : Number(raw)
-      const coerced =
-        nextVal != null && Number.isFinite(nextVal) ? nextVal : null
-      setTruckIdByDoc((prev) => {
-        const merged: Record<number, number | null> = {
-          ...prev,
-          [row.document_id]: coerced,
-        }
-        writePreDespachoTruckAssignments(appliedDateFrom, appliedDateTo, merged)
-        if (coerced != null && rowHasGeo(row)) {
-          const muni = normMunicipality(row.municipality)
-          let c = 0
-          for (const x of safePlanningRows) {
-            if (x.document_id === row.document_id) continue
-            if (normMunicipality(x.municipality) !== muni) continue
-            if (!rowHasGeo(x)) continue
-            const t = merged[x.document_id]
-            if (t == null || !isValidTruckId(t, trucks)) c += 1
-          }
-          if (c > 0) {
-            queueMicrotask(() =>
-              setBulkTruckSuggest({
-                municipality: muni,
-                truckId: coerced,
-                count: c,
-              }),
-            )
-          }
-        }
-        return merged
-      })
-    },
-    [safePlanningRows, trucks, appliedDateFrom, appliedDateTo],
-  )
+  function assignOrders(ids: Iterable<number>, truckId: number | null) {
+    if (dataStale || (truckId != null && !validTruckIdSet.has(truckId))) return false
+    const next = { ...truckIdByDoc }
+    for (const id of ids) next[id] = truckId
+    return saveAssignments(next)
+  }
+
+  function assignTruckToGroupWithChoice(
+    municipalityLabel: string, truckId: number, groupRows: DistribuidoraDispatchPrepPlanningRow[],
+  ) {
+    if (!assignOrders(groupRows.map(r => r.document_id), truckId)) return
+    try {
+      sessionStorage.setItem(LAST_GROUP_TRUCK_STORAGE_KEY, String(truckId))
+    } catch { /* Preferencia opcional. */ }
+    setLastSuggestedGroupTruckId(truckId)
+    toast({ title: groupRows.length + " OC de " + municipalityLabel + " asignadas al camión" })
+  }
+
+  function confirmBulkTruckSuggest() {
+    if (bulkTruckSuggest) assignOrders(bulkTruckSuggest.ids, bulkTruckSuggest.truckId)
+    setBulkTruckSuggest(null)
+  }
+
+  function onPlanningTruckChange(row: DistribuidoraDispatchPrepPlanningRow, raw: string) {
+    const truckId = raw === TRUCK_UNSET ? null : Number(raw)
+    if (!assignOrders([row.document_id], truckId) || truckId == null || !rowHasGeo(row)) return
+    const municipality = normMunicipality(row.municipality)
+    const ids = sortedPlanningRows.filter(other =>
+      other.document_id !== row.document_id && rowHasGeo(other) &&
+      normMunicipality(other.municipality) === municipality &&
+      board.unassigned.has(other.document_id)).map(other => other.document_id)
+    if (ids.length) setBulkTruckSuggest({ municipality, truckId, ids })
+  }
 
   const handleOpenWeightSheet = useCallback(
     (row: DistribuidoraDispatchPrepPlanningRow, mode: PreDespachoWeightSheetMode) => {
@@ -1099,7 +1048,7 @@ export default function DistribuidoraOrdersPage() {
   }, [hasSearched, onBuscar, loadDispatchPrepFromServer])
 
   return (
-    <div className="relative flex w-full min-w-0 flex-col gap-5 pb-10">
+    <div className="relative flex w-full min-w-0 flex-col gap-3 pb-10">
       {loading || loadingSync || loadingMore ? (
         <PreDespachoLoadingOverlay
           phase={
@@ -1111,17 +1060,14 @@ export default function DistribuidoraOrdersPage() {
           }
         />
       ) : null}
-      {/* Graphite Premium 5.2 · encabezado unificado con Inteligencia Comercial V2 */}
-      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-lq-line pb-5">
-        <div className="min-w-0">
-          <p className="text-xs font-medium uppercase tracking-[0.14em] text-lq-faint">
-            Distribuidora · Operaciones
-          </p>
-          <h1 className="mt-1 text-[28px] font-semibold leading-8 tracking-[-0.02em] text-lq-ink sm:text-[32px] sm:leading-9">
-            Pre‑despacho OC
-          </h1>
-          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-lq-muted">
-            Revisión de órdenes, asignación de camiones y validación antes del despacho.
+      <header className="flex flex-wrap items-center justify-between gap-3 pb-1">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight text-lq-ink sm:text-[28px]">Pre-despacho OC</h1>
+            <span className="rounded-md border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">2.0</span>
+          </div>
+          <p className="mt-1 text-xs text-lq-muted">
+            {lastOrdersLoadAt ? "Última consulta · " + lastOrdersLoadAt : "Consulta las órdenes por fecha de emisión para armar los camiones."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1137,10 +1083,11 @@ export default function DistribuidoraOrdersPage() {
             ) : (
               <RefreshCw className="size-4" aria-hidden />
             )}
-            Recargar vista
+            Actualizar
           </Button>
           <Button
             type="button"
+            variant="outline"
             className="h-11 gap-2 sm:h-9"
             disabled={loading || loadingSync}
             onClick={() => void onSyncOrdersFromBsale()}
@@ -1150,17 +1097,10 @@ export default function DistribuidoraOrdersPage() {
             ) : (
               <RefreshCw className="size-4" aria-hidden />
             )}
-            Sync Bsale
+            Sincronizar Bsale
           </Button>
         </div>
       </header>
-
-      <PreDespachoKpiStrip
-        stats={operationalStats ?? EMPTY_OPERATIONAL_STATS}
-        loading={loading}
-        estadoResumen={draftEstadoResumen}
-        onEstadoResumenChange={setDraftEstadoResumen}
-      />
 
       {error ? (
         <Alert variant="destructive">
@@ -1210,19 +1150,11 @@ export default function DistribuidoraOrdersPage() {
         </Alert>
       ) : null}
 
-      {/* Graphite Premium 5.2 · FilterBar unificada (controles 44px en móvil) */}
-      <section className="rounded-xl border border-lq-line bg-lq-surface p-4 shadow-lq-xs md:p-5">
-        {lastOrdersLoadAt ? (
-          <p className="mb-3 text-xs text-muted-foreground">
-            Datos cargados: {lastOrdersLoadAt}
-            {" · "}
-            Rango aplicado: {appliedDateFrom} — {appliedDateTo}
-          </p>
-        ) : null}
+      <section className="rounded-xl border border-lq-line bg-lq-surface p-3.5 shadow-lq-xs">
         {hasPendingChanges ? (
           <p className="mb-3 flex items-center gap-2 text-sm font-medium text-amber-700 dark:text-amber-400">
             <span aria-hidden>⚠</span>
-            Cambios pendientes — pulse Buscar para aplicar
+            Pulsa Buscar para aplicar los cambios y actualizar la carga.
           </p>
         ) : null}
         {draftIsWide ? (
@@ -1231,10 +1163,10 @@ export default function DistribuidoraOrdersPage() {
             <AlertDescription>{PRE_DESPACHO_WIDE_RANGE_HINT}</AlertDescription>
           </Alert>
         ) : null}
-        <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end">
-          <div className="grid flex-1 gap-4 sm:grid-cols-2 sm:gap-3 lg:max-w-md">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:w-auto sm:flex-1 sm:basis-[17rem] lg:max-w-[21rem]">
             <div className="space-y-2">
-              <Label htmlFor="prep-from" className="text-[13px]">Fecha desde</Label>
+              <Label htmlFor="prep-from" className="text-[13px]">Emisión desde</Label>
               <Input
                 id="prep-from"
                 type="date"
@@ -1245,7 +1177,7 @@ export default function DistribuidoraOrdersPage() {
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="prep-to" className="text-[13px]">Fecha hasta</Label>
+              <Label htmlFor="prep-to" className="text-[13px]">Hasta</Label>
               <Input
                 id="prep-to"
                 type="date"
@@ -1256,7 +1188,7 @@ export default function DistribuidoraOrdersPage() {
               />
             </div>
           </div>
-          <div className="min-w-0 flex-1 space-y-2 sm:min-w-[14rem] sm:max-w-sm xl:max-w-none">
+          <div className="min-w-[min(100%,12rem)] flex-1 space-y-2">
             <Label htmlFor="prep-search" className="text-[13px]">Buscar OC / cliente</Label>
             <div className="flex gap-2">
               <Input
@@ -1264,7 +1196,8 @@ export default function DistribuidoraOrdersPage() {
                 className="h-11 sm:h-9"
                 value={draftSearch}
                 onChange={(e) => setDraftSearch(e.target.value)}
-                placeholder="Ej. 68513 o Callo"
+                placeholder="Folio exacto o nombre"
+                onKeyDown={(e) => { if (e.key === "Enter") onBuscar() }}
                 disabled={loading && !loadingMore}
                 autoComplete="off"
               />
@@ -1280,9 +1213,6 @@ export default function DistribuidoraOrdersPage() {
                 </Button>
               ) : null}
             </div>
-            <p className="text-xs leading-5 text-muted-foreground">
-              Folio exacto o nombre (todo el rango, no solo la página actual).
-            </p>
           </div>
           <Button
             type="button"
@@ -1294,79 +1224,32 @@ export default function DistribuidoraOrdersPage() {
             Buscar
           </Button>
         </div>
-        <div className="mt-4 flex flex-col gap-4 border-t border-lq-line pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-6">
-          <div className="flex min-h-11 items-center gap-3">
-            <Switch
-              id="prep-only-open"
-              checked={draftOnlyNotInvoiced}
-              onCheckedChange={(v) => setDraftOnlyNotInvoiced(v === true)}
-              disabled={loading && !loadingMore}
-            />
-            <Label htmlFor="prep-only-open" className="text-sm font-medium">
-              Solo no facturadas{" "}
-              <span className="block text-xs font-normal leading-5 text-muted-foreground">
-                Sin enlace en <code className="text-xs">document_related</code> hacia
-                boleta o factura (tipos 1/6)
-              </span>
-            </Label>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-h-9 items-center gap-2">
+            <Switch id="prep-only-open" checked={draftOnlyNotInvoiced}
+              onCheckedChange={(v) => setDraftOnlyNotInvoiced(v === true)} disabled={loading} />
+            <Label htmlFor="prep-only-open" className="text-[13px]">Solo no facturadas</Label>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            className="h-11 shrink-0 self-start sm:h-9 sm:self-center"
-            disabled={(loading && !loadingMore) || !draftOnlyNotInvoiced}
-            onClick={() => setDraftOnlyNotInvoiced(false)}
-          >
-            Mostrar todo
-          </Button>
-          <div className="space-y-2 sm:ml-auto">
-            <Label htmlFor="resumen-estado" className="text-[13px]">Estado resumen</Label>
-            <Select
-              value={draftEstadoResumen}
-              onValueChange={(v) =>
-                setDraftEstadoResumen(v as PurchaseInvoiceStatusFilter)
-              }
-              disabled={loading && !loadingMore}
-            >
-              <SelectTrigger id="resumen-estado" className="h-11 w-full sm:h-9 sm:w-[200px]">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {RESUMEN_ESTADO_OPTIONS.map((o) => (
-                  <SelectItem key={o.value} value={o.value}>
-                    {o.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <PreDespachoStatusChips value={draftEstadoResumen} onChange={changeStatus}
+            counts={statusFilterCounts} disabled={loading} />
         </div>
+        {appliedEstadoResumen === "confirmed" && appliedOnlyNotInvoiced ? (
+          <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
+            Para consultar facturadas, desactiva «Solo no facturadas» y pulsa Buscar.
+          </p>
+        ) : null}
       </section>
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-xl border border-lq-line bg-lq-surface px-4 py-3 shadow-lq-xs">
-          <span className="text-xs font-medium text-lq-muted">Comunas</span>
-          <p className="mt-0.5 flex items-center gap-2 text-[22px] font-semibold leading-7 tabular-nums text-lq-ink">
-            <MapPin className="size-4 text-lq-faint" aria-hidden />
-            {loading ? "—" : (kpis?.comunas ?? 0)}
-          </p>
-        </div>
-        <div className="rounded-xl border border-lq-line bg-lq-surface px-4 py-3 shadow-lq-xs">
-          <span className="text-xs font-medium text-lq-muted">Pedidos agregados</span>
-          <p className="mt-0.5 flex items-center gap-2 text-[22px] font-semibold leading-7 tabular-nums text-lq-ink">
-            <Package className="size-4 text-lq-faint" aria-hidden />
-            {loading ? "—" : (kpis?.pedidos ?? 0).toLocaleString("es-CL")}
-          </p>
-        </div>
-        <div className="rounded-xl border border-lq-line bg-lq-surface px-4 py-3 shadow-lq-xs">
-          <span className="text-xs font-medium text-lq-muted">Venta por comuna</span>
-          <p className="mt-0.5 flex items-center gap-2 text-[22px] font-semibold leading-7 tabular-nums text-lq-ink">
-            <Truck className="size-4 shrink-0 text-lq-faint" aria-hidden />
-            {loading ? "—" : formatClp(kpis?.ventas ?? 0)}
-          </p>
-        </div>
-      </div>
-
+      {hasSearched ? (
+      <details className="rounded-xl border border-lq-line bg-lq-surface text-[13px] shadow-lq-xs">
+        <summary className="cursor-pointer px-4 py-3 font-medium">
+          Resumen por comuna y observaciones
+          <span className="ml-2 inline-block font-normal tabular-nums text-lq-muted">
+            {kpis.comunas} comunas · {kpis.pedidos} OC · {formatClp(kpis.ventas)}
+            {draftDayFilters.length ? " · " + draftDayFilters.join(", ") : ""}
+          </span>
+        </summary>
+        <div className="px-4 pb-4">
       <div className="grid w-full gap-4 xl:grid-cols-2">
         <section className="min-w-0 space-y-2.5">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-lq-muted">
@@ -1434,7 +1317,7 @@ export default function DistribuidoraOrdersPage() {
             Observaciones
           </h2>
           <p className="text-[13px] leading-6 text-muted-foreground">
-            Seleccione uno o más chips (OR) y pulse Buscar para filtrar observaciones y órdenes.
+            Elige uno o más días mencionados en las observaciones y pulsa Buscar.
             {draftDayFilters.length > 0 ? (
               <span className="mt-1 flex flex-wrap items-center gap-2 font-medium text-foreground">
                 Pendiente:{" "}
@@ -1453,7 +1336,7 @@ export default function DistribuidoraOrdersPage() {
               </span>
             ) : appliedDayFilters.length > 0 ? (
               <span className="mt-1 block text-xs text-muted-foreground">
-                Aplicado: {appliedDayFilters.join(" OR ")}
+                Aplicado: {appliedDayFilters.join(" o ")}
               </span>
             ) : null}
           </p>
@@ -1500,41 +1383,69 @@ export default function DistribuidoraOrdersPage() {
         </aside>
       </div>
 
+        </div>
+      </details>
+      ) : null}
+
       <TooltipProvider delayDuration={200}>
         <section
           className="w-full min-w-0 space-y-4 rounded-xl border border-lq-line bg-lq-surface p-4 shadow-lq-xs md:p-5"
           data-route-stubs={routeStubsPreview.length}
         >
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <h2 className="text-base font-semibold tracking-tight text-lq-ink">
-                Órdenes · pre‑despacho
-              </h2>
-              <p className="mt-0.5 text-[13px] leading-5 text-lq-muted">
-                Filtre por estado, asigne camión y pase a planificación ORS.
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="hidden rounded-xl bg-primary/10 p-2.5 text-primary sm:block"><Truck className="size-5" aria-hidden /></div>
+              <div>
+                <h2 className="text-base font-semibold tracking-tight text-lq-ink">
+                  Carga por camión
+                  {board.trucks.length ? <span className="ml-2 text-sm font-normal text-lq-muted">· {board.trucks.length} en uso</span> : null}
+                </h2>
+                <p className="mt-0.5 text-[13px] text-lq-muted" aria-live="polite">
+                  {board.assigned.count
+                    ? board.assigned.count + " de " + safePlanningRows.length + " OC asignadas · " + formatClp(board.assigned.amount) +
+                      (board.assigned.known ? " · " + board.assigned.weight.knownKg.toLocaleString("es-CL", { maximumFractionDigits: 1 }) + " kg conocidos" : " · Peso pendiente")
+                    : "Marca varias OC o elige un camión por pedido. Luego asigna chofer y fecha."}
+                </p>
+              </div>
             </div>
-            <Button
-              type="button"
-              variant="secondary"
-              className="h-11 sm:h-9"
-              disabled={!canPassToPlanificacion}
-              onClick={onPassToPlanificacion}
-            >
-              Pasar a planificación
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {previousAssignments ? (
+                <Button variant="outline" type="button" disabled={dataStale} onClick={() => saveAssignments(previousAssignments, true)}>
+                  <Undo2 className="size-4" aria-hidden /> Deshacer
+                </Button>
+              ) : null}
+              <Button type="button" className="h-11 sm:h-10"
+                disabled={!canPassToPlanificacion || loading || loadingMore || loadingSync || selectedIds.size > 0}
+                onClick={onPassToPlanificacion}>
+                Pasar a planificación <ArrowRight className="size-4" aria-hidden />
+              </Button>
+            </div>
           </div>
-          {!canPassToPlanificacion && safePlanningRows.length > 0 ? (
-            <p className="text-xs text-amber-700 dark:text-amber-500">
-              Asigne camión a al menos una orden para pasar a planificación
-            </p>
-          ) : planificacionSelectionStats.total > 0 ? (
-            <p className="text-xs text-muted-foreground">
-              Listos: {planificacionSelectionStats.routable} ruteables
-              {planificacionSelectionStats.sinGeoref > 0
-                ? ` · ${planificacionSelectionStats.sinGeoref} sin georreferencia (pendientes en plan)`
-                : ""}
-            </p>
+          {board.outside > 0 ? (
+            <Alert className="border-amber-500/40 bg-amber-500/5">
+              <AlertTitle>{board.outside} OC con camión fuera de esta consulta</AlertTitle>
+              <AlertDescription>
+                Los kilos y montos solo incluyen las OC cargadas. Limpia la búsqueda, revisa los filtros o carga más órdenes para recuperar el resto.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {reviewOrders ? (
+            <PreDespachoReview
+              orders={reviewOrders}
+              outside={board.outside}
+              visibleIds={new Set(sortedPlanningRows.map((o) => o.document_id))}
+              trucks={trucks}
+              onCancel={() => setReviewOrders(null)}
+              onContinue={(dispatchByTruck) => {
+                writePlanificacionPayload({
+                  submittedAt: new Date().toISOString(),
+                  planSessionId: createPlanSessionId(),
+                  orders: reviewOrders,
+                  dispatchByTruck,
+                })
+                router.push("/distribuidora/planificacion")
+              }}
+            />
           ) : null}
           {planificacionFeedback ? (
             <Alert>
@@ -1555,14 +1466,27 @@ export default function DistribuidoraOrdersPage() {
               </AlertDescription>
             </Alert>
           ) : null}
-          <PreDespachoStatusChips
-            value={draftEstadoResumen}
-            onChange={setDraftEstadoResumen}
-            counts={statusFilterCounts ?? EMPTY_STATUS_COUNTS}
-            disabled={loading}
-          />
-
-          <div className="flex flex-col gap-4 rounded-xl border border-lq-line bg-lq-canvas/50 p-3 sm:flex-row sm:flex-wrap sm:items-end">
+          {hasSearched ? (
+            <PreDespachoLoadBoard board={board} filter={loadFilter} onFilter={changeLoadFilter} />
+          ) : null}
+          {hasSearched ? (
+          <div className="flex flex-wrap items-end gap-3 border-t border-lq-line pt-3">
+            <label className="grid min-w-[7.75rem] flex-1 gap-2 text-[13px] font-medium">
+              Comuna
+              <select className="h-10 min-w-0 rounded-lg border bg-background px-2 text-sm sm:h-9"
+                value={city} onChange={e => { setCity(e.target.value); setSelection(new Set()) }}>
+                <option value="">Todas</option>
+                {cityOptions.map(option => <option key={option}>{option}</option>)}
+              </select>
+            </label>
+            <label className="grid min-w-[7.75rem] flex-1 gap-2 text-[13px] font-medium">
+              Día de entrega
+              <select className="h-10 min-w-0 rounded-lg border bg-background px-2 text-sm sm:h-9"
+                value={deliveryDay} onChange={e => { setDeliveryDay(e.target.value); setSelection(new Set()) }}>
+                <option value="">Todos</option>
+                {dayOptions.map(option => <option key={option}>{option}</option>)}
+              </select>
+            </label>
             <div className="space-y-2">
               <Label className="text-[13px]">Ordenar por</Label>
               <Select
@@ -1570,13 +1494,14 @@ export default function DistribuidoraOrdersPage() {
                 onValueChange={(v) => setPlanningSortBy(v as PlanningSortKey)}
                 disabled={loading}
               >
-                <SelectTrigger className="h-11 w-full text-sm sm:h-9 sm:w-[220px]">
+                <SelectTrigger className="h-11 w-full text-sm sm:h-9 sm:w-[207px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="oc">Número OC (mayor primero)</SelectItem>
-                  <SelectItem value="municipality">Municipality (A–Z)</SelectItem>
-                  <SelectItem value="amount">Monto (mayor primero)</SelectItem>
+                  <SelectItem value="oc">OC de mayor a menor</SelectItem>
+                  <SelectItem value="municipality">Comuna (A–Z)</SelectItem>
+                  <SelectItem value="weight">Mayor peso</SelectItem>
+                  <SelectItem value="amount">Mayor monto</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1592,26 +1517,23 @@ export default function DistribuidoraOrdersPage() {
               </Label>
             </div>
           </div>
-          <div className="grid gap-2 text-[13px] sm:grid-cols-2 lg:grid-cols-4">
-            <div className="flex items-center justify-between rounded-lg border border-lq-line bg-lq-canvas/50 px-3 py-2.5">
-              <span className="text-lq-muted">Camiones usados</span>
-              <strong className="tabular-nums text-lq-ink">{logisticsKpis.trucksUsed}</strong>
+          ) : null}
+          {hasSearched ? (
+            <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-lq-muted">
+              <span>{sortedPlanningRows.length} de {safePlanningRows.length} OC visibles · Los filtros de la tabla conservan la carga.</span>
+              {filterActive ? <button type="button" className="font-medium text-foreground underline underline-offset-4"
+                onClick={() => changeLoadFilter("all")}>Ver todas las cargadas</button> : null}
             </div>
-            <div className="flex items-center justify-between rounded-lg border border-lq-line bg-lq-canvas/50 px-3 py-2.5">
-              <span className="text-lq-muted">En plan</span>
-              <strong className="tabular-nums text-lq-ink">{logisticsKpis.orders}</strong>
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-lq-line bg-lq-canvas/50 px-3 py-2.5">
-              <span className="text-lq-muted">Monto en plan</span>
-              <strong className="tabular-nums text-lq-ink">{formatClp(logisticsKpis.amount)}</strong>
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-lq-line bg-lq-canvas/50 px-3 py-2.5">
-              <span className="text-lq-muted">Comunas activas</span>
-              <strong className="tabular-nums text-lq-ink">{logisticsKpis.comunas}</strong>
-            </div>
-          </div>
-
+          ) : null}
+          {selectedIds.size > 0 && !dataStale ? (
+            <SelectedOrdersBar selection={selectedIds} rows={safePlanningRows} assignments={truckIdByDoc} trucks={trucks}
+              onAssign={(truck) => assignOrders(selectedIds, truck)} onClear={() => setSelection(new Set())} />
+          ) : null}
+          {hasSearched ? (
+          <fieldset className="min-w-0" disabled={dataStale || loading || loadingMore}>
           <PreDespachoPlanningTable
+            selectedIds={selectedIds}
+            onSelectionChange={setSelection}
             blocks={groupedBlocks}
             groupByMunicipality={groupByMunicipality}
             trucks={trucks}
@@ -1621,11 +1543,17 @@ export default function DistribuidoraOrdersPage() {
             clusterByDoc={clusterByDoc}
             allRowsForThresholds={safePlanningRows}
             loading={loading}
-            statusFilterActive={appliedEstadoResumen !== "all"}
+            statusFilterActive={Boolean(filterActive)}
             onGroupTruckPick={assignTruckToGroupWithChoice}
             onTruckChange={onPlanningTruckChange}
             onOpenWeight={handleOpenWeightSheet}
           />
+          </fieldset>
+          ) : (
+            <p className="rounded-xl border border-dashed bg-muted/30 px-4 py-10 text-center text-sm text-lq-muted">
+              Pulsa Buscar para ver las órdenes del período.
+            </p>
+          )}
           {planningHasMore ? (
             <div className="flex flex-col items-center gap-2 border-t border-border/60 pt-4">
               <p className="text-center text-[13px] text-muted-foreground">
@@ -1696,7 +1624,7 @@ export default function DistribuidoraOrdersPage() {
             <AlertDialogTitle>Asignar el mismo camión</AlertDialogTitle>
             <AlertDialogDescription>
               {bulkTruckSuggest
-                ? `Hay ${bulkTruckSuggest.count} pedido(s) en ${bulkTruckSuggest.municipality} sin camión → ¿asignar este camión?`
+                ? `Hay ${bulkTruckSuggest.ids.length} pedido(s) visibles en ${bulkTruckSuggest.municipality} sin camión → ¿asignar este camión?`
                 : null}
             </AlertDialogDescription>
           </AlertDialogHeader>

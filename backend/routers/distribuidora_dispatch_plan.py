@@ -67,7 +67,8 @@ class ConfirmDispatchPlanBody(BaseModel):
         max_length=128,
         description="Nombre operativo ej. Castro Sur",
     )
-    driver_count: int = Field(1, ge=0, le=10)
+    driver_user_id: int = Field(..., strict=True, ge=1)
+    driver_count: int = Field(1, ge=1, le=10)
     assistant_count: int = Field(0, ge=0, le=10)
     driver_cost_clp: int = Field(0, ge=0)
     assistant_cost_clp: int = Field(0, ge=0)
@@ -83,7 +84,7 @@ class ConfirmDispatchPlanBody(BaseModel):
     total_route_cost_clp: int = Field(0, ge=0)
     route_geometry: dict[str, Any] | None = None
     orders: list[DispatchPlanOrderInput] = Field(..., min_length=1)
-    planning_date: date | None = None
+    planning_date: date
 
 
 class StatusBody(BaseModel):
@@ -174,7 +175,9 @@ def list_plans_by_session(
         return {"items": filter_plans_for_user(user, items)}
     except Exception as exc:
         log_error("GET /dispatch-plans/by-session", exc)
-        return {"items": []}
+        raise HTTPException(
+            status_code=503, detail="No se pudieron verificar los camiones de esta sesión."
+        ) from exc
 
 
 class AssignDriverBody(BaseModel):
@@ -269,6 +272,7 @@ def confirm_plan(
     _ops: dict = Depends(require_erp_ops_staff),
 ):
     """Confirmación ORS (mapa). Planificadores Excel capability-only → 403."""
+    from backend.services.distribuidora.dispatch_plan_driver_service import DriverAssignError
     from backend.services.distribuidora.dispatch_plan_oc_guard import (
         OcConfirmConflictError,
         OcDocumentStateError,
@@ -280,6 +284,8 @@ def confirm_plan(
             truck_id=body.truck_id,
             route_name=body.route_name,
             planning_name=body.planning_name,
+            driver_user_id=body.driver_user_id,
+            actor=_ops,
             driver_count=body.driver_count,
             assistant_count=body.assistant_count,
             driver_cost_clp=body.driver_cost_clp,
@@ -300,6 +306,11 @@ def confirm_plan(
             planning_origin="ors",
             ors_metrics_calculated=True,
         )
+    except DriverAssignError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"message": str(exc), "code": exc.code},
+        ) from exc
     except OcConfirmConflictError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except OcDocumentStateError as e:

@@ -15,6 +15,7 @@ import {
   type DistribuidoraTruck,
 } from "@/lib/api"
 import {
+  createPlanSessionId,
   writePlanificacionPayload,
   type PlanificacionStoredOrder,
 } from "@/lib/planificacion-despacho-storage"
@@ -273,6 +274,7 @@ export default function PrePlanificacionDespachoPage() {
     }
 
     writePlanificacionPayload({
+      planSessionId: createPlanSessionId(),
       submittedAt: new Date().toISOString(),
       orders: ordersOut,
     })

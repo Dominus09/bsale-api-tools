@@ -83,7 +83,7 @@ export function OrsTopBar({
       : "Bodega ida y vuelta"
 
   return (
-    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
+    <div className="grid auto-cols-[minmax(8.25rem,1fr)] grid-flow-col gap-2 overflow-x-auto pb-1">
       <MetricCard
         label="Km total"
         value={routeUnavailable ? "—" : `${kmTotal.toFixed(1)} km`}

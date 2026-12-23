@@ -282,12 +282,13 @@ export default function EtiquetasPage() {
       setLabelFormat("C")
     }
 
-    void lookupLabelProduct({
-      company_id: cid,
-      price_list_id: plid,
-      barcode,
-    })
+    void lookupLabelProduct(cid, plid, barcode)
       .then((product) => {
+        if (!product) {
+          setScanError(true)
+          setScanMessage(`No se encontró el producto de la promoción (${barcode})`)
+          return
+        }
         const salePrice = Number.isFinite(sale) ? sale : product.price
         const regularPrice = Number.isFinite(regular) ? regular : null
         const row: LabelRow = {

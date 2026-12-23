@@ -97,18 +97,21 @@ export default function CostoProductoPage() {
   }, [companyId, variantId])
 
   const chartData = useMemo(() => {
-    const series = data?.chart_series ?? data?.items ?? []
+    if (!data) return []
+    const series = data.chart_series?.length
+      ? data.chart_series
+      : data.items.map((row) => ({ ...row, date: row.admission_date }))
     return [...series]
-      .sort(
-        (a, b) =>
-          new Date(String(a.date ?? 0)).getTime() -
-          new Date(String(b.date ?? 0)).getTime(),
-      )
+      .sort((a, b) => {
+        if (!a.date) return b.date ? 1 : 0
+        if (!b.date) return -1
+        return Date.parse(a.date) - Date.parse(b.date)
+      })
       .map((p) => ({
-        date: formatDate(p.date as string),
-        neto: Number(p.cost_net ?? 0),
-        bruto: Number(p.cost_bruto_erp ?? 0),
-        promedio: Number(p.average_cost ?? 0),
+        date: formatDate(p.date),
+        neto: p.cost_net ?? null,
+        bruto: p.cost_bruto_erp ?? null,
+        promedio: p.average_cost ?? null,
       }))
   }, [data])
 
