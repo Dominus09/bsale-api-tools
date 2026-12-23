@@ -1,3 +1,5 @@
+import type { DispatchByTruck } from "./dispatch-truck-draft"
+
 export const PLANIFICACION_STORAGE_KEY = "distribuidora_planificacion_payload_v1"
 
 export type PlanificacionStoredOrder = {
@@ -42,6 +44,7 @@ export type PlanificacionStoredPayload = {
   /** Identificador de sesión para persistir dotación/costos en backend. */
   planSessionId: string
   orders: PlanificacionStoredOrder[]
+  dispatchByTruck?: DispatchByTruck
 }
 
 export function createPlanSessionId(): string {

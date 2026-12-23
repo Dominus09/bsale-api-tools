@@ -179,7 +179,7 @@ function CompanyMaster({companyId, companyName}: {companyId: number; companyName
   const [pendingBarcodes, setPendingBarcodes] = useState<Set<string>>(() => new Set())
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const [saveSuccessBarcodes, setSaveSuccessBarcodes] = useState<Set<string>>(() => new Set())
-  const saveFlashTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const saveFlashTimeoutsRef = useRef<Map<string, number>>(new Map())
 
   const [filterLogisticsIncomplete, setFilterLogisticsIncomplete] = useState(false)
   const [filterSupplierId, setFilterSupplierId] = useState<string>(FILTER_ALL_SUPPLIERS)

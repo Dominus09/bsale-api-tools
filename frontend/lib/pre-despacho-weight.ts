@@ -67,7 +67,7 @@ export function orderWeightToPlanningPatch(
       value_kg: value,
       status: status ?? (value == null ? "unavailable" : "calculated"),
       source: "product_lines",
-      reason: detail.weight?.reason ?? null,
+      reason: null,
     },
     productos_sin_peso: detail.productos_sin_peso,
     productos_manuales: detail.productos_manuales,
@@ -86,7 +86,7 @@ export type GroupWeightSummary = {
 /** Suma solo pesos conocidos; unavailable no cuenta como 0 kg real. */
 export function summarizeGroupWeights(
   rows: Array<
-    Pick<DistribuidoraDispatchPrepPlanningRow, "peso_total_kg" | "weight_kg" | "weight">
+    Pick<DistribuidoraDispatchPrepPlanningRow, "peso_total_kg" | "weight_kg" | "weight" | "productos_sin_peso" | "porcentaje_cobertura_peso">
   >,
 ): GroupWeightSummary {
   let knownKg = 0
@@ -94,21 +94,22 @@ export function summarizeGroupWeights(
   let partialCount = 0
   for (const row of rows) {
     const status = row.weight?.status
-    if (status === "unavailable" || status === "error") {
+    if (status === "unavailable" || status === "error" || status === "loading") {
       unavailableCount += 1
       continue
     }
-    if (status === "partial") partialCount += 1
     const raw = row.weight?.value_kg ?? row.peso_total_kg ?? row.weight_kg
     if (raw == null) {
       unavailableCount += 1
       continue
     }
     const v = typeof raw === "number" ? raw : Number(raw)
-    if (!Number.isFinite(v)) {
+    if (!Number.isFinite(v) || v < 0) {
       unavailableCount += 1
       continue
     }
+    if (status === "partial" || Number(row.productos_sin_peso) > 0 ||
+      Number(row.porcentaje_cobertura_peso ?? 100) < 100) partialCount += 1
     knownKg += v
   }
   return {

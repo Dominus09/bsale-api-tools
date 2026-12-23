@@ -59,7 +59,7 @@ export function LiveBsaleSyncPanel({ onSyncComplete, className }: LiveBsaleSyncP
         const msg =
           res.status === "already_running"
             ? "Ya hay una sincronización en ejecución"
-            : res.message || res.error || "Error al sincronizar"
+            : res.message || "Error al sincronizar"
         setError(msg)
         setMessage(null)
         return

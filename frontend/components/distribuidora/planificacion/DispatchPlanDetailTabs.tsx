@@ -99,14 +99,8 @@ export function DispatchPlanDetailTabs({
           clients: r.clients ?? [],
         })
         setPickingProduct({
-          dispatch_plan_id: r.dispatch_plan_id,
-          picking_id: r.picking_id,
-          version: r.version,
-          ready: r.ready,
-          header: r.header,
+          ...r,
           items: r.items ?? [],
-          warnings: r.warnings,
-          totals: r.totals,
         })
         setPickingClientLoaded(true)
         setPickingProductLoaded(true)
@@ -241,8 +235,8 @@ export function DispatchPlanDetailTabs({
           blockedMessage={pickingBlockedMessage}
           data={pickingClient}
           loading={pickingClientLoading}
-          onGenerate={(opts) => void generatePicking(opts)}
-          onRefresh={() => void loadPickingFromDb()}
+          onGenerate={generatePicking}
+          onRefresh={loadPickingFromDb}
           onMessage={onMessage}
         />
       </TabsContent>
@@ -254,7 +248,7 @@ export function DispatchPlanDetailTabs({
           blockedMessage={pickingBlockedMessage}
           data={pickingProduct}
           loading={pickingProductLoading}
-          onRefresh={() => void loadPickingFromDb()}
+          onRefresh={loadPickingFromDb}
           onMessage={onMessage}
         />
       </TabsContent>

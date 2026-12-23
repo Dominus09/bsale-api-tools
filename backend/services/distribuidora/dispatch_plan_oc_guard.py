@@ -12,6 +12,7 @@ from typing import Any
 ADVISORY_LOCK_NS_DISPATCH_OC = 192_718_050
 # Segundo namespace para source_document_id Bsale (reemisiones).
 ADVISORY_LOCK_NS_DISPATCH_OC_SOURCE = 192_718_051
+ADVISORY_LOCK_NS_ORS_TRUCK_SESSION = 192_718_052
 
 # Cualquier plan confirmado/cerrado bloquea hasta existir saldo de reprogramación.
 # Solo ``draft`` no bloquea (borrador no operativo).
@@ -138,6 +139,18 @@ def acquire_oc_confirm_locks(cur, document_ids: list[int]) -> list[int]:
     return ids
 
 
+def acquire_ors_truck_session_lock(cur, *, plan_session_id: str, truck_id: int) -> None:
+    """Serializa un único cierre ORS aunque dos pestañas envíen OC distintas.
+
+    Se toma después de los locks ordenados de OC, antes de consultar el plan.
+    El bloqueo termina con la transacción y no bloquea la fila de la flota.
+    """
+    cur.execute(
+        "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
+        (ADVISORY_LOCK_NS_ORS_TRUCK_SESSION, f"{plan_session_id.strip()}:{truck_id}"),
+    )
+
+
 def find_blocking_oc_assignments(
     cur,
     document_ids: list[int],
@@ -252,6 +265,30 @@ def find_delivery_evidence(
         return []
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def pre_dispatch_scope(cur, document_ids: list[int]) -> tuple[int, int]:
+    """Comprueba las OC seleccionadas bajo lock con el alcance de Pre-despacho."""
+    from backend.services.distribuidora.oc_source_resolver import (
+        COMPANY_ID,
+        OC_DOCUMENT_TYPE_ID,
+        OFFICE_ID,
+    )
+
+    cur.execute(
+        """
+        SELECT document_id FROM distribuidora.documents
+        WHERE document_id = ANY(%s)
+          AND company_id = %s AND office_id = %s AND document_type_id = %s
+        """,
+        (document_ids, COMPANY_ID, OFFICE_ID, OC_DOCUMENT_TYPE_ID),
+    )
+    if {int(row[0]) for row in cur.fetchall()} != set(document_ids):
+        raise OcDocumentStateError(
+            "Hay documentos que no corresponden a las OC de Pre-despacho de Bodega Central.",
+            code="oc_scope_mismatch",
+        )
+    return COMPANY_ID, OFFICE_ID
 
 
 def assert_documents_active_for_confirm(cur, document_ids: list[int]) -> None:

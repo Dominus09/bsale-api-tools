@@ -162,7 +162,7 @@ function RutasSemanaCapas({ resumen, visibleDias, focoDia, viewNonce }: RutasCap
     if (!resumen?.dias?.length) return
 
     let cancelled = false
-    const timeouts: ReturnType<typeof setTimeout>[] = []
+    const timeouts: number[] = []
 
     const cancel = () => {
       cancelled = true

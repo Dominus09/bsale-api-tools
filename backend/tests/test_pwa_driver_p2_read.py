@@ -245,13 +245,22 @@ def test_p2_office_revoked_blocks(app_client):
     assert "Oficina" in res.json()["detail"]
 
 
-def test_p2_detail_nav_enabled(app_client):
+def test_p2_detail_nav_enabled(app_client, monkeypatch):
+    # El detalle también consulta avance y disponibilidad de visitas. Aislar
+    # esas lecturas de la BD real sin reemplazar la autorización del despacho.
+    from backend.services.distribuidora import dispatch_plan_pwa_driver_read_service as read
+    from backend.services.distribuidora import delivery_visit_service as visits
+
+    monkeypatch.setattr(read, "_build_client_index", lambda pid: {"clients": [{"customer_key": "id:1"}]})
+    monkeypatch.setattr(read, "_visit_attention_by_customer", lambda pid: {})
+    monkeypatch.setattr(visits, "schema_status", lambda: {"tables_ready": True})
     client, scopes, owned, plan_co = app_client
     _chofer(scopes, 10)
     owned.add((10, 79))
     plan_co[79] = (None, None)
     res = client.get("/distribuidora/pwa/driver/despachos/79", headers=_token(10))
     assert res.status_code == 200
+    assert res.json()["progress"]["remaining_clients"] == 1
     nav = res.json()["nav"]
     assert nav["clientes"] is True
     assert nav["mapa"] is True

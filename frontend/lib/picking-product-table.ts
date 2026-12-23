@@ -52,10 +52,10 @@ export function uniquePickingProductCategories(
   return [...set].sort((a, b) => a.localeCompare(b, "es"))
 }
 
-export function filterPickingProductRows(
-  items: PickingProductTableRow[],
+export function filterPickingProductRows<T extends PickingProductTableRow>(
+  items: T[],
   filters: PickingProductTableFilters,
-): PickingProductTableRow[] {
+): T[] {
   const q = (filters.query || "").trim().toLowerCase()
   const cat = (filters.category || "").trim()
   const wantCat = cat && cat !== "__all__" ? normalizeCategory(cat) : null

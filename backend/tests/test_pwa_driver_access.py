@@ -203,7 +203,15 @@ def test_foreign_plan_is_404(app_client):
     assert res.status_code == 404
 
 
-def test_own_plan_detail_ok(app_client):
+def test_own_plan_detail_ok(app_client, monkeypatch):
+    # El detalle también consulta avance y disponibilidad de visitas. Aislar
+    # esas lecturas de la BD real sin reemplazar la autorización del despacho.
+    from backend.services.distribuidora import dispatch_plan_pwa_driver_read_service as read
+    from backend.services.distribuidora import delivery_visit_service as visits
+
+    monkeypatch.setattr(read, "_build_client_index", lambda pid: {"clients": [{"customer_key": "id:1"}]})
+    monkeypatch.setattr(read, "_visit_attention_by_customer", lambda pid: {})
+    monkeypatch.setattr(visits, "schema_status", lambda: {"tables_ready": True})
     client, scopes, plans, owners, _readable = app_client
     scopes[10] = MultiAppScope(
         tables_ready=True,
@@ -223,6 +231,7 @@ def test_own_plan_detail_ok(app_client):
     owners[79] = 10
     res = client.get("/distribuidora/pwa/driver/despachos/79", headers=_token(10))
     assert res.status_code == 200
+    assert res.json()["progress"]["remaining_clients"] == 1
     assert res.json()["plan"]["planning_code"] == "PLAN-00079"
     assert res.json()["read_only"] is True
 

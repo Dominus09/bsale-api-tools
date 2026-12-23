@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import {
   CheckCircle2,
   ClipboardList,
@@ -11,6 +11,8 @@ import {
   Scale,
 } from "lucide-react"
 
+import { DriverListError, TruckDispatchFields, type useDispatchDrivers } from "./TruckDispatchFields"
+import type { DispatchDraft } from "@/lib/dispatch-truck-draft"
 import type { DispatchPlanSummary } from "@/lib/api"
 import {
   downloadDispatchPlanBillingExcel,
@@ -24,13 +26,19 @@ type OrsDispatchWorkflowProps = {
   plan: DispatchPlanSummary | null | undefined
   canConfirm: boolean
   defaultPlanningName?: string
-  onConfirm: (planningName: string) => Promise<void>
+  onConfirm: (planningName: string) => Promise<string>
+  draft: DispatchDraft
+  driverList: ReturnType<typeof useDispatchDrivers>
+  onDispatchChange: (draft: DispatchDraft) => void
+  sameDay: boolean
+  plansState: "loading" | "error" | "ready"
   onPlanUpdated: () => void
   onRecalculateWeights?: () => Promise<void>
 }
 
 export function OrsDispatchWorkflow({
   plan,
+  draft, driverList, onDispatchChange, sameDay, plansState,
   canConfirm,
   defaultPlanningName = "",
   onConfirm,
@@ -41,9 +49,9 @@ export function OrsDispatchWorkflow({
   const [invoiceMsg, setInvoiceMsg] = useState<string | null>(null)
   const [invoiceAlert, setInvoiceAlert] = useState<"default" | "destructive">("default")
 
+  const nameInput = useRef<HTMLInputElement>(null)
   const planId = plan?.id
-  const status = plan?.status
-  const isPlanned = status && status !== "draft"
+  const isPlanned = !!planId && plan?.status !== "draft"
 
   async function run(label: string, fn: () => Promise<void>) {
     setBusy(label)
@@ -55,10 +63,16 @@ export function OrsDispatchWorkflow({
   }
 
   return (
-    <div className="shrink-0 space-y-2 border-t border-border/70 bg-card/95 p-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)]">
+    <div className="max-h-[80%] shrink-0 space-y-2 overflow-y-auto border-t border-border/70 bg-card/95 p-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)]">
       <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Flujo operativo
+        {isPlanned ? "Despacho guardado" : "Cierre del camión"}
       </p>
+      {plansState === "error" ? (
+        <p role="alert" className="text-xs text-destructive">
+          No se pudo verificar la planificación.{" "}
+          <button type="button" onClick={onPlanUpdated} className="underline">Reintentar</button>
+        </p>
+      ) : null}
 
       {!isPlanned ? (
         <>
@@ -69,9 +83,15 @@ export function OrsDispatchWorkflow({
               className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
               placeholder="Ej. Castro Sur"
               defaultValue={defaultPlanningName}
-              id="ors-planning-name"
+              ref={nameInput}
+              disabled={busy != null}
             />
           </label>
+          <TruckDispatchFields
+            draft={draft} onChange={onDispatchChange} list={driverList}
+            disabled={busy != null} sameDay={sameDay} compact
+          />
+          <DriverListError list={driverList} />
           <Button
             type="button"
             size="sm"
@@ -80,10 +100,9 @@ export function OrsDispatchWorkflow({
             onClick={() =>
               void run("confirm", async () => {
                 try {
-                  const el = document.getElementById("ors-planning-name") as HTMLInputElement | null
-                  const name = el?.value?.trim() || defaultPlanningName || "Ruta"
-                  await onConfirm(name)
-                  setInvoiceMsg("Planificación confirmada y guardada en historial.")
+                  const name = nameInput.current?.value.trim() || defaultPlanningName || "Ruta"
+                  const notice = await onConfirm(name)
+                  setInvoiceMsg(notice || null)
                   setInvoiceAlert("default")
                 } catch (e: unknown) {
                   setInvoiceMsg(e instanceof Error ? e.message : "Error al confirmar")
@@ -92,13 +111,13 @@ export function OrsDispatchWorkflow({
               })
             }
           >
-          {busy === "confirm" ? (
-            <Loader2 className="size-3.5 animate-spin" aria-hidden />
-          ) : (
-            <CheckCircle2 className="size-3.5" aria-hidden />
-          )}
-          Confirmar planificación
-        </Button>
+            {busy === "confirm" ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden />
+            ) : (
+              <CheckCircle2 className="size-3.5" aria-hidden />
+            )}
+            Confirmar planificación
+          </Button>
           {onRecalculateWeights ? (
             <Button
               type="button"
@@ -269,9 +288,24 @@ export function OrsDispatchWorkflow({
         </div>
       )}
 
+      {isPlanned && plan ? (
+        <div className="space-y-1 text-xs">
+          <p className="font-medium">
+            {plan.driver_user_id ? (plan.driver_name || "Chofer #" + plan.driver_user_id) : "Sin chofer asignado en la PWA"}
+            {plan.planning_date ? " · " + plan.planning_date.slice(0, 10).split("-").reverse().join("/") : ""}
+          </p>
+          <p className="text-muted-foreground">
+            {plan.status === "picking_generated" ? "Picking generado" : "Revisa el estado del picking antes de salir."}
+            {" "}
+            <a className="font-medium text-primary underline" href={`/distribuidora/planificaciones/${plan.id}?tab=chofer`}>
+              {plan.driver_user_id ? "Ver chofer" : "Asignar chofer"}
+            </a>
+          </p>
+        </div>
+      ) : null}
       {invoiceMsg ? (
         <Alert variant={invoiceAlert} className="py-2">
-          <AlertTitle className="text-xs">Facturación / picking</AlertTitle>
+          <AlertTitle className="text-xs">{invoiceAlert === "destructive" ? "Revisa el despacho" : "Aviso del despacho"}</AlertTitle>
           <AlertDescription className="text-[11px]">{invoiceMsg}</AlertDescription>
         </Alert>
       ) : null}

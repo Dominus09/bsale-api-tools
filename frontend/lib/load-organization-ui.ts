@@ -1,5 +1,7 @@
 /** Helpers de presentación para organización anticipada de carga (sin auto-asignar). */
 
+import type { DispatchPlanLoadBatch } from "@/lib/api"
+
 export type LoadOrgSortKey =
   | "venta_desc"
   | "sku_desc"
@@ -80,7 +82,7 @@ export function sortLoadOrgClients<T extends LoadOrgClientLike>(
 }
 
 export function priorityReviewNeeded(
-  role: "priority" | "consolidated" | null | undefined,
+  role: DispatchPlanLoadBatch["presentation_role"],
   clientCount: number,
 ): boolean {
   return role === "priority" && clientCount > 2

@@ -228,7 +228,7 @@ export default function Etiquetas2Page() {
       } else {
         addRow(product)
         setScanMessage(
-          `${product.display_name} · ${statusLabel(product.status)}`,
+          `${product.displayName} · ${statusLabel(product.status)}`,
         )
         setScanError(product.status !== "OK")
       }
@@ -291,8 +291,8 @@ export default function Etiquetas2Page() {
           setScanError(true)
         } else {
           addRow(product)
-          setScanMessage(product.display_name)
-          setScanError(false)
+          setScanMessage(`${product.displayName} · ${statusLabel(product.status)}`)
+          setScanError(product.status !== "OK")
         }
       } catch {
         setScanMessage("Error al buscar producto")
@@ -315,13 +315,18 @@ export default function Etiquetas2Page() {
       setLoading(true)
       setScanMessage(null)
       try {
-        const parsed = await parseEtiquetasExcel(file)
-        const merged = mergeEtiquetasExcelRows(parsed)
+        const parsed = parseEtiquetasExcel(await file.arrayBuffer())
+        if (parsed.rows.length === 0) {
+          setScanMessage("Excel sin códigos válidos")
+          setScanError(true)
+          return
+        }
+        const merged = mergeEtiquetasExcelRows(parsed.rows)
         const { resolved, errors } = await resolveDualLabelProductsBatch(
           cid,
           normalListId,
           socioListId,
-          merged.map((r) => ({ barcode: r.barcode, quantity: r.quantity })),
+          merged,
         )
         for (const row of resolved) addRow(row)
         const errN = errors.length

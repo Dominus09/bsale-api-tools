@@ -1,6 +1,7 @@
 """Asignación de chofer (usuario multiapp) a dispatch_plan.
 
-Independiente de confirm_dispatch_plan. No modifica OC/facturas/pesos/picking.
+La asignación inicial ORS usa la transacción del plan. Los cambios de
+chofer posteriores mantienen su propia transacción y conservan el picking.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ import logging
 from datetime import date
 from typing import Any
 
-from backend.auth.multiapp import APP_PWA, load_multiapp_scope
+from backend.auth.multiapp import APP_PWA, load_multiapp_scope, office_allowed
 from backend.auth.permissions import has_management_access, normalized_role
 from backend.db import get_connection
 from backend.repositories.distribuidora import dispatch_plan_load_batch_repo as events_repo
@@ -169,16 +170,35 @@ def _eligibility_from_scope(
     return (len(missing) == 0), missing
 
 
-def resolve_plan_company_office(cur, plan_id: int) -> tuple[int | None, int | None]:
-    """Empresa/oficina del despacho cuando existe sesión simple_list vinculada.
+def _ors_order_scope(cur, plan_id: int) -> tuple[int | None, int | None]:
+    """Recupera el origen de las OC de un plan ORS, sin confiar en datos de la pantalla."""
+    cur.execute(
+        """
+        SELECT DISTINCT d.company_id, d.office_id
+        FROM distribuidora.dispatch_plan p
+        JOIN distribuidora.dispatch_plan_orders o ON o.dispatch_plan_id = p.id
+        JOIN distribuidora.documents d ON d.document_id = o.oc_document_id
+        WHERE p.id = %s AND p.planning_origin = 'ors'
+        LIMIT 2
+        """,
+        (int(plan_id),),
+    )
+    rows = cur.fetchall()
+    if not rows:
+        return None, None  # Plan histórico sin documentos vinculados o de otro origen.
+    if len(rows) != 1 or None in rows[0]:
+        raise DriverAssignError(
+            "No se pudo determinar una única oficina para las OC de este plan",
+            code="scope_unavailable", http_status=409,
+        )
+    return int(rows[0][0]), int(rows[0][1])
 
-    ORS / planes sin sesión → (None, None): el caller no debe forzar SPA.
-    """
+
+def resolve_plan_company_office(cur, plan_id: int) -> tuple[int | None, int | None]:
+    """Usa la sesión de la lista simplificada o la oficina de las OC del mapa."""
     from backend.auth.staff_session import _table_exists
 
-    try:
-        if not _table_exists(cur, "distribuidora", "simple_planning_sessions"):
-            return None, None
+    if _table_exists(cur, "distribuidora", "simple_planning_sessions"):
         cur.execute(
             """
             SELECT company_id, office_id
@@ -190,18 +210,9 @@ def resolve_plan_company_office(cur, plan_id: int) -> tuple[int | None, int | No
             (int(plan_id),),
         )
         row = cur.fetchone()
-        if not row:
-            return None, None
-        return int(row[0]), int(row[1])
-    except Exception:
-        logger.exception("resolve_plan_company_office failed plan_id=%s", plan_id)
-        try:
-            conn = getattr(cur, "connection", None)
-            if conn is not None:
-                conn.rollback()
-        except Exception:
-            pass
-        return None, None
+        if row:
+            return int(row[0]), int(row[1])
+    return _ors_order_scope(cur, plan_id)
 
 
 def _driver_scope(_cur, user_id: int):
@@ -312,6 +323,32 @@ def assert_user_is_eligible_driver(
         "apps": sorted(scope.apps),
         "profiles": sorted(scope.profiles),
     }
+
+
+def assert_ors_assigner(actor: dict[str, Any] | None) -> None:
+    """Comprueba al planificador antes de consultar o bloquear las OC de Pre-despacho."""
+    from backend.services.distribuidora.oc_source_resolver import COMPANY_ID, OFFICE_ID
+
+    if not actor or not can_assign_dispatch_driver(actor):
+        raise DriverAssignError(
+            "Sin permiso para asignar choferes", code="forbidden", http_status=403
+        )
+    scope = actor.get("_multiapp_scope")
+    if scope is not None:
+        if scope.load_failed or scope.companies_unverified or scope.offices_unverified:
+            raise DriverAssignError(
+                "No se pudo verificar el alcance del planificador",
+                code="scope_unavailable",
+                http_status=503,
+            )
+        if not office_allowed(
+            scope, company_id=COMPANY_ID, office_id=OFFICE_ID, require_assignment=False
+        ):
+            raise DriverAssignError(
+                "Sin permiso para planificar en esta oficina",
+                code="office_not_allowed",
+                http_status=403,
+            )
 
 
 def list_available_drivers(
@@ -467,6 +504,44 @@ def find_same_day_driver_conflicts(
     )
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def record_ors_driver_assignment(
+    cur,
+    *,
+    plan_id: int,
+    planning_date: date,
+    actor: dict[str, Any],
+    driver_user_id: int,
+    driver_name: str,
+) -> list[dict[str, Any]]:
+    """Registra la asignación inicial antes del commit. Otro viaje solo genera aviso."""
+    conflicts = find_same_day_driver_conflicts(
+        cur,
+        driver_user_id=driver_user_id,
+        planning_date=planning_date,
+        exclude_plan_id=plan_id,
+    )
+    actor_id = actor.get("id") or actor.get("uid")
+    events_repo.insert_order_event(
+        cur,
+        plan_id=plan_id,
+        action=ACTION_ASSIGN_DRIVER,
+        user_name=str(actor.get("email") or actor.get("nombre_usuario") or actor_id or "staff"),
+        reason="Asignación al confirmar el camión desde Pre-despacho OC",
+        payload={
+            "source": "ors_confirm",
+            "actor_user_id": actor_id,
+            "previous_driver_user_id": None,
+            "previous_driver_name": None,
+            "new_driver_user_id": driver_user_id,
+            "new_driver_name": driver_name,
+            "same_day_conflicts": [
+                {"id": c.get("id"), "status": c.get("status")} for c in conflicts
+            ],
+        },
+    )
+    return conflicts
 
 
 def get_plan_driver(plan_id: int) -> dict[str, Any]:
@@ -893,7 +968,7 @@ def assign_driver_to_plan(
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT id, status, planning_date, driver_user_id, driver_name, truck_id
+            SELECT id, status, planning_date, driver_user_id, driver_name, truck_id, planning_origin
             FROM distribuidora.dispatch_plan
             WHERE id = %s
             FOR UPDATE
@@ -912,6 +987,11 @@ def assign_driver_to_plan(
                 code="plan_not_assignable",
                 http_status=409,
             )
+
+        if plan.get("planning_origin") == "ors":
+            company, office = _ors_order_scope(cur, plan_id)
+            if company is not None and office is not None:
+                company_id, office_id = company, office
 
         eligible = assert_user_is_eligible_driver(
             cur,

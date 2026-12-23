@@ -68,7 +68,7 @@ export default function Page() {
   const [bulkFileName, setBulkFileName] = useState<string | null>(null)
 
   const [saveSuccessBarcodes, setSaveSuccessBarcodes] = useState<Set<string>>(() => new Set())
-  const saveFlashTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const saveFlashTimeoutsRef = useRef<Map<string, number>>(new Map())
   const [dataStatusCompanyId, setDataStatusCompanyId] = useState<number | null>(null)
 
   const clearSaveSuccessFlash = useCallback((barcode: string) => {

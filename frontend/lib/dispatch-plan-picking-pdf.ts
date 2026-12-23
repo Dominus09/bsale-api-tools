@@ -274,6 +274,26 @@ function drawBrandedHeader(
   return y + kpiH + (compact ? 1.5 : 2)
 }
 
+function drawPickingWarnings(doc: import("jspdf").jsPDF, y: number, warnings?: string[]): number {
+  if (!warnings?.length) return y
+  const width = contentWidth(doc.internal.pageSize.getWidth())
+  const visible = warnings.slice(0, 3).map((message) => `Aviso: ${message}`)
+  const remaining = warnings.length - visible.length
+  if (remaining > 0) {
+    visible.push(`Revisar ${remaining} ${remaining === 1 ? "aviso adicional" : "avisos adicionales"} en el ERP.`)
+  }
+  doc.setTextColor(180, 83, 9)
+  doc.setFontSize(6.5)
+  y += 1.5
+  for (const message of visible) {
+    const lines: string[] = doc.splitTextToSize(message, width)
+    doc.text(lines, MARGIN.left, y)
+    y += lines.length * 3.5
+  }
+  doc.setTextColor(0, 0, 0)
+  return y
+}
+
 /** Escala columnas para ocupar el ancho útil de la página. */
 function fitColumns(cols: PdfCol[], targetWidth: number): PdfCol[] {
   const sum = cols.reduce((s, c) => s + c.w, 0)
@@ -337,16 +357,7 @@ export async function buildDispatchPlanPickingClientePdf(params: {
     logoState,
   )
 
-  if (params.warnings?.length) {
-    doc.setTextColor(180, 83, 9)
-    doc.setFontSize(6.5)
-    for (const w of params.warnings.slice(0, 3)) {
-      doc.text(`⚠ ${w}`, MARGIN.left, y, { maxWidth: contentWidth(pageW) })
-      y += 3.5
-    }
-    doc.setTextColor(0, 0, 0)
-    y += 1
-  }
+  y = drawPickingWarnings(doc, y, params.warnings)
 
   const headH = mode === "compact" ? 4.2 : 5
   const drawHead = () => {
@@ -443,13 +454,18 @@ export async function exportDispatchPlanPickingClientePdf(params: {
   doc.save(`picking_cliente_${slug}_${params.header.delivery_date?.slice(0, 10) || "plan"}.pdf`)
 }
 
-/** Construye PDF picking producto (tabla bodega operativa, A4 horizontal en cargas grandes). */
-export async function buildDispatchPlanPickingProductoPdf(params: {
+type PickingProductoPdfParams = {
   header: DispatchPlanPickingHeader
   items: DispatchPlanPickingProductRow[]
+  warnings?: string[]
   version?: number | null
   generatedAt?: string | null
-}): Promise<import("jspdf").jsPDF> {
+}
+
+/** Construye PDF picking producto (tabla bodega operativa, A4 horizontal en cargas grandes). */
+export async function buildDispatchPlanPickingProductoPdf(
+  params: PickingProductoPdfParams,
+): Promise<import("jspdf").jsPDF> {
   const { jsPDF } = await import("jspdf")
   const largeLoad = params.items.length >= 25
   const doc = new jsPDF({
@@ -506,6 +522,7 @@ export async function buildDispatchPlanPickingProductoPdf(params: {
       logoState,
       headerOpts,
     )
+    if (!continued) y = drawPickingWarnings(doc, y, params.warnings)
     doc.setFontSize(fontSize)
     y = drawTableHeader(doc, cols, x0, y + 4.8, fontSize, 4.8)
     if (categoryCont) {
@@ -631,12 +648,9 @@ export async function buildDispatchPlanPickingProductoPdf(params: {
   return doc
 }
 
-export async function exportDispatchPlanPickingProductoPdf(params: {
-  header: DispatchPlanPickingHeader
-  items: DispatchPlanPickingProductRow[]
-  version?: number | null
-  generatedAt?: string | null
-}): Promise<void> {
+export async function exportDispatchPlanPickingProductoPdf(
+  params: PickingProductoPdfParams,
+): Promise<void> {
   const doc = await buildDispatchPlanPickingProductoPdf(params)
   const slug = slugFile(params.header.truck_name)
   doc.save(`picking_producto_${slug}_${params.header.delivery_date?.slice(0, 10) || "plan"}.pdf`)

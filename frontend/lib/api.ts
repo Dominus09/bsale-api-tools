@@ -1085,6 +1085,7 @@ export async function getDistribuidoraDispatchPrepObservaciones(params: {
 }
 
 export type DistribuidoraDispatchPrepPlanningRow = {
+  peso_fuente?: string | null
   document_id: number
   oc?: number | null
   client_id?: number | null
@@ -1097,7 +1098,7 @@ export type DistribuidoraDispatchPrepPlanningRow = {
   peso_total_kg?: number | null
   weight?: {
     value_kg?: number | null
-    status?: "calculated" | "manual" | "partial" | "unavailable" | "loading" | "error" | string
+    status?: "calculated" | "manual" | "partial" | "unavailable" | "loading" | "error" | string | null
     source?: string | null
     reason?: string | null
   } | null
@@ -2129,8 +2130,8 @@ export async function listAvailableDispatchDrivers(params?: {
     { headers: getAuthHeaders() },
   )
   if (!res.ok) {
-    // No exponer JSON crudo de FastAPI en la UI operativa.
-    throw new Error("No se pudo cargar la lista de choferes. Reintentar.")
+    if (res.status === 403) throw new Error("Tu usuario no tiene permiso para asignar choferes.")
+    throw new Error("No se pudo cargar la lista de choferes.")
   }
   return res.json()
 }
@@ -2732,6 +2733,8 @@ export type DispatchPlanDashboard = {
   probable_notes: {
     oc_document_id: number | null
     oc_number?: number | null
+    probable_document_number?: number | null
+    probable_score?: number | null
     message: string
   }[]
   margin: {
@@ -2954,6 +2957,8 @@ export async function confirmDispatchPlan(body: {
   truck_id: number
   route_name: string
   planning_name?: string | null
+  driver_user_id: number
+  planning_date: string
   driver_count: number
   assistant_count: number
   driver_cost_clp: number
@@ -2982,17 +2987,23 @@ export async function confirmDispatchPlan(body: {
     lat?: number | null
     lng?: number | null
   }[]
-}): Promise<{ plan: DispatchPlanSummary; orders: unknown[] }> {
+}): Promise<{
+  plan: DispatchPlanSummary
+  orders: unknown[]
+  same_day_conflicts?: { id: number; status: string }[]
+  picking_warning?: string | null
+}> {
   const res = await fetch(`${API_URL}/distribuidora/dispatch-plans/confirm`, {
     method: "POST",
     headers: getAuthHeaders(),
     body: JSON.stringify(body),
   })
   if (!res.ok) {
-    const msg = await res.text().catch(() => "")
-    throw new Error(msg || "Error al confirmar planificación")
+    const data = await res.json().catch(() => null)
+    const detail = data?.detail?.message ?? _detailFromBody(data)
+    throw new Error(detail || "No se pudo confirmar. Revisa el estado del camión en Planificaciones.")
   }
-  return res.json() as Promise<{ plan: DispatchPlanSummary; orders: unknown[] }>
+  return res.json()
 }
 
 export async function getDispatchPlanInvoicedDocuments(planId: number): Promise<{
@@ -3191,9 +3202,12 @@ export const DISPATCH_PLAN_PICKING_WAIT_MESSAGE =
 export const DISPATCH_PLAN_PICKING_NO_CONFIRMED_MESSAGE =
   "No hay documentos facturados confirmados para este plan."
 
-export type DispatchPlanPickingGenerateResponse = DispatchPlanPickingClientResponse & {
-  items?: DispatchPlanPickingProductRow[]
-}
+// Al persistir una versión se reciben ambos listados y sus totales en el mismo objeto.
+type DispatchPlanPickingBundle = DispatchPlanPickingClientResponse & DispatchPlanPickingProductResponse
+
+export type DispatchPlanPickingGenerateResponse =
+  | (DispatchPlanPickingBundle & { ready: true })
+  | (Partial<DispatchPlanPickingBundle> & { dispatch_plan_id: number; ready: false; reason: string })
 
 export async function generateDispatchPlanPicking(
   planId: number,
@@ -7977,6 +7991,7 @@ export type SeguimientoDriverRow = {
 export type SeguimientoActivityItem = {
   visit_id?: number | null
   dispatch_plan_id?: number
+  customer_key: string
   planning_code?: string
   driver_name?: string | null
   commercial_name?: string

@@ -83,6 +83,8 @@ def enforce_driver_plan_read_access(user: dict[str, Any], plan_id: int) -> int:
         cur = conn.cursor()
         company_id, office_id = driver_svc.resolve_plan_company_office(cur, int(plan_id))
         cur.close()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="No se pudo verificar la oficina del despacho") from exc
     finally:
         conn.close()
 
