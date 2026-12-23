@@ -64,5 +64,6 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/:path*"],
+  // Las cargas multipart del ERP van directamente al Route Handler sin clonar el cuerpo.
+  matcher: ["/((?!api-upstream(?:/|$)).*)"],
 }

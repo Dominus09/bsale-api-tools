@@ -141,9 +141,9 @@ Inventario detallado en: `docs/frontend/APIS_CONSUMIDAS_FRONTEND.md`.
 
 | Variable/Config | Archivo | Uso | Obligatoria | Observación |
 |---|---|---|---|---|
-| `NEXT_PUBLIC_API_URL` | `frontend/lib/api-base.ts`, `frontend/next.config.mjs` | base URL backend/proxy target | Recomendada | fallback a `https://api.quillotana.cl` |
+| `NEXT_PUBLIC_API_URL` | `frontend/lib/api-base.ts` | URL pública del backend | No | Por defecto `https://api.quillotana.cl` |
 | `NEXT_PUBLIC_API_NO_PROXY` | `frontend/lib/api-base.ts` | desactiva `/api-upstream` | No | sólo browser |
-| `API_PROXY_TARGET` | `frontend/next.config.mjs` | rewrite server-side | No | prioriza sobre `NEXT_PUBLIC_API_URL` |
+| `API_PROXY_TARGET` | `frontend/app/api-upstream/[[...path]]/route.ts` | Destino privado del servidor en runtime | Recomendada | Tiene prioridad sobre `NEXT_PUBLIC_API_URL`. Ver [configuración de Coolify](../../frontend/README.md) |
 | `NODE_OPTIONS` | `frontend/Dockerfile` | memoria build | No | optimiza build en entornos limitados |
 | `PORT` | `frontend/Dockerfile` | puerto runtime | Sí (deploy) | default 3000 |
 
