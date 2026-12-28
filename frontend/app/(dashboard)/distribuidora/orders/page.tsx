@@ -6,8 +6,6 @@ import { ArrowRight, Loader2, RefreshCw, Search, Truck, Undo2 } from "lucide-rea
 
 import {
   distribuidoraTruckCapacityLabel,
-  getDistribuidoraDispatchPrepObservaciones,
-  getDistribuidoraDispatchPrepPlanningRows,
   getDistribuidoraTrucks,
   postDistribuidoraSyncOrders,
   waitDistribuidoraTypedSyncComplete,
@@ -15,6 +13,9 @@ import {
   type DistribuidoraDispatchPrepPlanningRow,
   type DistribuidoraTruck,
 } from "@/lib/api"
+import {
+  fetchPreDespacho, samePreDespachoQuery, type PreDespachoQuery, type PreDespachoResult,
+} from "@/lib/pre-despacho-consulta"
 import { subscribeOrderWeightUpdated } from "@/lib/order-weight-events"
 import {
   aggregateObservationTags,
@@ -94,10 +95,8 @@ import {
   PRE_DESPACHO_PAGE_LIMIT,
   PRE_DESPACHO_TIMEOUT_MESSAGE,
   PRE_DESPACHO_WIDE_RANGE_HINT,
-  rangeSpanDays,
 } from "@/lib/pre-despacho-range"
 import {
-  mergeTruckAssignmentsForRows,
   readPreDespachoTruckAssignments,
   writePreDespachoTruckAssignments,
 } from "@/lib/pre-despacho-truck-storage"
@@ -125,17 +124,6 @@ const TRUCK_UNSET = "__unset__"
 const LAST_GROUP_TRUCK_STORAGE_KEY = "distribuidora_last_group_truck_id"
 
 type PlanningSortKey = "oc" | "municipality" | "amount" | "weight"
-
-function dayFiltersEqual(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false
-  const sa = [...a].sort().join(",")
-  const sb = [...b].sort().join(",")
-  return sa === sb
-}
-
-function dayFiltersParam(filters: string[]): string | undefined {
-  return filters.length ? filters.join(",") : undefined
-}
 
 function isValidTruckId(
   tid: number | null | undefined,
@@ -172,37 +160,31 @@ export default function DistribuidoraOrdersPage() {
   const [draftDateFrom, setDraftDateFrom] = useState(todayIso)
   const [draftDateTo, setDraftDateTo] = useState(todayIso)
   const [draftOnlyNotInvoiced, setDraftOnlyNotInvoiced] = useState(true)
-  const [draftEstadoResumen, setDraftEstadoResumen] =
-    useState<PurchaseInvoiceStatusFilter>("pending")
   const [draftDayFilters, setDraftDayFilters] = useState<string[]>([])
-
-  const [appliedDateFrom, setAppliedDateFrom] = useState(todayIso)
-  const [appliedDateTo, setAppliedDateTo] = useState(todayIso)
-  const [appliedOnlyNotInvoiced, setAppliedOnlyNotInvoiced] = useState(true)
+  const [draftSearch, setDraftSearch] = useState("")
   const [appliedEstadoResumen, setAppliedEstadoResumen] =
     useState<PurchaseInvoiceStatusFilter>("pending")
-  const [appliedDayFilters, setAppliedDayFilters] = useState<string[]>([])
-
-  const [draftSearch, setDraftSearch] = useState("")
-  const [appliedSearch, setAppliedSearch] = useState("")
+  const [result, setResult] = useState<PreDespachoResult | null>(null)
+  const hasSearched = result !== null
+  const appliedDateFrom = result?.query.dateFrom ?? todayIso
+  const appliedDateTo = result?.query.dateTo ?? todayIso
+  const appliedOnlyNotInvoiced = result?.query.onlyNotInvoiced ?? true
+  const appliedDayFilters = result?.query.dayFilters ?? []
+  const appliedSearch = result?.query.search ?? ""
+  const planningHasMore = result?.hasMore ?? false
+  const rangeWarning = result?.warning
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const [observationTexts, setObservationTexts] = useState<string[]>([])
-  const [planningRows, setPlanningRows] = useState<DistribuidoraDispatchPrepPlanningRow[]>([])
-  const [planningHasMore, setPlanningHasMore] = useState(false)
-  const [rangeWarning, setRangeWarning] = useState<string | null>(null)
+  const syncAbortRef = useRef<AbortController | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadingPhase, setLoadingPhase] =
     useState<PreDespachoLoadingPhase>("consulting-orders")
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadingSync, setLoadingSync] = useState(false)
-  const [hasSearched, setHasSearched] = useState(false)
   const [wideRangeConfirmOpen, setWideRangeConfirmOpen] = useState(false)
   const searchAbortRef = useRef<AbortController | null>(null)
   const [lastOrdersLoadAt, setLastOrdersLoadAt] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [showingStaleCache, setShowingStaleCache] = useState(false)
-  const planningAutoRetryRef = useRef(false)
+  const busy = loading || loadingMore || loadingSync
   const [trucks, setTrucks] = useState<DistribuidoraTruck[]>([])
   const [trucksError, setTrucksError] = useState<string | null>(null)
   const [reviewOrders, setReviewOrders] = useState<PlanificacionStoredOrder[] | null>(null)
@@ -271,399 +253,112 @@ export default function DistribuidoraOrdersPage() {
     return () => ac.abort()
   }, [])
 
-  const draftRangeDays = useMemo(
-    () => rangeSpanDays(draftDateFrom, draftDateTo),
-    [draftDateFrom, draftDateTo],
-  )
-  const draftIsWide = draftRangeDays > 7
+  const draftIsWide = isWidePreDespachoRange(draftDateFrom, draftDateTo)
 
-  const hasPendingChanges = useMemo(
-    () =>
-      draftDateFrom !== appliedDateFrom ||
-      draftDateTo !== appliedDateTo ||
-      draftOnlyNotInvoiced !== appliedOnlyNotInvoiced ||
-      draftEstadoResumen !== appliedEstadoResumen ||
-      !dayFiltersEqual(draftDayFilters, appliedDayFilters),
-    [
-      draftDateFrom,
-      draftDateTo,
-      draftOnlyNotInvoiced,
-      draftEstadoResumen,
-      draftDayFilters,
-      appliedDateFrom,
-      appliedDateTo,
-      appliedOnlyNotInvoiced,
-      appliedEstadoResumen,
-      appliedDayFilters,
-    ],
-  )
+  const draftQuery = useMemo<PreDespachoQuery>(() => ({
+    dateFrom: draftDateFrom,
+    dateTo: draftDateTo,
+    onlyNotInvoiced: draftOnlyNotInvoiced,
+    dayFilters: draftDayFilters,
+    search: draftSearch.trim(),
+  }), [draftDateFrom, draftDateTo, draftOnlyNotInvoiced, draftDayFilters, draftSearch])
+  const hasPendingChanges = result !== null &&
+    !samePreDespachoQuery({ ...draftQuery, search: appliedSearch }, result.query)
 
-  const loadPlanningRows = useCallback(
-    async (opts: {
-      signal?: AbortSignal
-      append?: boolean
-      offset?: number
-      dateFrom: string
-      dateTo: string
-      onlyNotInvoiced: boolean
-      dayFilters: string[]
-      search?: string
-    }) => {
-      const append = opts.append === true
-      const offset = opts.offset ?? 0
-      const dayParam = dayFiltersParam(opts.dayFilters)
-      const searchTerm = (opts.search ?? "").trim()
-      const plan = await getDistribuidoraDispatchPrepPlanningRows({
-        emission_date_from: opts.dateFrom,
-        emission_date_to: opts.dateTo,
-        only_not_invoiced: opts.onlyNotInvoiced,
-        day_filter: dayParam,
-        search: searchTerm || undefined,
-        limit: PRE_DESPACHO_PAGE_LIMIT,
-        offset,
-        signal: opts.signal,
-      })
-      const newItems = Array.isArray(plan.items) ? plan.items : []
-      opts.signal?.throwIfAborted()
-      if (!append) {
-        setPreviousAssignments(null)
-        setSelection(new Set())
-        setLoadFilter("all")
-        setCity("")
-        setDeliveryDay("")
-        setPlanificacionFeedback(null)
-      }
-      setPlanningRows((prev) => (append ? [...prev, ...newItems] : newItems))
-      const docIds = newItems.map((r) => r.document_id)
-      setTruckIdByDoc((prev) => {
-        const merged = mergeTruckAssignmentsForRows(
-          opts.dateFrom,
-          opts.dateTo,
-          docIds,
-          append ? prev : readPreDespachoTruckAssignments(opts.dateFrom, opts.dateTo),
-        )
-        writePreDespachoTruckAssignments(opts.dateFrom, opts.dateTo, merged)
-        return merged
-      })
-      setPlanningHasMore(Boolean(plan.has_more))
-      setRangeWarning(plan.warning ?? null)
-      return plan
-    },
-    [],
-  )
-
-  const loadObservaciones = useCallback(
-    async (opts: {
-      signal?: AbortSignal
-      dateFrom: string
-      dateTo: string
-      onlyNotInvoiced: boolean
-      dayFilters: string[]
-    }) => {
-      const dayParam = dayFiltersParam(opts.dayFilters)
-      const obs = await getDistribuidoraDispatchPrepObservaciones({
-        emission_date_from: opts.dateFrom,
-        emission_date_to: opts.dateTo,
-        only_not_invoiced: opts.onlyNotInvoiced,
-        day_filter: dayParam,
-        limit: PRE_DESPACHO_PAGE_LIMIT,
-        offset: 0,
-        signal: opts.signal,
-      })
-      setObservationTexts(Array.isArray(obs.items) ? obs.items : [])
-      return obs
-    },
-    [],
-  )
-
-  /** Resumen por comuna / KPI tabla: solo estado aplicado (sin API). */
-  const applyLocalResumenFilters = useCallback(
-    (estado: PurchaseInvoiceStatusFilter) => {
-      setAppliedEstadoResumen(estado)
-    },
-    [],
-  )
-
-  const yieldResumenPhase = useCallback(() => {
-    setLoadingPhase("communal-summary")
-    return new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    })
+  useEffect(() => () => {
+    searchAbortRef.current?.abort()
+    syncAbortRef.current?.abort()
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
   }, [])
 
-  type PreDespachoApiOpts = {
-    signal?: AbortSignal
-    dateFrom: string
-    dateTo: string
-    onlyNotInvoiced: boolean
-    dayFilters: string[]
-    search?: string
-    offset?: number
-  }
-
-  const fetchPreDespachoBundle = useCallback(
-    async (apiOpts: PreDespachoApiOpts) => {
-      setLoadingPhase("consulting-orders")
-      const plan = await loadPlanningRows({
-        ...apiOpts,
-        offset: apiOpts.offset ?? 0,
-        search: apiOpts.search ?? appliedSearch,
-      })
-      setLoadingPhase("analyzing-billing")
-      await new Promise<void>((resolve) => {
-        window.setTimeout(resolve, 150)
-      })
-      setLoadingPhase("generating-observations")
-      const obs = await loadObservaciones(apiOpts)
-      await yieldResumenPhase()
-      return { plan, obs }
-    },
-    [loadPlanningRows, loadObservaciones, yieldResumenPhase, appliedSearch],
-  )
-
-  const loadDispatchPrepFromServer = useCallback(
-    async (opts?: {
-      signal?: AbortSignal
-      append?: boolean
-      offset?: number
-      isAutoRetry?: boolean
-    }) => {
-      const append = opts?.append === true
-      const offset = opts?.offset ?? 0
-      if (append) setLoadingMore(true)
-      else {
-        setLoading(true)
-        setError(null)
-      }
-      try {
-        const apiOpts: PreDespachoApiOpts = {
-          signal: opts?.signal,
-          dateFrom: appliedDateFrom,
-          dateTo: appliedDateTo,
-          onlyNotInvoiced: appliedOnlyNotInvoiced,
-          dayFilters: appliedDayFilters,
-          search: appliedSearch,
-        }
-        if (!append) {
-          const { plan, obs } = await fetchPreDespachoBundle(apiOpts)
-          setRangeWarning(plan.warning ?? obs.warning ?? null)
-          setShowingStaleCache(false)
-          planningAutoRetryRef.current = false
-          setLastOrdersLoadAt(
-            new Date().toLocaleString("es-CL", {
-              dateStyle: "short",
-              timeStyle: "medium",
-            }),
-          )
-        } else {
-          setLoadingPhase("consulting-orders")
-          await loadPlanningRows({ ...apiOpts, append: true, offset })
-        }
-      } catch (e: unknown) {
-        if (e instanceof Error && e.name === "AbortError") return
-        const msg = dispatchPrepLoadErrorMessage(e)
-        const canAutoRetry =
-          !append && !opts?.isAutoRetry && !planningAutoRetryRef.current
-        if (canAutoRetry) {
-          planningAutoRetryRef.current = true
-          await new Promise((r) => window.setTimeout(r, 600))
-          return loadDispatchPrepFromServer({ ...opts, isAutoRetry: true })
-        }
-        setError(msg)
-        if (!append && planningRows.length > 0) {
-          setShowingStaleCache(true)
-        }
-      } finally {
-        if (append) setLoadingMore(false)
-        else setLoading(false)
-      }
-    },
-    [
-      appliedDateFrom,
-      appliedDateTo,
-      appliedOnlyNotInvoiced,
-      appliedDayFilters,
-      appliedSearch,
-      fetchPreDespachoBundle,
-      loadPlanningRows,
-      planningRows.length,
-    ],
-  )
-
-  const executeSearch = useCallback(async () => {
+  const loadDispatchPrepFromServer = useCallback(async (
+    query: PreDespachoQuery, append = false,
+  ) => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
     searchAbortRef.current?.abort()
     const ac = new AbortController()
     searchAbortRef.current = ac
-
-    const nextFrom = draftDateFrom
-    const nextTo = draftDateTo
-    const nextOnly = draftOnlyNotInvoiced
-    const nextDays = [...draftDayFilters]
-    const nextEstado = draftEstadoResumen
-    const needsApi =
-      !hasSearched || showingStaleCache || error != null || draftSearch.trim() !== appliedSearch ||
-      nextFrom !== appliedDateFrom ||
-      nextTo !== appliedDateTo ||
-      nextOnly !== appliedOnlyNotInvoiced ||
-      !dayFiltersEqual(nextDays, appliedDayFilters)
-
-    setAppliedDateFrom(nextFrom)
-    setAppliedDateTo(nextTo)
-    setAppliedOnlyNotInvoiced(nextOnly)
-    setAppliedDayFilters(nextDays)
-    applyLocalResumenFilters(nextEstado)
-    setHasSearched(true)
-
-    if (!needsApi) {
-      setLoading(true)
-      setError(null)
-      try {
-        await yieldResumenPhase()
-      } finally {
-        setLoading(false)
-      }
-      return
-    }
-
-    setPlanningHasMore(false)
-    setLoading(true)
+    const sameRange = result?.query.dateFrom === query.dateFrom && result.query.dateTo === query.dateTo
+    setLoading(!append)
+    setLoadingMore(append)
     setError(null)
-    const searchTerm = draftSearch.trim()
-    setAppliedSearch(searchTerm)
-    try {
-      const apiOpts: PreDespachoApiOpts = {
-        signal: ac.signal,
-        dateFrom: nextFrom,
-        dateTo: nextTo,
-        onlyNotInvoiced: nextOnly,
-        dayFilters: nextDays,
-        search: searchTerm,
-      }
-      const { plan, obs } = await fetchPreDespachoBundle(apiOpts)
-      setRangeWarning(plan.warning ?? obs.warning ?? null)
-      setShowingStaleCache(false)
-      planningAutoRetryRef.current = false
-      setLastOrdersLoadAt(
-        new Date().toLocaleString("es-CL", {
-          dateStyle: "short",
-          timeStyle: "medium",
-        }),
-      )
-    } catch (e: unknown) {
-      if (e instanceof Error && e.name === "AbortError") return
-      setError(dispatchPrepLoadErrorMessage(e))
-      if (planningRows.length > 0) setShowingStaleCache(true)
-    } finally {
-      if (!ac.signal.aborted) setLoading(false)
+    const read = () => {
+      setLoadingPhase("consulting-orders")
+      return fetchPreDespacho(query, result, ac.signal, append, () => setLoadingPhase("generating-observations"))
     }
-  }, [
-    draftDateFrom,
-    draftDateTo,
-    draftOnlyNotInvoiced,
-    draftDayFilters,
-    draftEstadoResumen,
-    draftSearch,
-    appliedSearch,
-    showingStaleCache,
-    error,
-    hasSearched,
-    appliedDateFrom,
-    appliedDateTo,
-    appliedOnlyNotInvoiced,
-    appliedDayFilters,
-    applyLocalResumenFilters,
-    fetchPreDespachoBundle,
-    yieldResumenPhase,
-    planningRows.length,
-  ])
+    try {
+      const next = await read().catch(async (err: unknown) => {
+        if (ac.signal.aborted || append || !result || !samePreDespachoQuery(query, result.query)) throw err
+        // Un solo reintento para la consulta vigente. Una búsqueda posterior siempre gana.
+        await new Promise(resolve => window.setTimeout(resolve, 600))
+        ac.signal.throwIfAborted()
+        return read()
+      })
+      if (ac.signal.aborted) return false
 
+      if (!sameRange) {
+        setTruckIdByDoc(readPreDespachoTruckAssignments(query.dateFrom, query.dateTo))
+        setPreviousAssignments(null)
+      }
+      if (!append) {
+        if (next.added === null) {
+          setSelection(new Set())
+          setLoadFilter("all")
+          setCity("")
+          setDeliveryDay("")
+        } else {
+          const ids = new Set(next.rows.map(row => row.document_id))
+          setSelection(prev => new Set([...prev].filter(id => ids.has(id))))
+        }
+        setPlanificacionFeedback(null)
+        setLastOrdersLoadAt(new Date().toLocaleString("es-CL", { dateStyle: "short", timeStyle: "medium" }))
+      }
+      setResult(next)
+      return true
+    } catch (e: unknown) {
+      if (!ac.signal.aborted) setError(dispatchPrepLoadErrorMessage(e))
+      return false
+    } finally {
+      if (!ac.signal.aborted) {
+        setLoading(false)
+        setLoadingMore(false)
+      }
+    }
+  }, [result])
+
+  // Buscar, Enter y Actualizar consultan los filtros visibles. El rango amplio
+  // ya confirmado no necesita otra confirmación al actualizar la misma lista.
+  const executeSearch = useCallback(() => loadDispatchPrepFromServer(draftQuery),
+    [draftQuery, loadDispatchPrepFromServer])
   const onBuscar = useCallback(() => {
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
-    if (isWidePreDespachoRange(draftDateFrom, draftDateTo)) {
+    if (draftIsWide && (draftDateFrom !== appliedDateFrom || draftDateTo !== appliedDateTo)) {
       setWideRangeConfirmOpen(true)
       return
     }
     void executeSearch()
-  }, [draftDateFrom, draftDateTo, executeSearch])
+  }, [draftIsWide, draftDateFrom, draftDateTo, appliedDateFrom, appliedDateTo, executeSearch])
 
-  const loadMorePlanning = useCallback(() => {
-    void loadDispatchPrepFromServer({ append: true, offset: planningRows.length })
-  }, [loadDispatchPrepFromServer, planningRows.length])
+  const loadMorePlanning = () => {
+    if (result) void loadDispatchPrepFromServer(result.query, true)
+  }
 
-  const runBackendSearch = useCallback(
-    (term: string) => {
-      const next = term.trim()
-      setAppliedSearch(next)
-      setPlanningHasMore(false)
-      if (!hasSearched) return
-      searchAbortRef.current?.abort()
-      const ac = new AbortController()
-      searchAbortRef.current = ac
-      setLoading(true)
-      setError(null)
-      void (async () => {
-        try {
-          await fetchPreDespachoBundle({
-            signal: ac.signal,
-            dateFrom: appliedDateFrom,
-            dateTo: appliedDateTo,
-            onlyNotInvoiced: appliedOnlyNotInvoiced,
-            dayFilters: appliedDayFilters,
-            search: next,
-            offset: 0,
-          })
-          setShowingStaleCache(false)
-          planningAutoRetryRef.current = false
-          setLastOrdersLoadAt(
-            new Date().toLocaleString("es-CL", {
-              dateStyle: "short",
-              timeStyle: "medium",
-            }),
-          )
-        } catch (e: unknown) {
-          if (e instanceof Error && e.name === "AbortError") return
-          setError(dispatchPrepLoadErrorMessage(e))
-          if (planningRows.length > 0) setShowingStaleCache(true)
-        } finally {
-          if (!ac.signal.aborted) setLoading(false)
-        }
-      })()
-    },
-    [
-      hasSearched,
-      fetchPreDespachoBundle,
-      appliedDateFrom,
-      appliedDateTo,
-      appliedOnlyNotInvoiced,
-      appliedDayFilters,
-      planningRows.length,
-    ],
-  )
-
-  const clearBackendSearch = useCallback(() => {
-    if (searchDebounceRef.current) {
-      clearTimeout(searchDebounceRef.current)
-      searchDebounceRef.current = null
-    }
+  const clearBackendSearch = () => {
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
     setDraftSearch("")
-    runBackendSearch("")
-  }, [runBackendSearch])
+    if (result && !hasPendingChanges) void loadDispatchPrepFromServer({ ...draftQuery, search: "" })
+  }
 
   useEffect(() => {
-    if (!hasSearched) return
-    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
-    searchDebounceRef.current = setTimeout(() => {
-      const next = draftSearch.trim()
-      if (next === appliedSearch.trim()) return
-      runBackendSearch(next)
-    }, 350)
-    return () => {
-      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
-    }
-  }, [draftSearch, hasSearched, appliedSearch, runBackendSearch])
+    if (!hasSearched || busy || error || hasPendingChanges || draftQuery.search === appliedSearch) return
+    const timer = setTimeout(() => void executeSearch(), 350)
+    searchDebounceRef.current = timer
+    return () => clearTimeout(timer)
+  }, [hasSearched, busy, error, hasPendingChanges, draftQuery, appliedSearch, executeSearch])
 
   const onSyncOrdersFromBsale = useCallback(async () => {
     const ac = new AbortController()
+    syncAbortRef.current = ac
     setLoadingSync(true)
     try {
       const r = await postDistribuidoraSyncOrders({ signal: ac.signal })
@@ -680,8 +375,7 @@ export default function DistribuidoraOrdersPage() {
         baselineLastRun: null,
         signal: ac.signal,
       })
-      setHasSearched(true)
-      await loadDispatchPrepFromServer({ signal: ac.signal })
+      if (ac.signal.aborted || !await loadDispatchPrepFromServer(result?.query ?? draftQuery)) return
       toast({
         title: "Órdenes actualizadas",
         description:
@@ -696,19 +390,12 @@ export default function DistribuidoraOrdersPage() {
         variant: "destructive",
       })
     } finally {
-      setLoadingSync(false)
+      if (!ac.signal.aborted) setLoadingSync(false)
     }
-  }, [loadDispatchPrepFromServer])
+  }, [loadDispatchPrepFromServer, result, draftQuery])
 
-  const safePlanningRows = useMemo(
-    () => (Array.isArray(planningRows) ? planningRows : []),
-    [planningRows],
-  )
-
-  const tagStats = useMemo(
-    () => aggregateObservationTags(observationTexts ?? []),
-    [observationTexts],
-  )
+  const safePlanningRows = useMemo(() => result?.rows ?? [], [result])
+  const tagStats = useMemo(() => aggregateObservationTags(result?.observations ?? []), [result])
 
   const onChipClick = useCallback((tag: string) => {
     const token = weekdayTokenFromTagLabel(tag)
@@ -739,7 +426,6 @@ export default function DistribuidoraOrdersPage() {
   )
 
   const changeStatus = (status: PurchaseInvoiceStatusFilter) => {
-    setDraftEstadoResumen(status)
     setAppliedEstadoResumen(status)
     setSelection(new Set())
   }
@@ -794,7 +480,9 @@ export default function DistribuidoraOrdersPage() {
     () => new Set(filteredPlanningRows.filter(r => selection.has(r.document_id)).map(r => r.document_id)),
     [filteredPlanningRows, selection],
   )
-  const dataStale = showingStaleCache || Boolean(error) || appliedSearch !== draftSearch.trim()
+  const dataStale = Boolean(error) || appliedSearch !== draftSearch.trim()
+  const added = result?.added
+  const addedVisible = added?.size ? filteredPlanningRows.filter(row => added.has(row.document_id)).length : 0
   const filterActive = city || deliveryDay || loadFilter !== "all" || appliedEstadoResumen !== "all"
   const cityOptions = useMemo(() => Array.from(new Set(safePlanningRows.map(row =>
     normMunicipality(row.municipality)))).sort((a, b) => a.localeCompare(b, "es")), [safePlanningRows])
@@ -1018,9 +706,9 @@ export default function DistribuidoraOrdersPage() {
 
   const handleWeightRowUpdated = useCallback(
     (documentId: number, patch: Partial<DistribuidoraDispatchPrepPlanningRow>) => {
-      setPlanningRows((prev) =>
-        prev.map((r) => (r.document_id === documentId ? { ...r, ...patch } : r)),
-      )
+      setResult(prev => prev && ({
+        ...prev, rows: prev.rows.map(r => r.document_id === documentId ? { ...r, ...patch } : r),
+      }))
       setWeightSheetRow((prev) =>
         prev?.document_id === documentId ? { ...prev, ...patch } : prev,
       )
@@ -1038,14 +726,6 @@ export default function DistribuidoraOrdersPage() {
     setDetailRow(r)
     setDetailOpen(true)
   }, [])
-
-  const onRefreshData = useCallback(() => {
-    if (!hasSearched) {
-      void onBuscar()
-      return
-    }
-    void loadDispatchPrepFromServer()
-  }, [hasSearched, onBuscar, loadDispatchPrepFromServer])
 
   return (
     <div className="relative flex w-full min-w-0 flex-col gap-3 pb-10">
@@ -1066,8 +746,14 @@ export default function DistribuidoraOrdersPage() {
             <h1 className="text-2xl font-semibold tracking-tight text-lq-ink sm:text-[28px]">Pre-despacho OC</h1>
             <span className="rounded-md border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">2.0</span>
           </div>
-          <p className="mt-1 text-xs text-lq-muted">
+          <p role="status" className="mt-1 text-xs text-lq-muted">
             {lastOrdersLoadAt ? "Última consulta · " + lastOrdersLoadAt : "Consulta las órdenes por fecha de emisión para armar los camiones."}
+            {added && !error && !busy && (
+              <span className={cn(added.size && "font-medium text-emerald-600 dark:text-emerald-400")}>
+                {added.size ? " · " + added.size + (added.size === 1 ? " OC nueva en la lista" : " OC nuevas en la lista") : " · Sin OC nuevas en la lista"}
+                {addedVisible < added.size && " · " + addedVisible + " visibles con los filtros"}
+              </span>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1075,8 +761,8 @@ export default function DistribuidoraOrdersPage() {
             type="button"
             variant="outline"
             className="h-11 gap-2 sm:h-9"
-            disabled={loading}
-            onClick={onRefreshData}
+            disabled={busy}
+            onClick={onBuscar}
           >
             {loading ? (
               <Loader2 className="size-4 animate-spin" aria-hidden />
@@ -1089,7 +775,7 @@ export default function DistribuidoraOrdersPage() {
             type="button"
             variant="outline"
             className="h-11 gap-2 sm:h-9"
-            disabled={loading || loadingSync}
+            disabled={busy}
             onClick={() => void onSyncOrdersFromBsale()}
           >
             {loadingSync ? (
@@ -1107,12 +793,7 @@ export default function DistribuidoraOrdersPage() {
           <AlertTitle>No fue posible cargar la planificación.</AlertTitle>
           <AlertDescription>
             <p>{error}</p>
-            {showingStaleCache && safePlanningRows.length > 0 ? (
-              <span className="mt-2 block text-sm">
-                Mostrando última información disponible ({safePlanningRows.length}{" "}
-                órdenes).
-              </span>
-            ) : safePlanningRows.length > 0 ? (
+            {safePlanningRows.length > 0 ? (
               <span className="mt-2 block text-sm">
                 Se mantienen las últimas {safePlanningRows.length} órdenes cargadas.
               </span>
@@ -1122,11 +803,8 @@ export default function DistribuidoraOrdersPage() {
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={loading}
-                onClick={() => {
-                  planningAutoRetryRef.current = false
-                  void loadDispatchPrepFromServer()
-                }}
+                disabled={busy}
+                onClick={onBuscar}
               >
                 Reintentar
               </Button>
@@ -1143,7 +821,7 @@ export default function DistribuidoraOrdersPage() {
         </Alert>
       ) : null}
 
-      {rangeWarning ? (
+      {rangeWarning && !hasPendingChanges ? (
         <Alert>
           <AlertTitle>Rango amplio</AlertTitle>
           <AlertDescription>{rangeWarning}</AlertDescription>
@@ -1154,10 +832,10 @@ export default function DistribuidoraOrdersPage() {
         {hasPendingChanges ? (
           <p className="mb-3 flex items-center gap-2 text-sm font-medium text-amber-700 dark:text-amber-400">
             <span aria-hidden>⚠</span>
-            Pulsa Buscar para aplicar los cambios y actualizar la carga.
+            Pulsa Buscar o Actualizar para aplicar los cambios.
           </p>
         ) : null}
-        {draftIsWide ? (
+        {draftIsWide && (!rangeWarning || hasPendingChanges) ? (
           <Alert className="mb-4 border-amber-500/40 bg-amber-500/5">
             <AlertTitle>Rango amplio</AlertTitle>
             <AlertDescription>{PRE_DESPACHO_WIDE_RANGE_HINT}</AlertDescription>
@@ -1173,7 +851,7 @@ export default function DistribuidoraOrdersPage() {
                 className="h-11 sm:h-9"
                 value={draftDateFrom}
                 onChange={(e) => setDraftDateFrom(e.target.value)}
-                disabled={loading && !loadingMore}
+                disabled={busy}
               />
             </div>
             <div className="space-y-2">
@@ -1184,7 +862,7 @@ export default function DistribuidoraOrdersPage() {
                 className="h-11 sm:h-9"
                 value={draftDateTo}
                 onChange={(e) => setDraftDateTo(e.target.value)}
-                disabled={loading && !loadingMore}
+                disabled={busy}
               />
             </div>
           </div>
@@ -1198,7 +876,7 @@ export default function DistribuidoraOrdersPage() {
                 onChange={(e) => setDraftSearch(e.target.value)}
                 placeholder="Folio exacto o nombre"
                 onKeyDown={(e) => { if (e.key === "Enter") onBuscar() }}
-                disabled={loading && !loadingMore}
+                disabled={busy}
                 autoComplete="off"
               />
               {draftSearch.trim() || appliedSearch.trim() ? (
@@ -1206,7 +884,7 @@ export default function DistribuidoraOrdersPage() {
                   type="button"
                   variant="outline"
                   className="h-11 shrink-0 sm:h-9"
-                  disabled={loading && !loadingMore}
+                  disabled={busy}
                   onClick={() => clearBackendSearch()}
                 >
                   Limpiar
@@ -1217,7 +895,7 @@ export default function DistribuidoraOrdersPage() {
           <Button
             type="button"
             className="h-11 shrink-0 gap-2 sm:h-9"
-            disabled={loading && !loadingMore}
+            disabled={busy}
             onClick={() => onBuscar()}
           >
             <Search className="size-4" aria-hidden />
@@ -1227,11 +905,11 @@ export default function DistribuidoraOrdersPage() {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-h-9 items-center gap-2">
             <Switch id="prep-only-open" checked={draftOnlyNotInvoiced}
-              onCheckedChange={(v) => setDraftOnlyNotInvoiced(v === true)} disabled={loading} />
+              onCheckedChange={(v) => setDraftOnlyNotInvoiced(v === true)} disabled={busy} />
             <Label htmlFor="prep-only-open" className="text-[13px]">Solo no facturadas</Label>
           </div>
-          <PreDespachoStatusChips value={draftEstadoResumen} onChange={changeStatus}
-            counts={statusFilterCounts} disabled={loading} />
+          <PreDespachoStatusChips value={appliedEstadoResumen} onChange={changeStatus}
+            counts={statusFilterCounts} disabled={busy} />
         </div>
         {appliedEstadoResumen === "confirmed" && appliedOnlyNotInvoiced ? (
           <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
@@ -1246,7 +924,7 @@ export default function DistribuidoraOrdersPage() {
           Resumen por comuna y observaciones
           <span className="ml-2 inline-block font-normal tabular-nums text-lq-muted">
             {kpis.comunas} comunas · {kpis.pedidos} OC · {formatClp(kpis.ventas)}
-            {draftDayFilters.length ? " · " + draftDayFilters.join(", ") : ""}
+            {appliedDayFilters.length ? " · " + appliedDayFilters.join(", ") : ""}
           </span>
         </summary>
         <div className="px-4 pb-4">
@@ -1476,6 +1154,7 @@ export default function DistribuidoraOrdersPage() {
               <select className="h-10 min-w-0 rounded-lg border bg-background px-2 text-sm sm:h-9"
                 value={city} onChange={e => { setCity(e.target.value); setSelection(new Set()) }}>
                 <option value="">Todas</option>
+                {city && !cityOptions.includes(city) && <option value={city}>{city} (0)</option>}
                 {cityOptions.map(option => <option key={option}>{option}</option>)}
               </select>
             </label>
@@ -1484,6 +1163,7 @@ export default function DistribuidoraOrdersPage() {
               <select className="h-10 min-w-0 rounded-lg border bg-background px-2 text-sm sm:h-9"
                 value={deliveryDay} onChange={e => { setDeliveryDay(e.target.value); setSelection(new Set()) }}>
                 <option value="">Todos</option>
+                {deliveryDay && !dayOptions.includes(deliveryDay) && <option value={deliveryDay}>{deliveryDay} (0)</option>}
                 {dayOptions.map(option => <option key={option}>{option}</option>)}
               </select>
             </label>
@@ -1492,7 +1172,7 @@ export default function DistribuidoraOrdersPage() {
               <Select
                 value={planningSortBy}
                 onValueChange={(v) => setPlanningSortBy(v as PlanningSortKey)}
-                disabled={loading}
+                disabled={busy}
               >
                 <SelectTrigger className="h-11 w-full text-sm sm:h-9 sm:w-[207px]">
                   <SelectValue />
@@ -1510,7 +1190,7 @@ export default function DistribuidoraOrdersPage() {
                 id="prep-group-muni"
                 checked={groupByMunicipality}
                 onCheckedChange={(v) => setGroupByMunicipality(v === true)}
-                disabled={loading}
+                disabled={busy}
               />
               <Label htmlFor="prep-group-muni" className="text-sm font-medium">
                 Agrupar por comuna
@@ -1564,8 +1244,8 @@ export default function DistribuidoraOrdersPage() {
                 type="button"
                 variant="outline"
                 className="h-11 sm:h-9"
-                disabled={loading || loadingMore}
-                onClick={() => loadMorePlanning()}
+                disabled={busy || dataStale || hasPendingChanges}
+                onClick={loadMorePlanning}
               >
                 {loadingMore ? (
                   <Loader2 className="mr-2 size-4 animate-spin" aria-hidden />
