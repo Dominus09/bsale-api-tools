@@ -1091,7 +1091,7 @@ export async function getDistribuidoraDispatchPrepObservaciones(params: {
   if (params.offset != null) qs.set("offset", String(params.offset))
   const res = await fetchWithTimeout(
     `${API_URL}/distribuidora/orders/dispatch-prep/observaciones?${qs}`,
-    { headers: getAuthHeaders(), signal: params.signal },
+    { headers: getAuthHeaders(), signal: params.signal, cache: "no-store" },
     DISPATCH_PREP_FETCH_TIMEOUT_MS,
   )
   if (!res.ok) {
@@ -1174,7 +1174,7 @@ export async function getDistribuidoraDispatchPrepPlanningRows(params: {
   if (params.offset != null) qs.set("offset", String(params.offset))
   const res = await fetchWithTimeout(
     `${API_URL}/distribuidora/orders/dispatch-prep/planning-rows?${qs}`,
-    { headers: getAuthHeaders(), signal: params.signal },
+    { headers: getAuthHeaders(), signal: params.signal, cache: "no-store" },
     DISPATCH_PREP_FETCH_TIMEOUT_MS,
   )
   if (!res.ok) {
