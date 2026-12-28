@@ -111,7 +111,7 @@ function labClientWritesHintEnabled(): boolean {
       /* private mode */
     }
   }
-  return OFFLINE_OUTBOX_RETENTION.syncWritesEnabled === true
+  return OFFLINE_OUTBOX_RETENTION.syncWritesEnabled
 }
 
 export function isOutboxSyncWritesEnabled(): boolean {

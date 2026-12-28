@@ -197,6 +197,44 @@ def test_concurrent_ors_and_simple_only_one_wins():
         verify.close()
 
 
+def test_optional_columns_preserve_transaction_locks_and_prior_writes():
+    from backend.services.distribuidora.dispatch_plan_oc_guard import (
+        ADVISORY_LOCK_NS_DISPATCH_OC,
+        acquire_oc_confirm_locks,
+        assert_ocs_available_for_confirm,
+        find_blocking_oc_assignments,
+    )
+
+    owner, other = _connect(), _connect()
+    try:
+        _setup(owner)
+        with owner.cursor() as cur, other.cursor() as observer:
+            cur.execute("ALTER TABLE distribuidora.documents DROP COLUMN source_document_id")
+            cur.execute("DROP TABLE distribuidora.dispatch_plan_order_events")
+            cur.execute("INSERT INTO distribuidora.dispatch_plan(status) VALUES ('planned') RETURNING id")
+            plan_id = cur.fetchone()[0]
+            locked = acquire_oc_confirm_locks(cur, [9001])
+            assert locked == [9001]
+            assert_ocs_available_for_confirm(cur, locked)
+            observer.execute("SELECT pg_try_advisory_xact_lock(%s, %s)", (ADVISORY_LOCK_NS_DISPATCH_OC, 9001))
+            assert observer.fetchone() == (False,)
+            cur.execute(
+                "INSERT INTO distribuidora.dispatch_plan_orders(dispatch_plan_id, oc_document_id) VALUES (%s, 9001)",
+                (plan_id,),
+            )
+            assert find_blocking_oc_assignments(cur, locked)[0]["dispatch_plan_id"] == plan_id
+            cur.execute("ALTER TABLE distribuidora.dispatch_plan_orders ADD COLUMN excluded_at timestamptz")
+            assert find_blocking_oc_assignments(cur, locked)[0]["dispatch_plan_id"] == plan_id
+            cur.execute("UPDATE distribuidora.dispatch_plan_orders SET excluded_at = now()")
+            assert find_blocking_oc_assignments(cur, locked) == []
+            owner.rollback()
+            observer.execute("SELECT pg_try_advisory_xact_lock(%s, %s)", (ADVISORY_LOCK_NS_DISPATCH_OC, 9001))
+            assert observer.fetchone() == (True,)
+    finally:
+        owner.close()
+        other.close()
+
+
 def _try_confirm_doc(origin: str, document_id: int) -> dict:
     from backend.services.distribuidora.dispatch_plan_oc_guard import (
         OcConfirmConflictError,

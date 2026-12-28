@@ -11,6 +11,10 @@ export type SafeClientCard = {
   address?: string | null
   observations?: string | null
   document_count: number
+  document_numbers: string[]
+  oc_numbers: string[]
+  latitude: number | null
+  longitude: number | null
   amount_total?: number | null
   has_coordinates: boolean
   route_order?: number | null
@@ -21,6 +25,13 @@ export type SafeClientCard = {
   semaphore_color?: string | null
   closure_review_status?: string | null
   admin_review_pending?: boolean
+}
+
+function folios(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? [...new Set(raw.filter((v) => typeof v === "string" || typeof v === "number")
+        .map((v) => String(v).trim()).filter(Boolean))]
+    : []
 }
 
 /** Filtra entradas inválidas del snapshot/API sin inventar clientes. */
@@ -49,7 +60,11 @@ export function normalizeClientCards(raw: unknown): {
       fantasy_name: (r.fantasy_name as string | null | undefined) ?? null,
       city: (r.city as string | null | undefined) ?? null,
       address: (r.address as string | null | undefined) ?? null,
-      observations: (r.observations as string | null | undefined) ?? null,
+      observations: typeof r.observations === "string" ? r.observations : null,
+      document_numbers: folios(r.document_numbers),
+      oc_numbers: folios(r.oc_numbers),
+      latitude: r.has_coordinates && typeof r.latitude === "number" && Math.abs(r.latitude) <= 90 ? r.latitude : null,
+      longitude: r.has_coordinates && typeof r.longitude === "number" && Math.abs(r.longitude) <= 180 ? r.longitude : null,
       document_count: Number.isFinite(docCount) ? docCount : 0,
       amount_total:
         typeof r.amount_total === "number" && Number.isFinite(r.amount_total)

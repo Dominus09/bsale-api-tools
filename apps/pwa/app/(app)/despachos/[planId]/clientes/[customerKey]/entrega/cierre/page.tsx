@@ -3,6 +3,7 @@
 import Link from "next/link"
 import { useMemo, useRef, useState } from "react"
 import { ApiError, finalizeDeliveryVisit } from "@/lib/api"
+import { DeliveryShortages } from "@/components/delivery-shortages"
 import { DeliveryStepChrome } from "@/components/delivery-step-chrome"
 import {
   filterActiveCollections,
@@ -82,8 +83,12 @@ export default function EntregaCierrePage() {
       block =
         "La cobranza vigente no cuadra con el total. Corrija antes de finalizar."
     }
-    if (docs.length > 0 && cols.length === 0) {
+    if (docs.some(doc => !cols.some(col => Number(col.document_result_id) === Number(doc.id)))) {
       block = "Declare la forma de pago de cada documento antes de finalizar."
+    }
+
+    if (!docs.length || !lines.length) {
+      block = "Vuelve a documentos y verifica los productos antes de cerrar."
     }
 
     const semaphore = resolveSemaphore({
@@ -239,7 +244,7 @@ export default function EntregaCierrePage() {
         <ul className="muted" style={{ margin: "0 0 10px", paddingLeft: 18, fontSize: "0.85rem" }}>
           {docs.map((d) => (
             <li key={String(d.id ?? d.document_number)}>
-              {d.document_type || "Doc"} {d.document_number ?? "—"} ·{" "}
+              {String(d.document_type || "Doc")} {String(d.document_number ?? "—")} ·{" "}
               {moneyCLP(typeof d.document_total === "number" ? d.document_total : null)} ·{" "}
               {docStatusLabel(String(d.result_status || ""))}
             </li>
@@ -249,6 +254,8 @@ export default function EntregaCierrePage() {
           Forma de pago: <strong>{payLabel}</strong>
         </p>
       </div>
+
+      <DeliveryShortages docs={docs} lines={lines} />
 
       <div className="card">
         <label className="field" htmlFor="delivery-obs">

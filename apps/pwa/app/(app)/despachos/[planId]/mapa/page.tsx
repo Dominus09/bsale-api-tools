@@ -1,18 +1,19 @@
 "use client"
 
-import Link from "next/link"
+import { AppLink as Link } from "@/components/app-link"
 import { useParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { DeliveryMap } from "@/components/delivery-map"
-import { RouteProgressCard } from "@/components/route-progress-card"
+import { attention, distanceTo, isManaged, localLabel, nextStop, numberStops, orderedStops, stopLabel } from "@/lib/driver-route"
+import { useRouteRecords } from "@/lib/use-route-records"
 import {
   ApiError,
-  getMyDespachoProgress,
   getMyMapa,
+  type DriverRoad,
   type DriverMapClientNoGps,
   type DriverMapMarker,
-  type RouteProgress,
 } from "@/lib/api"
+import { getSessionUserId } from "@/lib/auth"
 import { moneyCLP } from "@/lib/delivery-flow"
 import { formatDistanceM } from "@/lib/geo"
 import { asAmount } from "@/lib/money-display"
@@ -25,14 +26,10 @@ const GEO_PREF_KEY = "pwa.mapa.liveGps"
 
 type SortMode = "near" | "route"
 
-function isManagedStatus(status: string | null | undefined) {
-  const st = status || "pending"
-  return st === "completed" || st === "partial" || st === "not_delivered"
-}
-
 export default function MapaPage() {
   const params = useParams()
   const planId = Number(params.planId)
+  const [route, setRoute] = useState<DriverRoad | null>(null)
   const [markers, setMarkers] = useState<DriverMapMarker[]>([])
   const [withoutGps, setWithoutGps] = useState<DriverMapClientNoGps[]>([])
   const [summary, setSummary] = useState<{
@@ -40,7 +37,7 @@ export default function MapaPage() {
     with_coordinates: number
     without_coordinates: number
   } | null>(null)
-  const [progress, setProgress] = useState<RouteProgress | null>(null)
+  const { local, revision } = useRouteRecords(planId)
   const [mapEmptyMsg, setMapEmptyMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -50,28 +47,10 @@ export default function MapaPage() {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [sortMode, setSortMode] = useState<SortMode>("route")
   const watchRef = useRef<number | null>(null)
-  const originalOrderRef = useRef<string[]>([])
-
-  const loadProgress = useCallback(
-    async (origin?: UserLoc | null, mode: SortMode = "route") => {
-      if (!Number.isFinite(planId) || planId < 1) return
-      try {
-        // Solo pasar origen en modo cercanía; en orden de ruta incluir sin GPS.
-        const useOrigin = mode === "near" && origin
-        const data = await getMyDespachoProgress(
-          planId,
-          useOrigin ? { lat: origin.lat, lng: origin.lng } : null,
-        )
-        setProgress(data.progress || null)
-      } catch {
-        /* progreso opcional en mapa */
-      }
-    },
-    [planId],
-  )
-
-  const loadMap = useCallback(
-    async (origin?: UserLoc | null, mode: SortMode = sortMode) => {
+  useEffect(() => {
+    const uid = getSessionUserId()
+    let cancelled = false
+    async function loadMap() {
       if (!Number.isFinite(planId) || planId < 1) {
         setError("Despacho inválido")
         setLoading(false)
@@ -79,40 +58,34 @@ export default function MapaPage() {
       }
       setLoading(true)
       try {
-        const data = await getMyMapa(
-          planId,
-          mode === "near" && origin
-            ? { lat: origin.lat, lng: origin.lng }
-            : undefined,
-        )
-        const items = data.markers || []
-        setMarkers(items)
-        setWithoutGps(data.without_gps || [])
+        const data = await getMyMapa(planId)
+        if (cancelled || uid !== getSessionUserId()) return
+        setRoute(data.route_geometry ?? null)
+        setMarkers(numberStops(data.markers || [], data.without_gps))
+        setWithoutGps(numberStops(data.without_gps || [], data.markers))
         setSummary(data.summary || null)
-        if (originalOrderRef.current.length === 0) {
-          originalOrderRef.current = items.map((m) => m.customer_key)
-        }
-        setMapEmptyMsg(
-          data.map_empty_state?.message_es ||
-            data.empty_state?.message_es ||
-            null,
-        )
+        setMapEmptyMsg(data.map_empty_state?.message_es || data.empty_state?.message_es || null)
         setError(null)
-        void loadProgress(origin, mode)
       } catch (err) {
+        if (cancelled || uid !== getSessionUserId()) return
         if (!navigator.onLine) {
-          setError("Sin conexión. Reintenta cuando vuelva la red.")
-        } else if (err instanceof ApiError && (err.status === 404 || err.status === 403)) {
+          setError("Sin conexión. Usa la lista descargada para seguir el recorrido.")
+        } else if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+          setRoute(null)
+          setMarkers([])
+          setWithoutGps([])
+          setSummary(null)
           setError("Despacho no autorizado o no encontrado.")
         } else {
           setError(err instanceof ApiError ? err.message : "Error al cargar mapa")
         }
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
-    },
-    [planId, sortMode, loadProgress],
-  )
+    }
+    void loadMap()
+    return () => { cancelled = true }
+  }, [planId, revision])
 
   const stopWatch = useCallback(() => {
     if (watchRef.current != null && navigator.geolocation) {
@@ -150,6 +123,7 @@ export default function MapaPage() {
       },
       (err) => {
         setLiveGps(false)
+        setUserLoc(null)
         setGeoNote(
           err.code === err.PERMISSION_DENIED
             ? "Permiso de ubicación denegado. Actívelo para ver su posición."
@@ -161,7 +135,6 @@ export default function MapaPage() {
   }, [stopWatch])
 
   useEffect(() => {
-    void loadMap(null, "route")
     let pref = false
     try {
       pref = sessionStorage.getItem(GEO_PREF_KEY) === "1"
@@ -170,87 +143,43 @@ export default function MapaPage() {
     }
     if (pref) startWatch()
     return () => stopWatch()
-  }, [loadMap, startWatch, stopWatch])
+  }, [startWatch, stopWatch])
 
-  const orderedOnce = useRef(false)
-  useEffect(() => {
-    if (!userLoc || orderedOnce.current) return
-    orderedOnce.current = true
-    if (sortMode === "near") void loadMap(userLoc, "near")
-    else void loadProgress(userLoc, "route")
-  }, [userLoc, loadMap, loadProgress, sortMode])
-
-  useEffect(() => {
-    if (!userLoc) return
-    void loadProgress(userLoc, sortMode)
-  }, [userLoc, loadProgress, sortMode])
-
-  const displayMarkers = useMemo(() => {
-    const list = [...markers]
-    if (sortMode === "near") {
-      list.sort((a, b) => {
-        const da = a.distance_m
-        const db = b.distance_m
-        if (da == null && db == null) return 0
-        if (da == null) return 1
-        if (db == null) return -1
-        return da - db
-      })
-      return list
-    }
-    const order = originalOrderRef.current
-    if (order.length) {
-      list.sort((a, b) => {
-        const ia = order.indexOf(a.customer_key)
-        const ib = order.indexOf(b.customer_key)
-        return (ia < 0 ? 9999 : ia) - (ib < 0 ? 9999 : ib)
-      })
-    }
-    return list
-  }, [markers, sortMode])
-
-  const selected = displayMarkers.find((m) => m.customer_key === selectedKey) || null
+  // El GPS actualiza solo la recomendación en el teléfono. Los pines mantienen
+  // el número del plan y no se reconstruye el mapa en cada movimiento.
+  const stops = useMemo(() => [...markers, ...withoutGps], [markers, withoutGps])
+  const rows = useMemo(() => orderedStops(stops, sortMode === "near" ? userLoc : null), [stops, userLoc, sortMode])
+  const managed = stops.filter(isManaged).length
+  const selected = markers.find(m => m.customer_key === selectedKey)
+  const selectedLocal = selected ? local.get(selected.customer_key) : null
   const fichaHref = selected
     ? `/despachos/${planId}/clientes/${encodeURIComponent(selected.customer_key)}`
     : null
   const amount = asAmount(selected?.amount_total)
-  const distLabel = formatDistanceM(selected?.distance_m)
+  const distLabel = formatDistanceM(selected ? distanceTo(selected, userLoc) : null)
 
-  const next = progress?.next_customer
+  const next = nextStop(rows, local)
   const nextHref = next?.customer_key
     ? `/despachos/${planId}/clientes/${encodeURIComponent(next.customer_key)}`
     : null
-  const nextOnMap = Boolean(
-    next?.customer_key &&
-      displayMarkers.some((m) => m.customer_key === next.customer_key),
-  )
+  const nextMarker = markers.find(m => m.customer_key === next?.customer_key)
+  const nextDistance = formatDistanceM(nextMarker ? distanceTo(nextMarker, userLoc) : null)
+  const nextReason = next && attention(next) === "in_progress" ? "Retomar atención" :
+    sortMode === "near" && nextDistance ? "Más cercano" : "Siguiente en ruta"
 
   const withGpsN = summary?.with_coordinates ?? markers.length
   const withoutGpsN = summary?.without_coordinates ?? withoutGps.length
   const totalN = summary?.clients ?? withGpsN + withoutGpsN
 
   function selectNextPending() {
-    if (next?.customer_key) {
-      if (nextOnMap) {
-        setSelectedKey(next.customer_key)
-        return
-      }
-      const el = document.getElementById("clientes-sin-gps")
-      el?.scrollIntoView({ behavior: "smooth", block: "start" })
+    if (!next) return
+    if (nextMarker) {
+      setSelectedKey(next.customer_key)
       return
     }
-    const pending = displayMarkers.find(
-      (m) => !isManagedStatus(m.attention_status || m.visit_status),
-    )
-    if (pending) {
-      setSelectedKey(pending.customer_key)
-      return
-    }
-    if (withoutGps.some((c) => !isManagedStatus(c.attention_status || c.visit_status))) {
-      document
-        .getElementById("clientes-sin-gps")
-        ?.scrollIntoView({ behavior: "smooth", block: "start" })
-    }
+    setSelectedKey(null)
+    document.getElementById("no-gps-" + encodeURIComponent(next.customer_key))
+      ?.scrollIntoView({ behavior: "smooth", block: "center" })
   }
 
   return (
@@ -263,7 +192,7 @@ export default function MapaPage() {
           <p className="muted" style={{ margin: 0, fontSize: "0.8rem" }}>
             {withGpsN} con GPS · {withoutGpsN} sin ubicación
             {totalN ? ` · ${totalN} en recorrido` : ""}
-            {sortMode === "near" ? " · cercanía geográfica" : " · orden de ruta"}
+            {sortMode === "near" && userLoc ? " · cercanía geográfica" : " · orden de ruta"}
           </p>
         </div>
         <button
@@ -273,6 +202,8 @@ export default function MapaPage() {
             if (liveGps) {
               stopWatch()
               setLiveGps(false)
+              setUserLoc(null)
+              setSortMode("route")
               try {
                 sessionStorage.removeItem(GEO_PREF_KEY)
               } catch {
@@ -295,7 +226,7 @@ export default function MapaPage() {
           aria-pressed={sortMode === "route"}
           onClick={() => {
             setSortMode("route")
-            void loadMap(userLoc, "route")
+            setSelectedKey(null)
           }}
         >
           Orden de ruta
@@ -306,8 +237,8 @@ export default function MapaPage() {
           aria-pressed={sortMode === "near"}
           onClick={() => {
             setSortMode("near")
-            if (userLoc) void loadMap(userLoc, "near")
-            else startWatch()
+            setSelectedKey(null)
+            if (!userLoc) startWatch()
           }}
         >
           Más cercanos
@@ -316,9 +247,9 @@ export default function MapaPage() {
           type="button"
           className="filter-chip"
           onClick={() => selectNextPending()}
-          disabled={!next && displayMarkers.length === 0 && withoutGps.length === 0}
+          disabled={!next}
         >
-          Ver siguiente pendiente
+          Ver siguiente
         </button>
       </div>
 
@@ -330,19 +261,24 @@ export default function MapaPage() {
       ) : null}
 
       {geoNote ? <div className="banner banner-info">{geoNote}</div> : null}
-      {error ? <div className="banner banner-error">{error}</div> : null}
+      {error ? <div className="banner banner-error">{error}
+        <Link className="btn btn-secondary" href={`/despachos/${planId}/clientes`}>Ver lista de clientes</Link>
+      </div> : null}
 
       {loading && markers.length === 0 && withoutGps.length === 0 ? (
         <div className="empty">Cargando mapa…</div>
       ) : null}
 
+      {!!markers.length && <div className="driver-list-count">
+        {route ? route.coverage === "partial" ? "Trazado parcial · solo paradas con GPS" : "Trazado planificado"
+          : "Solo paradas · sin trazado vial disponible"}
+      </div>}
       {markers.length > 0 ? (
         <div className="map-stage">
-          {progress ? (
-            <RouteProgressCard progress={progress} variant="overlay" />
-          ) : null}
+          <div className="route-progress-overlay" role="status">{managed}/{stops.length} gestionados</div>
           <DeliveryMap
-            markers={displayMarkers}
+            markers={markers}
+            route={route}
             userLocation={userLoc}
             selectedKey={selectedKey}
             onSelect={(key) => setSelectedKey(key)}
@@ -353,7 +289,10 @@ export default function MapaPage() {
             <div className="map-sheet driver-map-selected" role="region" aria-label="Cliente seleccionado">
               <div className="map-sheet-handle" aria-hidden />
               <div className="despacho-hero-head">
-                <h3 className="map-sheet-title">{selected.client_name || "Cliente"}</h3>
+                <h3 className="map-sheet-title">
+                  {stopLabel(selected) && <span className="client-stop">{stopLabel(selected)}</span>}
+                  {selected.client_name || "Cliente"}
+                </h3>
                 <button
                   type="button"
                   className="btn btn-ghost btn-compact"
@@ -377,7 +316,8 @@ export default function MapaPage() {
                   const val = validationLabelEs(selected.closure_review_status)
                   return (
                     <>
-                      <span className={`sem-pill ${sem.cssClass}`}>{sem.labelEs}</span>
+                      {selectedLocal ? <span className="pill pill-warn">{localLabel(selectedLocal)}</span> :
+                        <span className={`sem-pill ${sem.cssClass}`}>{sem.labelEs}</span>}
                       {val ? (
                         <span
                           className={`pill${
@@ -432,21 +372,16 @@ export default function MapaPage() {
             <div className="map-sheet driver-map-next" role="region" aria-label="Siguiente cliente pendiente">
               <div className="map-sheet-handle" aria-hidden />
               <p className="muted" style={{ margin: 0, fontSize: "0.75rem" }}>
-                Siguiente pendiente · {next.suggestion_reason_es || "Siguiente en ruta"}
-                {next.has_coordinates === false ? " · sin GPS" : ""}
+                {nextReason}{stopLabel(next) && " · Parada " + stopLabel(next)}
+                {nextMarker ? (nextDistance && " · " + nextDistance + " en línea recta") : " · sin GPS"}
               </p>
               <h3 className="map-sheet-title" style={{ marginTop: 4 }}>
                 {next.client_name || "Cliente"}
               </h3>
+              <p className="driver-small-note">{[next.address, next.city].filter(Boolean).join(", ")}</p>
               <div className="btn-row" style={{ marginTop: 10 }}>
-                {nextOnMap ? (
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => setSelectedKey(next.customer_key)}
-                  >
-                    Ver en mapa
-                  </button>
+                {nextMarker?.navigation?.google_maps_url ? (
+                  <a className="btn btn-secondary" target="_blank" rel="noopener noreferrer" href={nextMarker.navigation.google_maps_url}>Navegar</a>
                 ) : null}
                 <Link href={nextHref} className="btn btn-primary" style={{ textAlign: "center" }}>
                   Ir a ficha
@@ -507,11 +442,12 @@ export default function MapaPage() {
               const amt = asAmount(c.amount_total)
               const obs = (c.observations || "").trim()
               return (
-                <div key={c.customer_key} className="card no-gps-card">
+                <div key={c.customer_key} id={"no-gps-" + encodeURIComponent(c.customer_key)}
+                  className="card no-gps-card" data-next={next?.customer_key === c.customer_key}>
                   <div className="despacho-hero-head">
                     <h3 className="map-sheet-title" style={{ fontSize: "1rem" }}>
-                      {typeof c.route_order === "number" ? (
-                        <span className="client-stop">{Math.trunc(c.route_order)}</span>
+                      {stopLabel(c) ? (
+                        <span className="client-stop">{stopLabel(c)}</span>
                       ) : null}
                       {c.client_name || "Cliente"}
                     </h3>
@@ -521,7 +457,8 @@ export default function MapaPage() {
                     {[c.address, c.city].filter(Boolean).join(", ") || "Sin dirección"}
                   </p>
                   <div className="map-sheet-meta">
-                    <span className={`sem-pill ${sem.cssClass}`}>{sem.labelEs}</span>
+                    {local.has(c.customer_key) ? <span className="pill pill-warn">{localLabel(local.get(c.customer_key)!)}</span> :
+                      <span className={`sem-pill ${sem.cssClass}`}>{sem.labelEs}</span>}
                     {val ? (
                       <span
                         className={`pill${

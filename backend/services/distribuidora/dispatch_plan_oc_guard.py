@@ -62,32 +62,41 @@ def _unique_ids(document_ids: list[int]) -> list[int]:
     return sorted({int(d) for d in document_ids if d is not None})
 
 
-def expand_document_ids_for_reissue(cur, document_ids: list[int]) -> list[int]:
-    """Incluye hermanos por ``source_document_id`` (reemisión Bsale).
-
-    Si el modelo no tiene source_document_id, retorna los ids originales.
-    """
+def _documents_and_sources(cur, document_ids: list[int]) -> tuple[list[int], list[int]]:
+    """Busca la identidad Bsale en las OC solicitadas, si el esquema la registra."""
     ids = _unique_ids(document_ids)
     if not ids:
-        return []
-    try:
-        cur.execute(
-            """
-            SELECT DISTINCT d2.document_id
-            FROM distribuidora.documents d
-            INNER JOIN distribuidora.documents d2
-                ON d2.source_document_id IS NOT NULL
-               AND d.source_document_id IS NOT NULL
-               AND d2.source_document_id = d.source_document_id
-            WHERE d.document_id = ANY(%s)
-            """,
-            (ids,),
+        return [], []
+    # No convertir documents a JSON para detectar una columna opcional: incluye
+    # raw_data de Bsale. Consultar el esquema sin abortar la transacción.
+    cur.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_attribute
+            WHERE attrelid = 'distribuidora.documents'::regclass
+              AND attname = 'source_document_id' AND NOT attisdropped
         )
-        extra = [int(r[0]) for r in cur.fetchall() if r and r[0] is not None]
-    except Exception:
-        # Tabla/columna ausente en entornos parciales de test.
-        return ids
-    return _unique_ids([*ids, *extra])
+        """
+    )
+    if not cur.fetchone()[0]:
+        return ids, []
+    cur.execute(
+        """
+        SELECT DISTINCT d2.document_id, d2.source_document_id
+        FROM distribuidora.documents d
+        JOIN distribuidora.documents d2 ON d2.source_document_id = d.source_document_id
+        WHERE d.document_id = ANY(%s)
+        """,
+        (ids,),
+    )
+    links = cur.fetchall()
+    return _unique_ids(ids + [doc for doc, _ in links]), _unique_ids([src for _, src in links])
+
+
+def expand_document_ids_for_reissue(cur, document_ids: list[int]) -> list[int]:
+    """Incluye hermanos por source_document_id sin requerirlo en esquemas antiguos."""
+    ids, _ = _documents_and_sources(cur, document_ids)
+    return ids
 
 
 def acquire_oc_confirm_locks(cur, document_ids: list[int]) -> list[int]:
@@ -95,35 +104,18 @@ def acquire_oc_confirm_locks(cur, document_ids: list[int]) -> list[int]:
 
     Usado por ORS y simple_list. Retorna el set expandido de document_ids.
     """
-    ids = expand_document_ids_for_reissue(cur, document_ids)
+    ids, sources = _documents_and_sources(cur, document_ids)
     for doc_id in ids:
         key2 = int(doc_id) & 0x7FFFFFFF
         cur.execute(
             "SELECT pg_advisory_xact_lock(%s, %s)",
             (ADVISORY_LOCK_NS_DISPATCH_OC, key2),
         )
-    # Locks adicionales por source_document_id Bsale.
-    try:
+    for source_id in sources:
         cur.execute(
-            """
-            SELECT DISTINCT source_document_id
-            FROM distribuidora.documents
-            WHERE document_id = ANY(%s)
-              AND source_document_id IS NOT NULL
-            ORDER BY source_document_id
-            """,
-            (ids,),
+            "SELECT pg_advisory_xact_lock(%s, %s)",
+            (ADVISORY_LOCK_NS_DISPATCH_OC_SOURCE, source_id & 0x7FFFFFFF),
         )
-        for (source_id,) in cur.fetchall():
-            if source_id is None:
-                continue
-            key2 = int(source_id) & 0x7FFFFFFF
-            cur.execute(
-                "SELECT pg_advisory_xact_lock(%s, %s)",
-                (ADVISORY_LOCK_NS_DISPATCH_OC_SOURCE, key2),
-            )
-    except Exception:
-        pass
 
     if ids:
         cur.execute(
@@ -167,7 +159,10 @@ def find_blocking_oc_assignments(
         exclude_plan_id,
         exclude_plan_id,
     )
-    sql_active = """
+    # Una columna ausente equivale a una OC activa. Nunca hacer rollback de la
+    # transacción del llamador: se perderían los locks de OC y la escritura previa.
+    cur.execute(
+        """
         SELECT
             dpo.oc_document_id,
             p.id AS dispatch_plan_id,
@@ -182,34 +177,11 @@ def find_blocking_oc_assignments(
         WHERE dpo.oc_document_id = ANY(%s)
           AND p.status = ANY(%s)
           AND (%s::bigint IS NULL OR p.id <> %s::bigint)
-          AND dpo.excluded_at IS NULL
+          AND (to_jsonb(dpo)->>'excluded_at') IS NULL
         ORDER BY dpo.oc_document_id, p.id DESC
-        """
-    sql_legacy = """
-        SELECT
-            dpo.oc_document_id,
-            p.id AS dispatch_plan_id,
-            p.planning_code,
-            p.status,
-            p.planning_date,
-            p.truck_id,
-            p.plan_session_id,
-            'plan_status'::text AS block_reason
-        FROM distribuidora.dispatch_plan_orders dpo
-        INNER JOIN distribuidora.dispatch_plan p ON p.id = dpo.dispatch_plan_id
-        WHERE dpo.oc_document_id = ANY(%s)
-          AND p.status = ANY(%s)
-          AND (%s::bigint IS NULL OR p.id <> %s::bigint)
-        ORDER BY dpo.oc_document_id, p.id DESC
-        """
-    try:
-        cur.execute(sql_active, params)
-    except Exception:
-        try:
-            cur.connection.rollback()
-        except Exception:
-            pass
-        cur.execute(sql_legacy, params)
+        """,
+        params,
+    )
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row)) for row in cur.fetchall()]
 
@@ -227,42 +199,44 @@ def find_delivery_evidence(
     ids = _unique_ids(document_ids)
     if not ids:
         return []
-    try:
-        cur.execute(
-            """
-            SELECT
-                e.oc_document_id,
-                e.dispatch_plan_id,
-                p.planning_code,
-                p.status,
-                e.action,
-                e.payload->>'status' AS delivery_status,
-                'delivery_event'::text AS block_reason
-            FROM distribuidora.dispatch_plan_order_events e
-            INNER JOIN distribuidora.dispatch_plan p ON p.id = e.dispatch_plan_id
-            WHERE e.action = %s
-              AND lower(COALESCE(e.payload->>'status', '')) = 'delivered'
-              AND (
-                    e.oc_document_id = ANY(%s)
-                    OR e.dispatch_plan_id IN (
-                        SELECT dpo.dispatch_plan_id
-                        FROM distribuidora.dispatch_plan_orders dpo
-                        WHERE dpo.oc_document_id = ANY(%s)
-                    )
-              )
-              AND (%s::bigint IS NULL OR e.dispatch_plan_id <> %s::bigint)
-            ORDER BY e.id DESC
-            """,
-            (
-                DELIVERY_EVENT_ACTION,
-                ids,
-                ids,
-                exclude_plan_id,
-                exclude_plan_id,
-            ),
-        )
-    except Exception:
+    # Compatibilidad anterior a la migración 037. Si la consulta falla por
+    # otro motivo, propagar el error en vez de asumir que no hubo entregas.
+    cur.execute("SELECT to_regclass('distribuidora.dispatch_plan_order_events') IS NOT NULL")
+    if not cur.fetchone()[0]:
         return []
+    cur.execute(
+        """
+        SELECT
+            e.oc_document_id,
+            e.dispatch_plan_id,
+            p.planning_code,
+            p.status,
+            e.action,
+            e.payload->>'status' AS delivery_status,
+            'delivery_event'::text AS block_reason
+        FROM distribuidora.dispatch_plan_order_events e
+        INNER JOIN distribuidora.dispatch_plan p ON p.id = e.dispatch_plan_id
+        WHERE e.action = %s
+          AND lower(COALESCE(e.payload->>'status', '')) = 'delivered'
+          AND (
+                e.oc_document_id = ANY(%s)
+                OR e.dispatch_plan_id IN (
+                    SELECT dpo.dispatch_plan_id
+                    FROM distribuidora.dispatch_plan_orders dpo
+                    WHERE dpo.oc_document_id = ANY(%s)
+                )
+          )
+          AND (%s::bigint IS NULL OR e.dispatch_plan_id <> %s::bigint)
+        ORDER BY e.id DESC
+        """,
+        (
+            DELIVERY_EVENT_ACTION,
+            ids,
+            ids,
+            exclude_plan_id,
+            exclude_plan_id,
+        ),
+    )
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row)) for row in cur.fetchall()]
 

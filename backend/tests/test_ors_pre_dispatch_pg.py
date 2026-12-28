@@ -107,12 +107,13 @@ def db(monkeypatch):
             cur.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
 
 
-def _confirm(uid, doc=901, *, session_id=None):
+def _confirm(uid, doc=901, *, session_id=None, assistant_count=None):
     body = api.ConfirmDispatchPlanBody(
         plan_session_id=session_id or f"sesion-ors-{doc}", truck_id=2, route_name="Sur",
         planning_date=date(2026, 12, 23), driver_user_id=uid,
         driver_count=1, diesel_price_per_liter=1600,
         orders=[{"oc_document_id": doc, "client_id": 333, "oc_total_amount": 15000}],
+        **({"assistant_count": assistant_count} if assistant_count is not None else {}),
     )
     return api.confirm_plan(body, _ops={"id": 5, "role": "gerencia"})
 
@@ -154,6 +155,23 @@ def test_ors_visible_to_selected_driver_before_picking(db, monkeypatch):
     assert drivers.list_plans_for_driver_user(11) == []
     second = _confirm(10, 902)
     assert [p["id"] for p in second["same_day_conflicts"]] == [plan["id"]]
+
+
+@pytest.mark.parametrize("reported, expected", [(None, (0, False)), (0, (0, True)), (2, (2, True))])
+def test_ors_distinguishes_explicit_zero_from_missing_before_picking(db, monkeypatch, reported, expected):
+    visible = []
+
+    def read_for_picking(plan_id):
+        with closing(db()) as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT assistant_count, peonetas_recorded FROM distribuidora.dispatch_plan WHERE id=%s",
+                (plan_id,),
+            )
+            visible.append(cur.fetchone())
+
+    monkeypatch.setattr(plans, "_try_auto_generate_picking_snapshot", read_for_picking)
+    _confirm(10, assistant_count=reported)
+    assert visible == [expected]
 
 
 def test_wrong_office_rejects_entire_dispatch(db):

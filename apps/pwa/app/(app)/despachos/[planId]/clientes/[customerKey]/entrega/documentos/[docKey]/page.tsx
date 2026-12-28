@@ -87,7 +87,7 @@ function validateLine(ln: LineDraft): string | null {
   if (ln.delivered < ln.planned && !ln.reason) {
     return "Motivo obligatorio para faltantes"
   }
-  if (ln.delivered < ln.planned && ln.reason === "other" && !ln.note.trim()) {
+  if (ln.delivered < ln.planned && ln.reason === "other" && !ln.note?.trim()) {
     return "Observación obligatoria cuando el motivo es Otro"
   }
   return null
@@ -199,7 +199,7 @@ export default function EntregaDocumentoDetallePage() {
             delivered_units: ln.delivered,
             undelivered_reason: ln.delivered < ln.planned ? ln.reason : null,
             undelivered_note:
-              ln.delivered < ln.planned && ln.note.trim() ? ln.note.trim() : null,
+              ln.delivered < ln.planned ? ln.note?.trim() || null : null,
           },
         ],
       })) as {

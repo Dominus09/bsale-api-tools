@@ -255,3 +255,53 @@ def test_tables_ready_realdict_and_tuple(db):
     cur_d = db.cursor(cursor_factory=RealDictCursor)
     assert loc_repo.tables_ready(cur_d) is True
     cur_d.close()
+
+
+def test_active_orders_keep_zero_and_flag_multiple_destinations(db, monkeypatch):
+    # El esquema anterior a 062 sigue funcionando en los casos de prueba previos.
+    monkeypatch.setattr(map_svc.dispatch_plan_repo, "_EXCLUDE_COLS_READY", None)
+    with db.cursor() as cur:
+        cur.execute("ALTER TABLE distribuidora.dispatch_plan_orders ADD COLUMN excluded_at TIMESTAMPTZ")
+        cur.execute("UPDATE distribuidora.dispatch_plan_orders SET excluded_at=NOW() WHERE oc_document_id=1002")
+        cur.execute("""
+            INSERT INTO distribuidora.dispatch_plan_orders
+                (dispatch_plan_id, oc_document_id, oc_number, route_order, client_id, client_name, address, city)
+            VALUES
+                (82, 1003, 70003, 0, 2244, 'Cliente A', 'Calle 3', 'Ancud'),
+                (82, 1004, 70004, 2, 2246, 'Cliente A', 'Calle 1', 'Ancud')
+        """)
+    db.commit()
+    data = map_svc.get_delivery_map(82)
+    assert data["summary"]["orders"] == 3
+    first, second = data["stops"]
+    assert first["customer_key"] == "id:2244" and second["customer_key"] == "id:2246"
+    assert first["multiple_addresses"] is True
+    assert second["multiple_addresses"] is False
+    assert first["documents"] == ["70003", "70001"]
+
+
+def test_driver_geometry_requires_valid_plan(db, monkeypatch):
+    from backend.services.distribuidora import dispatch_plan_pwa_driver_read_service as read
+
+    monkeypatch.setattr(read, "get_connection", _connect)
+    with db.cursor() as cur:
+        cur.execute("""
+            ALTER TABLE distribuidora.dispatch_plan
+            ADD COLUMN invalidated_at TIMESTAMPTZ, ADD COLUMN route_geometry JSONB
+        """)
+        cur.execute("""
+            UPDATE distribuidora.dispatch_plan SET status='dispatched', route_geometry =
+                '{"type":"LineString","coordinates":[[-73,-41],[-73.2,-41.2]]}'::jsonb WHERE id=82
+        """)
+    db.commit()
+    assert read._planned_route(82)["type"] == "LineString"
+    for change in (
+        "needs_recalculation=true",
+        "needs_recalculation=false, invalidated_at=NOW()",
+        "invalidated_at=NULL, ors_metrics_calculated=false",
+        "ors_metrics_calculated=true, status='cancelled'",
+    ):
+        with db.cursor() as cur:
+            cur.execute(f"UPDATE distribuidora.dispatch_plan SET {change} WHERE id=82")
+        db.commit()
+        assert read._planned_route(82) is None

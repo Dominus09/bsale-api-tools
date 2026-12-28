@@ -11,6 +11,7 @@ import {
   type RouteProgress,
 } from "@/lib/api"
 import { setActivePlanId } from "@/lib/active-plan"
+import { useRouteRecords } from "@/lib/use-route-records"
 import { getSessionUserId } from "@/lib/auth"
 import { moneyCLP } from "@/lib/delivery-flow"
 import { formatDate, statusLabel } from "@/lib/format"
@@ -21,11 +22,15 @@ import { isLikelyOfflineError } from "@/lib/offline-store"
 export default function DespachoDetailPage() {
   const params = useParams()
   const planId = Number(params.planId)
+  const { local, revision } = useRouteRecords(planId)
   const [plan, setPlan] = useState<DriverDespacho | null>(null)
   const [progress, setProgress] = useState<RouteProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    setPlan(null)
+    setProgress(null)
+    setError(null)
     if (!Number.isFinite(planId) || planId < 1) {
       setError("Identificador de despacho inválido")
       return
@@ -69,23 +74,26 @@ export default function DespachoDetailPage() {
         setProgress(data.progress || null)
         setError(null)
       } catch (err) {
-        if (cancelled || hasLocal) return
+        if (cancelled) return
+        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+          setPlan(null)
+          setProgress(null)
+          setError("Este despacho ya no está disponible para tu cuenta.")
+          return
+        }
+        if (hasLocal) return
         if (isLikelyOfflineError(err) || isDeviceOffline()) {
           await loadFromOffline()
           return
         }
-        if (err instanceof ApiError && (err.status === 404 || err.status === 403)) {
-          setError("Despacho no encontrado o no autorizado para tu usuario.")
-        } else {
-          setError(err instanceof ApiError ? err.message : "Error al cargar")
-        }
+        setError(err instanceof ApiError ? err.message : "Error al cargar")
       }
     }
     void load()
     return () => {
       cancelled = true
     }
-  }, [planId])
+  }, [planId, revision])
 
   if (error) {
     return <div className="banner banner-error">{error}</div>
@@ -101,7 +109,7 @@ export default function DespachoDetailPage() {
   const clients =
     typeof plan.client_count === "number" ? plan.client_count : null
   const nextKey = progress?.next_customer?.customer_key
-  const nextHref = nextKey
+  const nextHref = nextKey && !local.has(nextKey)
     ? `/despachos/${planId}/clientes/${encodeURIComponent(nextKey)}`
     : null
 
@@ -148,6 +156,24 @@ export default function DespachoDetailPage() {
           <span>{plan.truck_plate || "—"}</span>
         </div>
       </div>
+
+      {plan.departure && (
+        <section className="card" aria-label="Control de salida">
+          <div className="meta-row">
+            <strong>Antes de salir</strong>
+            <span className="muted">{plan.departure.version ? "Picking v" + plan.departure.version : "Sin picking"}</span>
+          </div>
+          <p className="driver-small-note">
+            {plan.driver_name || "Chofer asignado"} · {plan.departure.helpers.join(", ") ||
+              (plan.departure.assistant_count === 0 ? "Sin peonetas" : "Peonetas por confirmar")}
+          </p>
+          {plan.departure.alerts.length > 0 && (
+            <ul style={{ color: "var(--warn)", fontSize: 14, paddingLeft: 18, marginBottom: 0 }}>
+              {plan.departure.alerts.map(note => <li key={note}>{note}</li>)}
+            </ul>
+          )}
+        </section>
+      )}
 
       <RouteProgressCard progress={progress} nextHref={nextHref} />
 

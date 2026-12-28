@@ -120,47 +120,51 @@ def fetch_picking_header(plan_id: int) -> dict[str, Any]:
     conn = get_connection()
     try:
         cur = conn.cursor()
-        plan = repo.get_plan_by_id(cur, plan_id)
-        if not plan:
-            raise ValueError("Plan no encontrado")
-        cur.execute(
-            """
-            SELECT STRING_AGG(x.city, ', ' ORDER BY x.min_ord) AS communes
-            FROM (
-                SELECT NULLIF(BTRIM(o.city), '') AS city,
-                       MIN(o.route_order) AS min_ord
-                FROM distribuidora.dispatch_plan_orders o
-                WHERE o.dispatch_plan_id = %s
-                  AND NULLIF(BTRIM(o.city), '') IS NOT NULL
-                GROUP BY NULLIF(BTRIM(o.city), '')
-            ) x
-            """,
-            (plan_id,),
-        )
-        communes_row = cur.fetchone()
-        communes = (communes_row[0] if communes_row else None) or ""
-
-        driver_name, assistant_names, frozen = _crew_from_frozen_plan(plan)
-        sello = ""
-        if not frozen:
-            truck_key = (plan.get("truck_name") or plan.get("route_name") or "").strip()
-            driver_name, assistant_names, sello = resolve_crew_from_route_summary(
-                cur,
-                planning_date=plan.get("planning_date"),
-                truck_key=truck_key,
-            )
-        else:
-            truck_key = (plan.get("truck_name") or plan.get("route_name") or "").strip()
-            _, _, sello = resolve_crew_from_route_summary(
-                cur,
-                planning_date=plan.get("planning_date"),
-                truck_key=truck_key,
-            )
-        cur.close()
+        with cur:
+            return load_picking_header(cur, plan_id)
     finally:
         conn.close()
 
-    return build_picking_header_dict(
+
+def load_picking_header(cur, plan_id: int) -> dict[str, Any]:
+    """Carga con la misma instantánea usada para clientes y productos."""
+    plan = repo.get_plan_by_id(cur, plan_id)
+    if not plan:
+        raise ValueError("Plan no encontrado")
+    cur.execute(
+        """
+        SELECT STRING_AGG(x.city, ', ' ORDER BY x.min_ord) AS communes
+        FROM (
+            SELECT NULLIF(BTRIM(o.city), '') AS city,
+                   MIN(o.route_order) AS min_ord
+            FROM distribuidora.dispatch_plan_orders o
+            WHERE o.dispatch_plan_id = %s AND o.excluded_at IS NULL
+              AND NULLIF(BTRIM(o.city), '') IS NOT NULL
+            GROUP BY NULLIF(BTRIM(o.city), '')
+        ) x
+        """,
+        (plan_id,),
+    )
+    communes_row = cur.fetchone()
+    communes = (communes_row[0] if communes_row else None) or ""
+
+    driver_name, assistant_names, frozen = _crew_from_frozen_plan(plan)
+    sello = ""
+    if not frozen:
+        truck_key = (plan.get("truck_name") or plan.get("route_name") or "").strip()
+        driver_name, assistant_names, sello = resolve_crew_from_route_summary(
+            cur,
+            planning_date=plan.get("planning_date"),
+            truck_key=truck_key,
+        )
+    else:
+        truck_key = (plan.get("truck_name") or plan.get("route_name") or "").strip()
+        _, _, sello = resolve_crew_from_route_summary(
+            cur,
+            planning_date=plan.get("planning_date"),
+            truck_key=truck_key,
+        )
+    header = build_picking_header_dict(
         plan,
         plan_id=plan_id,
         communes=communes,
@@ -168,6 +172,26 @@ def fetch_picking_header(plan_id: int) -> dict[str, Any]:
         driver_name=driver_name,
         assistant_names=assistant_names,
     )
+    if plan.get("driver_user_id"):
+        header.update(current_picking_crew(cur, plan))
+    return header
+
+
+def current_picking_crew(cur, plan: dict[str, Any]) -> dict[str, Any]:
+    """La tripulación puede cambiar sin regenerar las líneas de la carga."""
+    from backend.services.distribuidora.dispatch_plan_driver_service import current_helper_names
+
+    plan_id = int(plan["id"])
+    driver, assistants, _ = _crew_from_frozen_plan(plan)
+    if plan.get("driver_user_id"):
+        assistants = current_helper_names(cur, plan_id)
+    labels = build_picking_header_dict(
+        plan, plan_id=plan_id, driver_name=driver, assistant_names=assistants
+    )
+    return {k: labels[k] for k in (
+        "driver_name", "driver_label", "assistant_names", "assistant_label",
+        "assistant_count", "peonetas_recorded",
+    )}
 
 
 def normalize_client_stop(raw: dict[str, Any]) -> dict[str, Any]:
@@ -190,15 +214,17 @@ def normalize_client_stop(raw: dict[str, Any]) -> dict[str, Any]:
         "lat": raw.get("lat"),
         "lng": raw.get("lng"),
         "city": raw.get("city") or "",
+        "client_id": raw.get("client_id"),
         "client_name": raw.get("client_name") or "",
         "fantasy_name": raw.get("fantasy_name") or raw.get("client_name") or "",
         "address": raw.get("address") or "",
         "phone": raw.get("phone") or "",
         "document_number": raw.get("related_document_number"),
-        "document_type": raw.get("related_document_type_label") or "",
+        "document_type": raw.get("related_document_type_label") or raw.get("tipo_documento_a_generar") or "",
         "payment_method": raw.get("forma_pago") or "",
         "seller_name": raw.get("seller_name") or "",
         "observations": raw.get("observaciones") or "",
+        "delivery_notes": raw.get("delivery_notes") or "",
         "document_total": raw.get("document_total"),
         "related_document_id": raw.get("related_document_id"),
         "relation_source": rel or None,
@@ -326,7 +352,7 @@ def build_picking_client_excel(
             ),
             "Formato de pago": c.get("payment_method"),
             "Nombre de fantasía": c.get("fantasy_name"),
-            "OBS": c.get("observations"),
+            "OBS": c.get("observations") or c.get("delivery_notes"),
             "Vendedor": c.get("seller_name"),
             "Total": c.get("document_total"),
         }
@@ -349,6 +375,7 @@ def build_picking_client_excel(
             "forma_pago": c.get("payment_method"),
             "vendedor": c.get("seller_name"),
             "observaciones": c.get("observations"),
+            "notas_entrega": c.get("delivery_notes"),
             "lat": c.get("lat"),
             "lng": c.get("lng"),
             "total_documento": c.get("document_total"),

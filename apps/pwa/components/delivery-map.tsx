@@ -1,8 +1,9 @@
 "use client"
 
-import Link from "next/link"
+import { AppLink as Link } from "@/components/app-link"
+import { stopLabel } from "@/lib/driver-route"
 import { useCallback, useEffect, useRef, useState } from "react"
-import type { DriverMapMarker } from "@/lib/api"
+import type { DriverMapMarker, DriverRoad } from "@/lib/api"
 import {
   classifyMapFailure,
   classifyMapInitError,
@@ -13,6 +14,7 @@ import { mapMarkerClass, resolveSemaphore } from "@/lib/semaphore"
 
 type Props = {
   markers: DriverMapMarker[]
+  route?: DriverRoad | null
   userLocation?: { lat: number; lng: number; accuracy?: number | null } | null
   onSelect?: (customerKey: string) => void
   selectedKey?: string | null
@@ -23,15 +25,9 @@ const STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
 const WORKER_URL = "/maplibre-gl-worker.mjs"
 const LOAD_TIMEOUT_MS = 20000
 
-function stopNumber(m: DriverMapMarker, index: number): number {
-  if (typeof m.route_order === "number" && Number.isFinite(m.route_order) && m.route_order > 0) {
-    return Math.trunc(m.route_order)
-  }
-  return index + 1
-}
-
 export function DeliveryMap({
   markers,
+  route,
   userLocation,
   onSelect,
   selectedKey,
@@ -39,6 +35,7 @@ export function DeliveryMap({
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<import("maplibre-gl").Map | null>(null)
+  const fitRouteRef = useRef<(() => void) | null>(null)
   const markerRefs = useRef<import("maplibre-gl").Marker[]>([])
   const userMarkerRef = useRef<import("maplibre-gl").Marker | null>(null)
   const MarkerCtorRef = useRef<typeof import("maplibre-gl").Marker | null>(null)
@@ -61,6 +58,7 @@ export function DeliveryMap({
   }, [])
 
   useEffect(() => {
+    setBooting(true)
     let cancelled = false
     let map: import("maplibre-gl").Map | null = null
     let timeoutId: ReturnType<typeof setTimeout> | null = null
@@ -68,7 +66,7 @@ export function DeliveryMap({
     markerRefs.current = []
     userMarkerRef.current = null
 
-    const onError = (e: { error?: Error; sourceId?: string }) => {
+    const onError = (e: { error?: unknown; sourceId?: string }) => {
       if (cancelled) return
       const classified = classifyMapFailure(e?.error || e, {
         styleLoaded: styleLoadedRef.current,
@@ -141,7 +139,24 @@ export function DeliveryMap({
           const bounds = new LngLatBounds()
           let hasBound = false
 
-          markers.forEach((m, index) => {
+          if (route?.type === "LineString" && route.coordinates.length >= 2) {
+            map.addSource("planned-road", {
+              type: "geojson",
+              data: {
+                type: "Feature", properties: {},
+                geometry: { type: "LineString", coordinates: route.coordinates },
+              },
+            })
+            map.addLayer({
+              id: "planned-road", source: "planned-road", type: "line",
+              layout: { "line-cap": "round", "line-join": "round" },
+              paint: { "line-color": "#5ac8fa", "line-width": 4, "line-opacity": 0.85 },
+            })
+            for (const point of route.coordinates) bounds.extend(point)
+            hasBound = true
+          }
+
+          markers.forEach((m) => {
             const el = document.createElement("button")
             el.type = "button"
             const sem = resolveSemaphore({
@@ -151,10 +166,10 @@ export function DeliveryMap({
               attentionLabel: m.attention_label_es,
             })
             el.className = `${mapMarkerClass(sem.color)} ${sem.cssClass}`
-            el.textContent = String(stopNumber(m, index))
+            el.textContent = String(stopLabel(m) ?? "•")
             el.setAttribute(
               "aria-label",
-              `${m.client_name || "Cliente"} · ${sem.labelEs}`,
+              `${stopLabel(m) ? "Parada " + stopLabel(m) + " · " : ""}${m.client_name || "Cliente"} · ${sem.labelEs}`,
             )
             el.addEventListener("click", (ev) => {
               ev.stopPropagation()
@@ -173,15 +188,18 @@ export function DeliveryMap({
             userMarkerRef.current = new Marker({ element: el })
               .setLngLat([userLocation.lng, userLocation.lat])
               .addTo(map!)
-            bounds.extend([userLocation.lng, userLocation.lat])
-            hasBound = true
           }
 
-          if (hasBound && markers.length > 1) {
-            map.fitBounds(bounds, { padding: 56, maxZoom: 14 })
-          } else if (markers.length === 1) {
-            map.setCenter([markers[0].longitude, markers[0].latitude])
-            map.setZoom(13)
+          // Reservar la ficha superpuesta para que no tape paradas de la ruta.
+          fitRouteRef.current = () => {
+            const canvas = containerRef.current
+            if (!hasBound || !canvas || !map || cancelled) return
+            const sheet = canvas.closest(".map-stage")?.querySelector<HTMLElement>(".map-sheet")
+            const bottom = Math.min(canvas.clientHeight * 0.65, (sheet?.offsetHeight || 0) + 36)
+            map.fitBounds(bounds, {
+              padding: { top: 58, right: 42, bottom, left: 42 },
+              maxZoom: markers.length === 1 ? 13 : 14, duration: 0,
+            })
           }
         })
       } catch (err) {
@@ -231,10 +249,11 @@ export function DeliveryMap({
         }
       }
       mapRef.current = null
+      fitRouteRef.current = null
     }
     // Solo remount por markers / retry; GPS se actualiza aparte.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [markers, retryToken])
+  }, [markers, route, retryToken])
 
   useEffect(() => {
     const map = mapRef.current
@@ -261,7 +280,7 @@ export function DeliveryMap({
     userMarkerRef.current = new Marker({ element: el })
       .setLngLat([userLocation.lng, userLocation.lat])
       .addTo(map)
-  }, [userLocation])
+  }, [userLocation, booting])
 
   useEffect(() => {
     // Resaltar pin seleccionado sin recrear el mapa.
@@ -271,7 +290,21 @@ export function DeliveryMap({
       const key = markers[i]?.customer_key
       el.classList.toggle("is-selected", Boolean(key && key === selectedKey))
     })
-  }, [selectedKey, markers])
+    const target = markers.find(m => m.customer_key === selectedKey)
+    if (booting || !styleLoadedRef.current) return
+    if (!target) {
+      fitRouteRef.current?.()
+      return
+    }
+    if (mapRef.current) {
+      mapRef.current.easeTo({
+        center: [target.longitude, target.latitude],
+        zoom: Math.max(14, mapRef.current.getZoom()),
+        offset: [0, -(containerRef.current?.clientHeight || 0) * 0.19],
+        duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450,
+      })
+    }
+  }, [selectedKey, markers, booting])
 
   return (
     <div className="stack-gap">

@@ -57,6 +57,7 @@ from backend.services.distribuidora.oc_document_chain_resolver import (
     resolve_operational_statuses_batch,
 )
 from backend.services.distribuidora.oc_operational_status import (
+    BILLING_INVOICED_FULL_CN,
     FULFILL_EXCLUDED_CANCELLED,
     FULFILL_EXCLUDED_PREEXISTING,
     FULFILL_EXCLUDED_STATUSES,
@@ -66,7 +67,8 @@ from backend.utils.dispatch_plan_picking import (
     build_picking_client_excel,
     build_picking_product_excel,
     fetch_picking_header,
-    inv_status_sql_filter,
+    current_picking_crew,
+    load_picking_header,
     normalize_client_stop,
     normalize_product_row,
     picking_warnings_from_stops,
@@ -96,12 +98,10 @@ from backend.utils.picking_sql import (
     BARCODE_EXPR,
     BSALE_PRODUCT_JOIN,
     CAJAS_AGG_EXPR,
-    CAJAS_LINE_EXPR,
     PM_JOIN,
     PM_TIPO_PRODUCTO_EXPR,
     PRODUCTO_EXPR,
     VARIANTE_EXPR,
-    VARIANTS_JOIN,
 )
 from backend.utils.plan_detail_debug import log_plan_detail_debug, plan_detail_step
 
@@ -442,7 +442,7 @@ def confirm_dispatch_plan(
     route_name: str,
     planning_name: str | None = None,
     driver_count: int,
-    assistant_count: int,
+    assistant_count: int | None,
     driver_cost_clp: int,
     assistant_cost_clp: int,
     diesel_price_per_liter: float | None,
@@ -593,7 +593,7 @@ def confirm_dispatch_plan(
             "assistant_names": ", ".join(crew_assistants) if crew_assistants else None,
             "status": "planned",
             "driver_count": max(0, int(driver_count)),
-            "assistant_count": max(0, int(assistant_count)),
+            "assistant_count": max(0, int(assistant_count)) if assistant_count is not None else 0,
             "driver_cost_clp": int(driver_cost_clp) if metrics_ok else 0,
             "assistant_cost_clp": int(assistant_cost_clp) if metrics_ok else 0,
             "diesel_price_per_liter": (
@@ -634,6 +634,11 @@ def confirm_dispatch_plan(
         repo.insert_plan_orders(cur, plan_id, frozen_orders)
         repo.insert_plan_stop_snapshots(cur, plan_id, stops)
         if origin == "ors":
+            if assistant_count is not None:
+                from backend.services.distribuidora.peonetas import mark_peonetas_recorded
+
+                # Guardar también un cero informado, antes del commit y del picking automático.
+                mark_peonetas_recorded(cur, plan_id=plan_id, assistant_count=assistant_count)
             conflicts = driver_svc.record_ors_driver_assignment(
                 cur,
                 plan_id=plan_id,
@@ -1019,7 +1024,7 @@ def _try_auto_generate_picking_snapshot(plan_id: int) -> None:
     if existing:
         return
     result = generate_plan_picking(
-        plan_id, validate=True, include_probable=False
+        plan_id, validate=True, include_probable=False, only_if_absent=True
     )
     if result.get("ready"):
         logger.info(
@@ -1636,6 +1641,8 @@ def _load_invoiced_rows_with_fallback(
     full_view_error: str | None = None
     exc_full: Exception | None = None
 
+    if conn is None:
+        cur.execute("SAVEPOINT picking_full_view")
     t0 = log_repo_start(plan_id, "repo.list_invoiced_documents")
     try:
         rows = repo.list_invoiced_documents(cur, plan_id)
@@ -1656,7 +1663,10 @@ def _load_invoiced_rows_with_fallback(
             full_view_error,
             exc_info=e,
         )
-        _invoicing_connection_rollback(conn, plan_id=plan_id, label="after_full_view_failed")
+        if conn is None:
+            cur.execute("ROLLBACK TO SAVEPOINT picking_full_view")
+        else:
+            _invoicing_connection_rollback(conn, plan_id=plan_id, label="after_full_view_failed")
 
     t1 = log_repo_start(plan_id, "repo.list_invoiced_documents_lite")
     try:
@@ -1670,7 +1680,8 @@ def _load_invoiced_rows_with_fallback(
             t1,
             error=_format_invoicing_exc(exc_lite),
         )
-        _invoicing_connection_rollback(conn, plan_id=plan_id, label="after_lite_failed")
+        if conn is not None:
+            _invoicing_connection_rollback(conn, plan_id=plan_id, label="after_lite_failed")
         raise InvoicingDocumentsUnavailable(
             full_view_error or _format_invoicing_exc(exc_lite),
             exc_lite,
@@ -1681,6 +1692,7 @@ def get_invoiced_documents(
     plan_id: int,
     *,
     stage_run: DashboardStageRun | None = None,
+    _picking_cursor: Any | None = None,
 ) -> dict[str, Any]:
     """Facturación vinculada (alias operacional: /facturacion)."""
     endpoint = "GET /dispatch-plans/{id}/invoiced-documents"
@@ -1751,6 +1763,8 @@ def get_invoiced_documents(
                     in_plan=True,
                 )
         except Exception as exc:
+            if conn is None:
+                raise
             logger.warning(
                 "[OC_OPERATIONAL] plan_id=%s enrich failed: %s", plan_id, exc
             )
@@ -1762,6 +1776,9 @@ def get_invoiced_documents(
             extra_warnings=extra,
             operational_by_oc=operational_by_oc or None,
         )
+
+    if _picking_cursor is not None:
+        return _fetch(_picking_cursor, None)
 
     def _empty_from_invoicing_failure(
         orders: list[dict[str, Any]],
@@ -1968,179 +1985,66 @@ def build_billing_excel_bytes(plan_id: int) -> tuple[bytes, str]:
     return buf.getvalue(), fname
 
 
-def _picking_doc_id_expr() -> str:
-    return """
-        COALESCE(
-            inv.related_document_id,
-            CASE WHEN inv.status = 'probable' THEN inv.probable_document_id END
-        )
-    """
+# La vista de facturación puede no conocer todavía el vínculo indirecto que
+# resolvió la cadena operacional. No resolver por segunda vez con otros criterios.
+_PICKING_CLIENTS = """
+    SELECT o.route_order, o.oc_document_id, o.lat, o.lng, o.client_id, o.client_name,
+           o.fantasy_name, o.address, o.city, NULLIF(BTRIM(cl.phone), '') AS phone,
+           d.document_id AS related_document_id, d.number AS related_document_number,
+           COALESCE(NULLIF(BTRIM(d.document_type_name), ''),
+                    CASE d.document_type_id WHEN 1 THEN 'Boleta' WHEN 6 THEN 'Factura' END)
+                    AS related_document_type_label,
+           COALESCE(NULLIF(BTRIM(pay.forma_pago), ''), o.payment_method) AS forma_pago,
+           COALESCE(NULLIF(BTRIM(pay.tipo_documento_a_generar), ''), o.document_type_to_generate)
+                    AS tipo_documento_a_generar,
+           NULLIF(BTRIM(pay.observaciones), '') AS observaciones,
+           NULLIF(BTRIM(d.tracking_number), '') AS delivery_notes,
+           COALESCE(NULLIF(BTRIM(d.seller_name), ''), o.seller_name) AS seller_name,
+           d.total_amount AS document_total
+      FROM distribuidora.dispatch_plan_orders o
+      JOIN distribuidora.documents oc ON oc.document_id=o.oc_document_id
+      JOIN unnest(%s::bigint[], %s::bigint[]) AS link(oid, did) ON link.oid=o.oc_document_id
+      JOIN distribuidora.documents d ON d.document_id=link.did
+           AND d.company_id=oc.company_id AND d.office_id=oc.office_id
+           AND d.state=0 AND d.number>0
+      LEFT JOIN distribuidora.v_orders_purchase pay ON pay.document_id=o.oc_document_id
+      LEFT JOIN bsale.clients cl ON cl.company_id=oc.company_id AND cl.bsale_id=o.client_id
+     WHERE o.dispatch_plan_id=%s AND o.excluded_at IS NULL AND oc.state=0
+     ORDER BY o.route_order, o.oc_document_id
+"""
+
+# Una línea de factura se contabiliza una vez. Si existe variant_id prevalece
+# frente a coincidencias de código de otra variante. SKU ambiguo sin ID se
+# conserva sin factor, en vez de escoger una conversión arbitraria.
+_PICKING_PRODUCTS = f"""
+    SELECT COALESCE(NULLIF(BTRIM(t.name), ''), 'Centro de despacho') AS sucursal_bodega,
+           MAX(pm.id) AS product_id, dd.variant_id, {PM_TIPO_PRODUCTO_EXPR} AS tipo_producto,
+           {PRODUCTO_EXPR} AS producto, {VARIANTE_EXPR} AS variante,
+           {BARCODE_EXPR} AS codigo_barras, SUM(dd.quantity) AS unidades,
+           {CAJAS_AGG_EXPR} AS cajas, MAX(v.units_per_box) AS units_per_box,
+           COALESCE(MAX(v.units_per_box),0)<=0 AS sin_unidad_caja,
+           SUM(dd.total_amount) AS total_monto
+      FROM distribuidora.document_details dd
+      JOIN distribuidora.dispatch_plan dp ON dp.id=%s
+      LEFT JOIN distribuidora.trucks t ON t.id=dp.truck_id
+      LEFT JOIN bsale.variants v ON v.company_id=3 AND v.bsale_id=COALESCE(
+          dd.variant_id, (
+            SELECT MIN(x.bsale_id) FROM bsale.variants x
+             WHERE x.company_id=3 AND NULLIF(BTRIM(dd.variant_code),'') IN (BTRIM(x.bar_code),BTRIM(x.code))
+             HAVING count(*)=1
+          ))
+      {BSALE_PRODUCT_JOIN}
+      {PM_JOIN}
+     WHERE dd.document_id=ANY(%s)
+     GROUP BY 1, 3, 4, 5, 6, 7
+     ORDER BY tipo_producto, producto, codigo_barras NULLS LAST, dd.variant_id
+"""
 
 
-def _picking_client_sql_view(*, include_probable: bool) -> str:
-    status_filter = inv_status_sql_filter(include_probable=include_probable)
-    doc_id = _picking_doc_id_expr()
-    return f"""
-            SELECT
-                dpo.route_order,
-                dpo.oc_document_id,
-                dpo.lat,
-                dpo.lng,
-                dpo.client_id,
-                dpo.client_name,
-                dpo.fantasy_name,
-                dpo.address,
-                dpo.city,
-                NULLIF(BTRIM(cl.phone), '') AS phone,
-                {doc_id} AS related_document_id,
-                COALESCE(
-                    inv.related_document_number,
-                    inv.probable_document_number
-                ) AS related_document_number,
-                COALESCE(
-                    inv.related_document_type_label,
-                    inv.probable_document_type_label
-                ) AS related_document_type_label,
-                inv.relation_source,
-                inv.status AS invoicing_status,
-                inv.probable_score,
-                d_pay.forma_pago,
-                d_pay.tipo_documento_a_generar,
-                NULLIF(BTRIM(d_pay.observaciones), '') AS observaciones,
-                NULLIF(BTRIM(d.tracking_number), '') AS delivery_notes,
-                COALESCE(NULLIF(BTRIM(d.seller_name), ''), dpo.seller_name) AS seller_name,
-                d.total_amount AS document_total,
-                d.document_type_id
-            FROM distribuidora.dispatch_plan_orders dpo
-            INNER JOIN distribuidora.v_dispatch_plan_invoiced_documents inv
-                ON inv.dispatch_plan_id = dpo.dispatch_plan_id
-               AND inv.oc_document_id = dpo.oc_document_id
-               {status_filter}
-               AND {doc_id} IS NOT NULL
-            INNER JOIN distribuidora.v_documents_latest d
-                ON d.document_id = {doc_id}
-            LEFT JOIN distribuidora.v_orders_purchase d_pay
-                ON d_pay.document_id = dpo.oc_document_id
-            LEFT JOIN bsale.clients cl
-                ON cl.company_id = 3 AND cl.bsale_id = dpo.client_id
-            WHERE dpo.dispatch_plan_id = %s
-            ORDER BY dpo.route_order ASC, dpo.oc_document_id ASC
-            """
-
-_PICKING_CLIENT_SQL_LITE = """
-            SELECT
-                dpo.route_order,
-                dpo.oc_document_id,
-                dpo.lat,
-                dpo.lng,
-                dpo.client_id,
-                dpo.client_name,
-                dpo.fantasy_name,
-                dpo.address,
-                dpo.city,
-                NULLIF(BTRIM(cl.phone), '') AS phone,
-                st.invoicing_document_id AS related_document_id,
-                st.invoicing_number AS related_document_number,
-                CASE st.invoicing_document_type_id
-                    WHEN 1 THEN 'Boleta'
-                    WHEN 6 THEN 'Factura'
-                    ELSE NULL
-                END AS related_document_type_label,
-                'relateddetailid' AS relation_source,
-                'confirmed' AS invoicing_status,
-                NULL::numeric AS probable_score,
-                d_pay.forma_pago,
-                d_pay.tipo_documento_a_generar,
-                NULLIF(BTRIM(d_pay.observaciones), '') AS observaciones,
-                NULLIF(BTRIM(d.tracking_number), '') AS delivery_notes,
-                COALESCE(NULLIF(BTRIM(d.seller_name), ''), dpo.seller_name) AS seller_name,
-                d.total_amount AS document_total,
-                d.document_type_id
-            FROM distribuidora.dispatch_plan_orders dpo
-            INNER JOIN distribuidora.v_orders_purchase_status st
-                ON st.document_id = dpo.oc_document_id
-               AND COALESCE(st.is_invoiced, FALSE) = TRUE
-            INNER JOIN distribuidora.v_documents_latest d
-                ON d.document_id = st.invoicing_document_id
-            LEFT JOIN distribuidora.v_orders_purchase d_pay
-                ON d_pay.document_id = dpo.oc_document_id
-            LEFT JOIN bsale.clients cl
-                ON cl.company_id = 3 AND cl.bsale_id = dpo.client_id
-            WHERE dpo.dispatch_plan_id = %s
-            ORDER BY dpo.route_order ASC, dpo.oc_document_id ASC
-            """
-
-def _picking_product_sql_view(*, include_probable: bool) -> str:
-    status_filter = inv_status_sql_filter(include_probable=include_probable)
-    doc_id = _picking_doc_id_expr()
-    return f"""
-                SELECT
-                    COALESCE(NULLIF(BTRIM(t.name), ''), 'Centro de despacho') AS sucursal_bodega,
-                    MAX(pm.id) AS product_id,
-                    MAX(dd.variant_id) AS variant_id,
-                    {PM_TIPO_PRODUCTO_EXPR} AS tipo_producto,
-                    {PRODUCTO_EXPR} AS producto,
-                    {VARIANTE_EXPR} AS variante,
-                    {BARCODE_EXPR} AS codigo_barras,
-                    SUM(dd.quantity) AS unidades,
-                    {CAJAS_AGG_EXPR} AS cajas,
-                    MAX(v.units_per_box) AS units_per_box,
-                    (
-                        MAX(v.units_per_box) IS NULL OR MAX(v.units_per_box) <= 0
-                    ) AS sin_unidad_caja,
-                    SUM(dd.total_amount) AS total_monto
-                FROM distribuidora.dispatch_plan_orders dpo
-                INNER JOIN distribuidora.dispatch_plan dp
-                    ON dp.id = dpo.dispatch_plan_id
-                LEFT JOIN distribuidora.trucks t ON t.id = dp.truck_id
-                INNER JOIN distribuidora.v_dispatch_plan_invoiced_documents inv
-                    ON inv.dispatch_plan_id = dpo.dispatch_plan_id
-                   AND inv.oc_document_id = dpo.oc_document_id
-                   {status_filter}
-                   AND {doc_id} IS NOT NULL
-                INNER JOIN distribuidora.document_details dd
-                    ON dd.document_id = {doc_id}
-                {VARIANTS_JOIN}
-                {BSALE_PRODUCT_JOIN}
-                {PM_JOIN}
-                WHERE dpo.dispatch_plan_id = %s
-                GROUP BY
-                    COALESCE(NULLIF(BTRIM(t.name), ''), 'Centro de despacho'),
-                    {PM_TIPO_PRODUCTO_EXPR},
-                    {PRODUCTO_EXPR},
-                    {VARIANTE_EXPR},
-                    {BARCODE_EXPR}
-                ORDER BY tipo_producto, producto, codigo_barras NULLS LAST
-                """
-
-_PICKING_PRODUCT_SQL_LITE = f"""
-                SELECT
-                    MAX(pm.id) AS product_id,
-                    MAX(dd.variant_id) AS variant_id,
-                    {PM_TIPO_PRODUCTO_EXPR} AS tipo_producto,
-                    {PRODUCTO_EXPR} AS producto,
-                    {VARIANTE_EXPR} AS variante,
-                    {BARCODE_EXPR} AS codigo_barras,
-                    SUM(dd.quantity) AS unidades,
-                    {CAJAS_AGG_EXPR} AS cajas,
-                    SUM(dd.total_amount) AS total_monto
-                FROM distribuidora.dispatch_plan_orders dpo
-                INNER JOIN distribuidora.v_orders_purchase_status st
-                    ON st.document_id = dpo.oc_document_id
-                   AND COALESCE(st.is_invoiced, FALSE) = TRUE
-                INNER JOIN distribuidora.document_details dd
-                    ON dd.document_id = st.invoicing_document_id
-                {VARIANTS_JOIN}
-                {BSALE_PRODUCT_JOIN}
-                {PM_JOIN}
-                WHERE dpo.dispatch_plan_id = %s
-                GROUP BY
-                    {PM_TIPO_PRODUCTO_EXPR},
-                    {PRODUCTO_EXPR},
-                    {VARIANTE_EXPR},
-                    {BARCODE_EXPR}
-                ORDER BY tipo_producto, producto, codigo_barras NULLS LAST
-                """
+def _picking_products(cur, plan_id: int, docs: list[int]) -> list[dict[str, Any]]:
+    timed_execute(cur, _PICKING_PRODUCTS, (plan_id, docs), plan_id=plan_id, endpoint="compute-picking")
+    cols = [c[0] for c in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 def compute_picking_products_for_related_documents(
@@ -2149,109 +2053,31 @@ def compute_picking_products_for_related_documents(
     *,
     include_probable: bool = False,
 ) -> list[dict[str, Any]]:
-    """Consolidado producto filtrado por documentos asignados a un picking operacional."""
+    """Solo documentos del picking vigente y de las OC activas del plan."""
     if not related_document_ids:
         return []
-    try:
-        inv_check = get_invoiced_documents(plan_id)
-    except Exception:
-        inv_check = {"invoicing_source": "lite"}
-    use_lite = inv_check.get("invoicing_source") == "lite" and not include_probable
-    doc_filter = (
-        "AND st.invoicing_document_id = ANY(%s)"
-        if use_lite
-        else "AND inv.related_document_id = ANY(%s)"
-    )
-    if use_lite:
-        product_sql = f"""
-                SELECT
-                    MAX(pm.id) AS product_id,
-                    MAX(dd.variant_id) AS variant_id,
-                    {PM_TIPO_PRODUCTO_EXPR} AS tipo_producto,
-                    {PRODUCTO_EXPR} AS producto,
-                    {VARIANTE_EXPR} AS variante,
-                    {BARCODE_EXPR} AS codigo_barras,
-                    SUM(dd.quantity) AS unidades,
-                    {CAJAS_AGG_EXPR} AS cajas,
-                    SUM(dd.total_amount) AS total_monto
-                FROM distribuidora.dispatch_plan_orders dpo
-                INNER JOIN distribuidora.v_orders_purchase_status st
-                    ON st.document_id = dpo.oc_document_id
-                   AND COALESCE(st.is_invoiced, FALSE) = TRUE
-                   {doc_filter}
-                INNER JOIN distribuidora.document_details dd
-                    ON dd.document_id = st.invoicing_document_id
-                {VARIANTS_JOIN}
-                {BSALE_PRODUCT_JOIN}
-                {PM_JOIN}
-                WHERE dpo.dispatch_plan_id = %s
-                GROUP BY
-                    {PM_TIPO_PRODUCTO_EXPR},
-                    {PRODUCTO_EXPR},
-                    {VARIANTE_EXPR},
-                    {BARCODE_EXPR}
-                ORDER BY tipo_producto, producto, codigo_barras NULLS LAST
-                """
-    else:
-        status_filter = inv_status_sql_filter(include_probable=include_probable)
-        doc_id = _picking_doc_id_expr()
-        product_sql = f"""
-                SELECT
-                    COALESCE(NULLIF(BTRIM(t.name), ''), 'Centro de despacho') AS sucursal_bodega,
-                    MAX(pm.id) AS product_id,
-                    MAX(dd.variant_id) AS variant_id,
-                    {PM_TIPO_PRODUCTO_EXPR} AS tipo_producto,
-                    {PRODUCTO_EXPR} AS producto,
-                    {VARIANTE_EXPR} AS variante,
-                    {BARCODE_EXPR} AS codigo_barras,
-                    SUM(dd.quantity) AS unidades,
-                    {CAJAS_AGG_EXPR} AS cajas,
-                    MAX(v.units_per_box) AS units_per_box,
-                    (
-                        MAX(v.units_per_box) IS NULL OR MAX(v.units_per_box) <= 0
-                    ) AS sin_unidad_caja,
-                    SUM(dd.total_amount) AS total_monto
-                FROM distribuidora.dispatch_plan_orders dpo
-                INNER JOIN distribuidora.dispatch_plan dp
-                    ON dp.id = dpo.dispatch_plan_id
-                LEFT JOIN distribuidora.trucks t ON t.id = dp.truck_id
-                INNER JOIN distribuidora.v_dispatch_plan_invoiced_documents inv
-                    ON inv.dispatch_plan_id = dpo.dispatch_plan_id
-                   AND inv.oc_document_id = dpo.oc_document_id
-                   {status_filter}
-                   AND {doc_id} IS NOT NULL
-                   {doc_filter}
-                INNER JOIN distribuidora.document_details dd
-                    ON dd.document_id = {doc_id}
-                {VARIANTS_JOIN}
-                {BSALE_PRODUCT_JOIN}
-                {PM_JOIN}
-                WHERE dpo.dispatch_plan_id = %s
-                GROUP BY
-                    COALESCE(NULLIF(BTRIM(t.name), ''), 'Centro de despacho'),
-                    {PM_TIPO_PRODUCTO_EXPR},
-                    {PRODUCTO_EXPR},
-                    {VARIANTE_EXPR},
-                    {BARCODE_EXPR}
-                ORDER BY tipo_producto, producto, codigo_barras NULLS LAST
-                """
     conn = get_connection()
     try:
-        cur = conn.cursor()
-        timed_execute(
-            cur,
-            product_sql,
-            (related_document_ids, plan_id),
-            plan_id=plan_id,
-            endpoint="compute-picking-batch",
-        )
-        pcols = [c[0] for c in cur.description]
-        products = [dict(zip(pcols, r)) for r in cur.fetchall()]
-        enriched_products = enrich_picking_product_rows(cur, products)
-        cur.close()
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT DISTINCT c.related_document_id
+                  FROM distribuidora.dispatch_plan_pickings k
+                  JOIN distribuidora.dispatch_plan_picking_clients c
+                    ON c.picking_id=k.id AND c.dispatch_plan_id=k.dispatch_plan_id
+                  JOIN distribuidora.dispatch_plan_orders o
+                    ON o.dispatch_plan_id=k.dispatch_plan_id AND o.oc_document_id=c.oc_document_id
+                  JOIN distribuidora.documents oc ON oc.document_id=o.oc_document_id AND oc.state=0
+                  JOIN distribuidora.documents d ON d.document_id=c.related_document_id AND d.state=0
+                 WHERE k.dispatch_plan_id=%s AND k.is_current AND o.excluded_at IS NULL
+                   AND c.related_document_id=ANY(%s) AND (%s OR NOT c.is_probable_included)
+            """, (plan_id, related_document_ids, include_probable))
+            docs = [r[0] for r in cur.fetchall()]
+            if not docs:
+                return []
+            enriched = enrich_picking_product_rows(cur, _picking_products(cur, plan_id, docs))
+            return [normalize_product_row(_serialize(p)) for p in enriched]
     finally:
         conn.close()
-    return [normalize_product_row(_serialize(p)) for p in enriched_products]
 
 
 def _resolve_picking_row(
@@ -2299,6 +2125,7 @@ def _enrich_picking_with_plan_weight(
     clients: list[dict[str, Any]],
     items: list[dict[str, Any]],
     header: dict[str, Any],
+    *, current: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     weights = _weight_by_oc_from_plan_orders(cur, plan_id)
     total_peso = 0.0
@@ -2318,6 +2145,8 @@ def _enrich_picking_with_plan_weight(
     hdr = dict(header)
     hdr["peso_total_picking_kg"] = round(total_peso, 3) if total_peso > 0 else None
     plan = repo.get_plan_by_id(cur, plan_id) or {}
+    if current and plan.get("driver_user_id"):
+        hdr.update(current_picking_crew(cur, plan))
     if plan.get("weight_total_kg") is not None and not hdr.get("peso_total_picking_kg"):
         hdr["peso_total_picking_kg"] = float(plan["weight_total_kg"])
     return enriched_clients, items, hdr
@@ -2329,21 +2158,24 @@ def _load_persisted_picking_bundle(
 ) -> dict[str, Any]:
     conn = get_connection()
     try:
-        cur = conn.cursor()
-        pid = int(picking_row["id"])
-        client_rows = picking_repo.list_picking_clients(cur, pid)
-        product_rows = picking_repo.list_picking_products(cur, pid)
-        enriched_products = enrich_picking_product_rows(cur, product_rows)
-        meta = picking_repo.picking_meta_to_api(picking_row)
-        clients = [picking_repo.client_row_to_api(r) for r in client_rows]
-        items = [picking_repo.product_row_to_api(r) for r in enriched_products]
-        header = dict(meta.get("header") or {})
-        clients, items, header = _enrich_picking_with_plan_weight(
-            cur, plan_id, clients, items, header
-        )
-        cur.close()
+        with conn.cursor() as cur:
+            return _read_picking_bundle(cur, plan_id, picking_row)
     finally:
         conn.close()
+
+
+def _read_picking_bundle(cur, plan_id: int, picking_row: dict[str, Any]) -> dict[str, Any]:
+    pid = int(picking_row["id"])
+    client_rows = picking_repo.list_picking_clients(cur, pid)
+    product_rows = picking_repo.list_picking_products(cur, pid)
+    enriched_products = enrich_picking_product_rows(cur, product_rows)
+    meta = picking_repo.picking_meta_to_api(picking_row)
+    clients = [picking_repo.client_row_to_api(r) for r in client_rows]
+    items = [picking_repo.product_row_to_api(r) for r in enriched_products]
+    header = dict(meta.get("header") or {})
+    clients, items, header = _enrich_picking_with_plan_weight(
+        cur, plan_id, clients, items, header, current=bool(meta.get("is_current"))
+    )
     item_totals = compute_items_totals(items)
     clients_n = count_snapshot_clients(clients)
     header["load_kpis"] = {
@@ -2383,38 +2215,87 @@ def _load_persisted_picking_bundle(
     }
 
 
+class _PickingUnavailable(ValueError):
+    """Detener la publicación conservando íntegra la versión vigente."""
+
+
 def _compute_picking_from_invoicing(
-    plan_id: int,
-    *,
-    include_probable: bool,
-    inv_check: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    use_lite = inv_check.get("invoicing_source") == "lite" and not include_probable
-    stops_sql = (
-        _PICKING_CLIENT_SQL_LITE
-        if use_lite
-        else _picking_client_sql_view(include_probable=include_probable)
-    )
-    product_sql = (
-        _PICKING_PRODUCT_SQL_LITE
-        if use_lite
-        else _picking_product_sql_view(include_probable=include_probable)
-    )
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        timed_execute(cur, stops_sql, (plan_id,), plan_id=plan_id, endpoint="compute-picking")
-        cols = [c[0] for c in cur.description]
-        stops = [dict(zip(cols, r)) for r in cur.fetchall()]
-        timed_execute(cur, product_sql, (plan_id,), plan_id=plan_id, endpoint="compute-picking")
-        pcols = [c[0] for c in cur.description]
-        products = [dict(zip(pcols, r)) for r in cur.fetchall()]
-        cur.close()
-    finally:
-        conn.close()
-    clients = [normalize_client_stop(_serialize(s)) for s in stops]
-    items = [normalize_product_row(_serialize(p)) for p in products]
-    return clients, items
+    cur, plan_id: int, *, include_probable: bool, inv_check: dict[str, Any],
+    pending_supplement: set[int],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[int]]:
+    cur.execute("""
+        SELECT o.oc_document_id, d.state
+          FROM distribuidora.dispatch_plan_orders o
+          LEFT JOIN distribuidora.documents d ON d.document_id=o.oc_document_id
+         WHERE o.dispatch_plan_id=%s AND o.excluded_at IS NULL
+    """, (plan_id,))
+    oc_states = dict(cur.fetchall())
+    if None in oc_states.values():
+        raise _PickingUnavailable("Hay órdenes sin sincronizar. Revisa los documentos de la carga.")
+    active = {oid for oid, state in oc_states.items() if state == 0}
+    links = {}
+    for item in inv_check.get("items") or []:
+        oid = int(item["oc_document_id"])
+        if oid not in active:
+            continue
+        if item.get("billing_status") == "cancelled" or item.get("fulfillment_status") == FULFILL_EXCLUDED_CANCELLED:
+            active.discard(oid)
+            links.pop(oid, None)
+            continue
+        if item.get("billing_status") == BILLING_INVOICED_FULL_CN:
+            raise _PickingUnavailable("Hay una factura con nota de crédito total. Revisa la carga.")
+        status = item.get("status")
+        if status == "confirmed":
+            doc = item.get("related_document_id")
+        elif status == "probable" and include_probable:
+            doc = item.get("probable_document_id")
+        else:
+            continue
+        if not doc or oid in links:
+            raise _PickingUnavailable("Vínculo de facturación incompleto o repetido. Revisa las OC.")
+        links[oid] = (int(doc), item)
+
+    missing = active - links.keys()
+    if not links or not missing.issubset(pending_supplement):
+        raise _PickingUnavailable("Faltan documentos para cubrir las órdenes activas del plan.")
+    docs = [link[0] for link in links.values()]
+    if len(set(docs)) != len(docs):
+        raise _PickingUnavailable("Hay un documento vinculado a varias OC. Revisa la carga para evitar duplicados.")
+    if missing:
+        # Solo se admiten OC nuevas sin factura. Nunca recortar una versión ya cargada.
+        cur.execute("""
+            SELECT 1 FROM distribuidora.dispatch_plan_picking_clients c
+            JOIN distribuidora.dispatch_plan_pickings k ON k.id=c.picking_id AND k.is_current
+            WHERE k.dispatch_plan_id=%s AND c.oc_document_id=ANY(%s) LIMIT 1
+        """, (plan_id, sorted(missing)))
+        if cur.fetchone():
+            raise _PickingUnavailable("Una OC ya incluida perdió su factura. Revisa la sincronización.")
+    timed_execute(cur, _PICKING_CLIENTS, (list(links), docs, plan_id),
+                  plan_id=plan_id, endpoint="compute-picking")
+    cols = [c[0] for c in cur.description]
+    stops = [dict(zip(cols, row)) for row in cur.fetchall()]
+    if len(stops) != len(links) or {s["oc_document_id"] for s in stops} != links.keys():
+        raise _PickingUnavailable("Hay documentos anulados, sin folio o sin sincronizar. Revisa la carga.")
+    clients = []
+    for stop in stops:
+        _, link = links[stop["oc_document_id"]]
+        stop.update(invoicing_status=link["status"], relation_source=link.get("relation_source"),
+                    probable_score=link.get("probable_score"))
+        label = "probable_document_type_label" if link["status"] == "probable" else "related_document_type_label"
+        stop["related_document_type_label"] = (link.get(label) or "").strip() or stop["related_document_type_label"]
+        clients.append(normalize_client_stop(_serialize(stop)))
+
+    cur.execute("""
+        SELECT document_id, sum(quantity) FROM distribuidora.document_details
+         WHERE document_id=ANY(%s) GROUP BY document_id HAVING sum(quantity)>0
+    """, (docs,))
+    quantities = dict(cur.fetchall())
+    if set(quantities) != set(docs):
+        raise _PickingUnavailable("Faltan líneas de producto en uno o más documentos.")
+    products = _picking_products(cur, plan_id, docs)
+    if not products or sum(p["unidades"] for p in products) != sum(quantities.values()):
+        raise _PickingUnavailable("Las unidades del picking no coinciden con la facturación.")
+    return clients, [normalize_product_row(_serialize(p)) for p in products], missing
 
 
 def generate_plan_picking(
@@ -2425,67 +2306,56 @@ def generate_plan_picking(
     regenerated_by: str | None = None,
     regeneration_reason: str | None = None,
     regeneration_action: str = "generate",
+    pending_supplement: list[int] | None = None,
+    only_if_absent: bool = False,
 ) -> dict[str, Any]:
-    """Calcula picking desde facturación y persiste nueva versión (cliente + producto)."""
+    """Publica cabecera, líneas, evento y estado en una única transacción."""
     endpoint = "POST /dispatch-plans/{id}/picking/generate"
-    try:
-        inv_check = get_invoiced_documents(plan_id)
-    except Exception as exc:
-        inv_check = {
-            "summary": {"confirmed": 0, "probable": 0, "missing": 0, "total": 0},
-            "invoicing_unavailable": True,
-            "invoicing_error": str(exc),
-        }
-
-    readiness = evaluate_picking_readiness(
-        inv_check, include_probable=include_probable
-    )
-    if validate and not readiness["ready"]:
-        return serialize_value(
-            {
-                "dispatch_plan_id": plan_id,
-                "ready": False,
-                "reason": readiness["reason"] or PICKING_WAIT_MESSAGE,
-                "include_probable": include_probable,
-            }
-        )
-
-    clients, items = _compute_picking_from_invoicing(
-        plan_id, include_probable=include_probable, inv_check=inv_check
-    )
-    doc_total = sum(float(c.get("document_total") or 0) for c in clients)
-    prod_total = sum(float(i.get("total_monto") or 0) for i in items)
-    header = fetch_picking_header(plan_id)
-    header["load_kpis"] = {
-        "clients": len({c.get("client_id") for c in clients if c.get("client_id")}),
-        "documents": len(clients),
-        "sales_total_clp": int(round(doc_total)),
-        "distinct_products": len(items),
-        "total_units": sum(float(i.get("unidades") or 0) for i in items),
-        "estimated_boxes": sum(
-            float(i.get("cajas") or 0)
-            for i in items
-            if not i.get("sin_unidad_caja")
-        ),
-    }
-    warnings = picking_warnings_from_stops(clients)
-    conn_warn = get_connection()
-    try:
-        cur_warn = conn_warn.cursor()
-        warnings = collect_stale_plan_order_warnings(cur_warn, plan_id) + warnings
-        cur_warn.close()
-    finally:
-        conn_warn.close()
-    if include_probable and int((inv_check.get("summary") or {}).get("probable") or 0) > 0:
-        warnings.append(
-            "El consolidado incluye documentos con coincidencia probable (60–74)."
-        )
-    if readiness.get("reason"):
-        warnings.insert(0, readiness["reason"])
-
     conn = get_connection()
     try:
+        conn.set_session(isolation_level="REPEATABLE READ")
         cur = conn.cursor()
+        cur.execute("SET LOCAL lock_timeout='3s'")
+        cur.execute("SELECT status FROM distribuidora.dispatch_plan WHERE id=%s FOR UPDATE", (plan_id,))
+        plan = cur.fetchone()
+        if not plan or plan[0] not in {"planned", "invoicing", "ready_for_picking", "picking_generated"}:
+            raise _PickingUnavailable("El plan ya no admite generar o reemplazar el picking.")
+        if only_if_absent and picking_repo.get_picking_row(cur, plan_id):
+            raise _PickingUnavailable("El plan ya tiene un picking vigente.")
+        inv_check = get_invoiced_documents(plan_id, _picking_cursor=cur)
+        readiness = evaluate_picking_readiness(inv_check, include_probable=include_probable)
+        if validate and not readiness["ready"]:
+            raise _PickingUnavailable(readiness["reason"] or PICKING_WAIT_MESSAGE)
+        clients, items, missing = _compute_picking_from_invoicing(
+            cur, plan_id, include_probable=include_probable, inv_check=inv_check,
+            pending_supplement=set(pending_supplement or []),
+        )
+        doc_total = sum(float(c.get("document_total") or 0) for c in clients)
+        prod_total = sum(float(i.get("total_monto") or 0) for i in items)
+        header = load_picking_header(cur, plan_id)
+        header["load_kpis"] = {
+            "clients": len({c.get("client_id") for c in clients if c.get("client_id")}),
+            "documents": len(clients),
+            "sales_total_clp": int(round(doc_total)),
+            "distinct_products": len(items),
+            "total_units": sum(float(i.get("unidades") or 0) for i in items),
+            "estimated_boxes": sum(
+                float(i.get("cajas") or 0)
+                for i in items
+                if not i.get("sin_unidad_caja")
+            ),
+        }
+        warnings = picking_warnings_from_stops(clients)
+        warnings = collect_stale_plan_order_warnings(cur, plan_id) + warnings
+        if missing:
+            warnings.append(f"Picking parcial. Faltan facturas para {len(missing)} OC adicionales.")
+        if include_probable and int((inv_check.get("summary") or {}).get("probable") or 0) > 0:
+            warnings.append(
+                "El consolidado incluye documentos con coincidencia probable (60–74)."
+            )
+        if readiness.get("reason"):
+            warnings.insert(0, readiness["reason"])
+
         version = picking_repo.get_next_picking_version(cur, plan_id)
         picking_repo.supersede_current_pickings(cur, plan_id)
         new_picking_id = picking_repo.insert_picking(
@@ -2521,24 +2391,30 @@ def generate_plan_picking(
             picking_id=new_picking_id,
             picking_version=version,
         )
+        repo.update_plan_status(cur, plan_id, "picking_generated")
+        # Si no es legible, tampoco debe sustituir a la versión en uso.
+        row = picking_repo.get_picking_row(cur, plan_id, picking_id=new_picking_id)
+        if not row:
+            raise _PickingUnavailable("No se pudo verificar la nueva versión del picking.")
+        bundle = _read_picking_bundle(cur, plan_id, row)
+        bundle["validation"] = inv_check if validate else None
+        result = serialize_value(bundle)
         conn.commit()
         cur.close()
+    except _PickingUnavailable as exc:
+        conn.rollback()
+        return {"dispatch_plan_id": plan_id, "ready": False, "reason": str(exc),
+                "include_probable": include_probable}
     except Exception as exc:
         conn.rollback()
         log_error(endpoint, exc, planning_id=plan_id)
         if PLAN_DEBUG_RERAISE:
             raise
-        return serialize_value(
-            {
-                "dispatch_plan_id": plan_id,
-                "ready": False,
-                "reason": f"No se pudo persistir picking: {exc}",
-            }
-        )
+        return {"dispatch_plan_id": plan_id, "ready": False,
+                "reason": "No se pudo publicar el picking. Actualiza el plan y revisa la facturación."}
     finally:
         conn.close()
 
-    mark_picking_generated(plan_id)
     # Tras nueva versión: sincronizar docs del picking y conciliar OC→grupo→factura.
     try:
         from backend.services.distribuidora import (
@@ -2550,12 +2426,8 @@ def generate_plan_picking(
         logger.exception(
             "document_batch_reconcile_after_picking plan_id=%s", plan_id
         )
-    row = _resolve_picking_row(plan_id, picking_id=new_picking_id)
-    if not row:
-        raise ValueError("Picking persistido no encontrado tras generar")
-    bundle = _load_persisted_picking_bundle(plan_id, row)
-    bundle["validation"] = inv_check if validate else None
-    return serialize_value(bundle)
+        result["warnings"].append("Revisa la conciliación de documentos por grupo de carga.")
+    return result
 
 
 def list_plan_pickings(plan_id: int, *, limit: int = 30) -> dict[str, Any]:

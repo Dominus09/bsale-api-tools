@@ -140,6 +140,9 @@ export default function ModulosPage() {
           )
         })}
       </div>
+      {profiles.includes("bodega") && !profiles.includes("chofer") && !offline && (
+        <AppLink className="btn" prefetch={false} href="/mi-productividad">Mi avance en reparto</AppLink>
+      )}
       <p className="module-picker-note">Solo aparecen los módulos asignados a tu perfil. {modules.length>1?"Puedes cambiar de área desde el menú sin cerrar sesión.":""}</p>
     </div>
   )

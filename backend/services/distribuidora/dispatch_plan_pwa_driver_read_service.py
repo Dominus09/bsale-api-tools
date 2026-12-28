@@ -109,20 +109,6 @@ def enforce_driver_plan_read_access(user: dict[str, Any], plan_id: int) -> int:
     return uid
 
 
-def _customer_key(client_id: Any, client_name: str | None) -> str:
-    if client_id is not None:
-        try:
-            return f"id:{int(client_id)}"
-        except (TypeError, ValueError):
-            pass
-    name = re.sub(r"\s+", " ", (client_name or "").strip().lower())
-    return f"name:{name or 'sin-nombre'}"
-
-
-def _norm_name(name: str | None) -> str:
-    return re.sub(r"\s+", " ", (name or "").strip().lower())
-
-
 def _num(v: Any) -> float | None:
     if v is None:
         return None
@@ -211,25 +197,6 @@ def _units_by_related_document(related_ids: list[int]) -> dict[int, float]:
             (list(related_ids),),
         )
         out = {int(r[0]): float(r[1]) for r in cur.fetchall()}
-        cur.close()
-        return out
-    finally:
-        conn.close()
-
-
-def _oc_number_by_oc_id(plan_id: int) -> dict[int, Any]:
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT oc_document_id, oc_number
-            FROM distribuidora.dispatch_plan_orders
-            WHERE dispatch_plan_id = %s
-            """,
-            (int(plan_id),),
-        )
-        out = {int(r[0]): r[1] for r in cur.fetchall() if r[0] is not None}
         cur.close()
         return out
     finally:
@@ -536,7 +503,17 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
     delivery = map_svc.get_delivery_map(int(plan_id))
     picking = plan_svc.get_picking_by_client(int(plan_id))
     assignments = _list_document_assignments(int(plan_id))
-    oc_numbers = _oc_number_by_oc_id(int(plan_id))
+    # La ruta activa es la única fuente de pertenencia. Un picking anterior
+    # puede contener órdenes excluidas y no debe crear ni reasignar paradas.
+    stop_by_key = {s["customer_key"]: s for s in (delivery.get("stops") or [])}
+    stop_by_oc: dict[int, str] = {}
+    oc_numbers: dict[int, Any] = {}
+    for key, stop in stop_by_key.items():
+        for order in stop.get("orders") or []:
+            if order.get("oc_document_id") is not None:
+                oc_id = int(order["oc_document_id"])
+                stop_by_oc[oc_id] = key
+                oc_numbers[oc_id] = order.get("oc_number")
 
     assign_by_rel: dict[int, dict[str, Any]] = {}
     for a in assignments:
@@ -550,122 +527,66 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
             "oc_document_id": int(a["oc_document_id"]) if a.get("oc_document_id") is not None else None,
         }
 
-    picking_rows = list(picking.get("clients") or [])
-    related_ids = [
-        int(r["related_document_id"])
-        for r in picking_rows
-        if r.get("related_document_id") is not None
-    ]
-    units_by_rel = _units_by_related_document(related_ids)
-
-    # Mapear picking → stop por OC (canónico) o por related_document / nombre.
-    stop_by_key: dict[str, dict[str, Any]] = {
-        s["customer_key"]: s for s in (delivery.get("stops") or [])
-    }
-    stop_by_oc: dict[int, str] = {}
-    for s in delivery.get("stops") or []:
-        for o in s.get("orders") or []:
-            oc_id = o.get("oc_document_id")
-            if oc_id is not None:
-                stop_by_oc[int(oc_id)] = s["customer_key"]
+    picking_rows = []
+    review: set[str] = set()
+    for row in picking.get("clients") or []:
+        rel_id = int(row["related_document_id"]) if row.get("related_document_id") is not None else None
+        grp = assign_by_rel.get(rel_id) if rel_id is not None else None
+        # Solo si falta la OC, recuperarla de la asignación expresa del documento.
+        oc = row.get("oc_document_id")
+        if oc is None and grp:
+            oc = grp.get("oc_document_id")
+        if oc is None or int(oc) not in stop_by_oc:
+            continue
+        oc_id = int(oc)
+        key = stop_by_oc[oc_id]
+        cid = stop_by_key[key].get("customer_id")
+        if cid is not None and row.get("client_id") is not None and int(cid) != int(row["client_id"]):
+            review.add(key)
+            continue
+        if grp and grp.get("oc_document_id") is not None and stop_by_oc.get(grp["oc_document_id"]) != key:
+            grp = None
+        picking_rows.append((key, row, rel_id, oc_id, grp))
+    units_by_rel = _units_by_related_document(list({r[2] for r in picking_rows if r[2] is not None}))
 
     clients: dict[str, dict[str, Any]] = {}
 
-    def _ensure_from_stop(stop: dict[str, Any]) -> dict[str, Any]:
-        key = stop["customer_key"]
-        if key not in clients:
-            clients[key] = {
-                "customer_key": key,
-                "client_id": stop.get("customer_id"),
-                "client_name": stop.get("customer_name") or "Sin nombre",
-                "fantasy_name": stop.get("fantasy_name") or "",
-                "address": stop.get("address") or "",
-                "city": stop.get("city") or "",
-                "phone": "",
-                "observations": "",
-                "delivery_notes": "",
-                "rut": None,
-                "sellers": [],
-                "_sellers": set(),
-                "latitude": stop.get("latitude"),
-                "longitude": stop.get("longitude"),
-                "has_coordinates": bool(stop.get("has_coordinates")),
-                "coordinates_source": stop.get("coordinates_source"),
-                "route_order": None,
-                "documents": [],
-                "load_groups": [],
-                "_group_ids": set(),
-                "_oc_ids": set(),
-                "_folios": [],
-                "units_total": 0.0,
-                "document_count": 0,
-                "facade_photo": None,
-                "search_text": "",
-            }
-        return clients[key]
+    for key, stop in stop_by_key.items():
+        active_orders = stop.get("orders") or []
+        positions = [int(o["route_order"]) for o in active_orders if o.get("route_order") is not None]
+        clients[key] = {
+            "customer_key": key,
+            "client_id": stop.get("customer_id"),
+            "client_name": stop.get("customer_name") or "Sin nombre",
+            "fantasy_name": stop.get("fantasy_name") or "",
+            "address": stop.get("address") or "",
+            "city": stop.get("city") or "",
+            "phone": "",
+            "observations": "",
+            "delivery_notes": "",
+            "rut": None,
+            "sellers": [],
+            "_sellers": set(),
+            "latitude": stop.get("latitude"),
+            "longitude": stop.get("longitude"),
+            "has_coordinates": bool(stop.get("has_coordinates")),
+            "coordinates_source": stop.get("coordinates_source"),
+            "route_order": min(positions, default=None),
+            "oc_numbers": list(dict.fromkeys(
+                str(o["oc_number"]) for o in active_orders if o.get("oc_number") is not None
+            )),
+            "documents": [],
+            "load_groups": [],
+            "_group_ids": set(),
+            "_oc_ids": {int(o["oc_document_id"]) for o in active_orders if o.get("oc_document_id") is not None},
+            "_folios": [],
+            "units_total": 0.0,
+            "document_count": 0,
+            "facade_photo": None,
+            "search_text": "",
+        }
 
-    for stop in delivery.get("stops") or []:
-        _ensure_from_stop(stop)
-
-    for row in picking_rows:
-        oc_id = int(row["oc_document_id"]) if row.get("oc_document_id") is not None else None
-        rel_id = (
-            int(row["related_document_id"]) if row.get("related_document_id") is not None else None
-        )
-        key = None
-        if oc_id is not None and oc_id in stop_by_oc:
-            key = stop_by_oc[oc_id]
-        elif row.get("client_id") is not None:
-            key = _customer_key(row.get("client_id"), row.get("client_name"))
-            if key not in stop_by_key and key not in clients:
-                # Picking sin client_id en mapa: intentar match por nombre normalizado.
-                n = _norm_name(row.get("client_name"))
-                for sk, st in stop_by_key.items():
-                    if _norm_name(st.get("customer_name")) == n:
-                        key = sk
-                        break
-        else:
-            n = _norm_name(row.get("client_name"))
-            for sk, st in stop_by_key.items():
-                if _norm_name(st.get("customer_name")) == n:
-                    key = sk
-                    break
-            if key is None:
-                key = _customer_key(None, row.get("client_name"))
-
-        if key not in clients:
-            clients[key] = {
-                "customer_key": key,
-                "client_id": row.get("client_id"),
-                "client_name": row.get("client_name") or "Sin nombre",
-                "fantasy_name": row.get("fantasy_name") or "",
-                "address": row.get("address") or "",
-                "city": row.get("city") or "",
-                "phone": row.get("phone") or "",
-                "observations": (row.get("observations") or row.get("delivery_notes") or ""),
-                "delivery_notes": row.get("delivery_notes") or "",
-                "rut": None,
-                "sellers": [],
-                "_sellers": set(),
-                "latitude": _num(row.get("lat")),
-                "longitude": _num(row.get("lng")),
-                "has_coordinates": _num(row.get("lat")) is not None
-                and _num(row.get("lng")) is not None,
-                "coordinates_source": "dispatch_plan_picking_clients"
-                if _num(row.get("lat")) is not None
-                else None,
-                "route_order": row.get("route_order"),
-                "documents": [],
-                "load_groups": [],
-                "_group_ids": set(),
-                "_oc_ids": set(),
-                "_folios": [],
-                "units_total": 0.0,
-                "document_count": 0,
-                "facade_photo": None,
-                "search_text": "",
-            }
-
+    for key, row, rel_id, oc_id, grp in picking_rows:
         c = clients[key]
         if not c.get("phone") and row.get("phone"):
             c["phone"] = row.get("phone") or ""
@@ -683,11 +604,6 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
         seller = (row.get("seller_name") or "").strip()
         if seller:
             c.setdefault("_sellers", set()).add(seller)
-        ro = row.get("route_order")
-        if ro is not None and (c.get("route_order") is None or int(ro) < int(c["route_order"])):
-            c["route_order"] = int(ro)
-
-        grp = assign_by_rel.get(rel_id) if rel_id is not None else None
         load_group = None
         if grp and grp.get("load_batch_id") is not None:
             load_group = {
@@ -701,7 +617,7 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
                 c["load_groups"].append(load_group)
 
         units = units_by_rel.get(rel_id, 0.0) if rel_id is not None else 0.0
-        oc_number = oc_numbers.get(oc_id) if oc_id is not None else None
+        oc_number = oc_numbers.get(oc_id)
         doc = {
             "related_document_id": rel_id,
             "document_number": row.get("document_number"),
@@ -709,25 +625,24 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
             "document_total": _num(row.get("document_total")),
             "oc_document_id": oc_id,
             "oc_number": oc_number,
+            "oc_numbers": [str(oc_number)] if oc_number is not None else [],
             "payment_method": row.get("payment_method") or "",
             "seller_name": seller or None,
             "units": units,
             "load_group": load_group,
             "relation_source": row.get("relation_source"),
         }
-        # Evitar duplicar el mismo folio/related_document_id
-        existing_rels = {
-            int(d["related_document_id"])
-            for d in c["documents"]
-            if d.get("related_document_id") is not None
-        }
-        if rel_id is not None and rel_id in existing_rels:
-            continue
+        # Varias OC pueden compartir una factura. Conservar todas las referencias
+        # sin volver a sumar el monto, las unidades ni las líneas por entregar.
+        if rel_id is not None:
+            existing = next((d for d in c["documents"] if d["related_document_id"] == rel_id), None)
+            if existing is not None:
+                if oc_number is not None and str(oc_number) not in existing["oc_numbers"]:
+                    existing["oc_numbers"].append(str(oc_number))
+                continue
         c["documents"].append(doc)
         c["document_count"] = len(c["documents"])
         c["units_total"] = round(float(c["units_total"]) + float(units or 0), 3)
-        if oc_id is not None:
-            c["_oc_ids"].add(oc_id)
         if row.get("document_number") is not None:
             c["_folios"].append(str(row.get("document_number")))
 
@@ -737,18 +652,9 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
 
     # Clientes solo en mapa (sin picking aún): cards con OCs, sin facturas.
     for key, c in clients.items():
-        stop = stop_by_key.get(key)
-        if stop and not c["documents"]:
-            for o in stop.get("orders") or []:
-                oc_id = o.get("oc_document_id")
-                if oc_id is not None:
-                    c["_oc_ids"].add(int(oc_id))
+        stop = stop_by_key[key]
+        if not c["documents"]:
             c["units_total"] = round(float(stop.get("units_count") or 0), 3)
-        if stop and c.get("route_order") is None:
-            orders = stop.get("orders") or []
-            ros = [o.get("route_order") for o in orders if o.get("route_order") is not None]
-            if ros:
-                c["route_order"] = min(int(x) for x in ros)
 
         cid = c.get("client_id")
         if cid is not None and int(cid) in master:
@@ -798,6 +704,10 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
         obs = (c.get("observations") or "").strip()
         if not obs:
             obs = (c.get("delivery_notes") or "").strip()
+        if stop.get("multiple_addresses"):
+            obs = ("Hay varias direcciones en las OC. Confirma el destino antes de entregar. " + obs).strip()
+        if key in review:
+            obs = ("El cliente del documento no coincide con la OC. Consulta a despacho. " + obs).strip()
         c["observations"] = obs
         c["search_text"] = " ".join(
             filter(
@@ -812,6 +722,7 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
                     c.get("seller_name"),
                     obs,
                     " ".join(c.get("_folios") or []),
+                    " ".join(c.get("oc_numbers") or []),
                     " ".join(str(x) for x in (c.get("_oc_ids") or [])),
                     " ".join(g.get("name") or "" for g in c.get("load_groups") or []),
                 ],
@@ -826,7 +737,7 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
         clients.values(),
         key=lambda x: (
             x.get("route_order") is None,
-            int(x.get("route_order") or 10_000),
+            int(x.get("route_order") or 0),
             str(x.get("client_name") or ""),
         ),
     )
@@ -872,6 +783,10 @@ def list_clients_for_driver(plan_id: int, *, q: str | None = None) -> dict[str, 
             "attention_label_es": "Pendiente",
             "admin_review_pending": False,
         }
+        # Solo referencias de las órdenes y del picking vigente. No exponer el
+        # índice de búsqueda (contiene teléfono y otros datos de la ficha).
+        docs = c.get("documents") or []
+        folios = list(dict.fromkeys(str(d["document_number"]) for d in docs if d.get("document_number") is not None))
         cards.append(
             {
                 "customer_key": c["customer_key"],
@@ -881,6 +796,10 @@ def list_clients_for_driver(plan_id: int, *, q: str | None = None) -> dict[str, 
                 "city": c.get("city") or "",
                 "address": c.get("address") or "",
                 "observations": c.get("observations") or "",
+                "document_numbers": folios,
+                "oc_numbers": c.get("oc_numbers") or [],
+                "latitude": c.get("latitude") if c.get("has_coordinates") else None,
+                "longitude": c.get("longitude") if c.get("has_coordinates") else None,
                 "document_count": c.get("document_count") or 0,
                 "units_total": c.get("units_total") or 0,
                 "amount_total": c.get("amount_total"),
@@ -1421,6 +1340,46 @@ def _map_client_card(
     }
 
 
+def _driver_route_geometry(geometry: Any) -> dict[str, Any] | None:
+    """Entregar solo la línea ORS válida, sin metadatos internos ni unir puntos a mano."""
+    if not isinstance(geometry, dict) or geometry.get("type") != "LineString":
+        return None
+    meta = geometry.get("quillotana_route_meta")
+    coverage = meta.get("route_coverage") if isinstance(meta, dict) else None
+    if coverage not in (None, "full", "partial"):
+        return None
+    points = geometry.get("coordinates")
+    if not isinstance(points, list) or len(points) < 2:
+        return None
+    coords = []
+    for point in points:
+        if not isinstance(point, list) or len(point) < 2:
+            return None
+        lon, lat = point[:2]
+        if (type(lon) not in (float, int) or type(lat) not in (float, int)
+                or not -180 <= lon <= 180 or not -90 <= lat <= 90 or (lon == 0 and lat == 0)):
+            return None
+        coords.append([lon, lat])
+    return {"type": "LineString", "coordinates": coords, "coverage": coverage}
+
+
+def _planned_route(plan_id: int) -> dict[str, Any] | None:
+    # No cargar una geometría potencialmente grande en las fichas ni en el listado.
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT route_geometry FROM distribuidora.dispatch_plan
+                   WHERE id = %s AND ors_metrics_calculated IS TRUE AND status = ANY(%s)
+                     AND needs_recalculation IS FALSE AND invalidated_at IS NULL""",
+                (int(plan_id), list(driver_svc.ASSIGNABLE_PLAN_STATUSES)),
+            )
+            row = cur.fetchone()
+            return _driver_route_geometry(row[0]) if row else None
+    finally:
+        conn.close()
+
+
 def get_map_for_driver(
     plan_id: int,
     *,
@@ -1468,14 +1427,14 @@ def get_map_for_driver(
         markers.sort(
             key=lambda m: (
                 m.get("route_order") is None,
-                int(m.get("route_order") or 10_000),
+                int(m.get("route_order") or 0),
                 str(m.get("client_name") or ""),
             )
         )
     without_gps.sort(
         key=lambda m: (
             m.get("route_order") is None,
-            int(m.get("route_order") or 10_000),
+            int(m.get("route_order") or 0),
             str(m.get("client_name") or ""),
         )
     )
@@ -1485,6 +1444,7 @@ def get_map_for_driver(
         {
             "dispatch_plan_id": int(plan_id),
             "markers": markers,
+            "route_geometry": _planned_route(int(plan_id)) if markers else None,
             "without_gps": without_gps,
             "count": len(markers),
             "summary": {

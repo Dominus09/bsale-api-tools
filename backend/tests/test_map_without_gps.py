@@ -75,7 +75,9 @@ def test_get_map_separates_without_gps(monkeypatch):
         lambda *a, **k: {"google_maps_url": "https://maps.example/x"},
     )
 
+    monkeypatch.setattr(svc, "_planned_route", lambda pid: None)
     out = get_map_for_driver(83)
+    assert out["route_geometry"] is None
     assert len(out["markers"]) == 1
     assert out["markers"][0]["customer_key"] == "id:gps"
     assert len(out["without_gps"]) == 1
@@ -84,3 +86,19 @@ def test_get_map_separates_without_gps(monkeypatch):
     assert out["summary"]["clients"] == 2
     assert out["summary"]["with_coordinates"] == 1
     assert out["summary"]["without_coordinates"] == 1
+
+
+def test_driver_route_rejects_missing_incomplete_or_invalid_geometry():
+    from backend.services.distribuidora.dispatch_plan_pwa_driver_read_service import _driver_route_geometry
+
+    points = [[-73.1, -41.1], [-73.2, -41.2]]
+    geometry = {"type": "LineString", "coordinates": points}
+    for invalid in (None, {}, {"type": "Point"}, {**geometry, "coordinates": points[:1]},
+                    {**geometry, "quillotana_route_meta": {"route_coverage": "none"}}):
+        assert _driver_route_geometry(invalid) is None
+    for bad in ([0, 0], [1], [None, 45], [190, 51], [-45, float("nan")], ["-73", -41]):
+        assert _driver_route_geometry({**geometry, "coordinates": [points[0], bad, points[1]]}) is None
+    assert _driver_route_geometry({
+        **geometry,
+        "quillotana_route_meta": {"route_coverage": "partial", "clients_pending": 5},
+    }) == {**geometry, "coverage": "partial"}

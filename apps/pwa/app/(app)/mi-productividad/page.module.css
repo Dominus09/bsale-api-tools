@@ -1,0 +1,18 @@
+.page {display:grid; gap:12px; padding-bottom:24px; min-width:0; font-variant-numeric:tabular-nums}
+.page :is(h1,h2,h3,p) {margin:0}
+.page h1 {font-size:2.15rem; letter-spacing:-.035em; margin:4px 0}
+.page section {padding:16px; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); overflow-wrap:anywhere}
+.page .hero {background:linear-gradient(145deg,#3a1c25,var(--surface) 50%); display:grid; gap:4px}
+.page .hero > span {color:#ffbdc8; font-weight:650}
+.line,.top {display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap}
+.hero > .line {border-top:1px solid var(--border); margin-top:12px; padding-top:14px}
+.page p,.back {font-size:14px; color:var(--muted); line-height:1.45; margin-top:5px}
+.page progress {width:100%; height:10px; accent-color:#e04b60; margin:5px 0}
+.page :is(summary,button,input,.back) {min-height:44px; cursor:pointer; align-content:center}
+.page :is(input,button) {font-size:14px; border-radius:10px; background:var(--surface-2); color:var(--text); border:1px solid var(--border); padding:8px 12px; color-scheme:dark; max-width:100%}
+.page details {font-size:14px; line-height:1.7}
+.page details > div {margin:10px 0}
+.page .pending {color:#ffcb76}
+.met {color:#7ae2ac}
+.failed {color:#ff929c}
+.excluded,.page .note {color:#bdc5d1}

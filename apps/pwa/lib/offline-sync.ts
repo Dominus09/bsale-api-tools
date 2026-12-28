@@ -10,6 +10,7 @@ import {
   type DriverClientCard,
   type DriverDespacho,
 } from "./api"
+import { getSessionUserId } from "./auth"
 import { extractNextStaticAssets } from "./clients-list-safe"
 import { loadOfflineBuildInfo } from "./offline-build"
 import {
@@ -244,6 +245,9 @@ export async function syncPlanForOffline(
   planId: number,
   onProgressOrOpts?: ((p: SyncPlanProgress) => void) | SyncPlanOptions,
 ): Promise<OfflinePlanReady> {
+  function checkSession() {
+    if (getSessionUserId() !== userId) throw new Error("Sesión cambiada. Se detuvo la descarga del despacho.")
+  }
   const opts: SyncPlanOptions =
     typeof onProgressOrOpts === "function"
       ? { onProgress: onProgressOrOpts }
@@ -260,7 +264,9 @@ export async function syncPlanForOffline(
     message: "Consultando despacho…",
   })
 
+  checkSession()
   const data = await listMyClientes(planId)
+  checkSession()
   if (data.picking_ready === false) {
     const failed = emptyReady(planId, syncedAt, build.navBuildId, {
       fingerprint: fingerprintFromClientesPayload(planId, data, false),
@@ -287,7 +293,16 @@ export async function syncPlanForOffline(
 
   // Solo reutilizar si hay picking_id+version reales y el fingerprint coincide.
   // Sin versión confiable no se declara vigente solo por conteos.
-  if (!force && dataOk && canReuseOfflineSnapshot(existing?.fingerprint, nextFp)) {
+  const canReuse = !force && dataOk && canReuseOfflineSnapshot(existing?.fingerprint, nextFp)
+  const previous = canReuse ? await getOfflineClients(userId, planId) : null
+  checkSession()
+  const knownKeys = new Set((previous?.items || []).map(item => (item as DriverClientCard | null)?.customer_key))
+  // Las visitas y los folios pueden cambiar sin que cambie la versión del picking.
+  // Una sustitución de clientes exige volver a preparar también las fichas.
+  if (canReuse && knownKeys.size === list.length && list.every(c => knownKeys.has(c.customer_key))) {
+    await saveOfflineClients(userId, planId, {
+      items: list, count: list.length, summary: summary || undefined, syncedAt,
+    })
     if (navOk) {
       const skipped: OfflinePlanReady = {
         ...existing!,
@@ -324,15 +339,7 @@ export async function syncPlanForOffline(
       documentsTotal: nextFp.documents,
       message: "Actualizando navegación de esta versión…",
     })
-    const clients = await getOfflineClients(userId, planId)
-    const keys = (clients?.items || [])
-      .map((raw) =>
-        raw && typeof raw === "object"
-          ? String((raw as { customer_key?: string }).customer_key || "")
-          : "",
-      )
-      .filter(Boolean)
-      .slice(0, MAX_CLIENTS)
+    const keys = list.map(c => c.customer_key).slice(0, MAX_CLIENTS)
     const warm = await warmPlanRoutes(planId, keys)
     const refreshed: OfflinePlanReady = {
       ...existing!,
@@ -385,7 +392,9 @@ export async function syncPlanForOffline(
   })
 
   await mapPool(targets, DETAIL_CONCURRENCY, async (c) => {
+    checkSession()
     const detail = await getMyCliente(planId, c.customer_key)
+    checkSession()
     if (
       !detailLooksComplete(detail, {
         document_count: c.document_count,

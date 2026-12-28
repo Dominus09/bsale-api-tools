@@ -28,6 +28,7 @@ import {
   DISPATCH_PLAN_PICKING_WAIT_MESSAGE,
   downloadDispatchPlanBillingExcel,
   generateDispatchPlanPicking,
+  getStoredCompanyId,
   getDispatchPlanInvoicedDocuments,
   getDispatchPlanOrderExclusions,
   getDispatchPlanPickingCliente,
@@ -963,6 +964,13 @@ export function DispatchPlanDetailShell({
               <p className="text-xs text-muted-foreground">
                 {planCode} · {truckLabel} · {planDate}
               </p>
+              {hasManagementAccess(staff) && getStoredCompanyId() === 3 && plan.planning_date && (
+                <Button asChild variant="outline">
+                  <Link href={`/distribuidora/bonos-transporte?month=${plan.planning_date.slice(0, 7)}&plan=${planId}`}>
+                    <Truck /> Asignar peonetas por nombre
+                  </Link>
+                </Button>
+              )}
               <DispatchPlanDriverAssign
                 planId={planId}
                 planningOrigin={plan.planning_origin}

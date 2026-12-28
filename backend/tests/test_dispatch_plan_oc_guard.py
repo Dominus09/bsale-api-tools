@@ -60,16 +60,15 @@ def test_blocking_includes_closed_squared_delivered():
 def test_acquire_locks_sorted_advisory_and_for_update():
     cur = _Cur(
         fetchall_map={
-            "source_document_id": [],
+            "pg_catalog.pg_attribute": [(True,)],
             "FOR UPDATE": [],
-            "DISTINCT d2.document_id": [],
+            "DISTINCT d2.document_id": [(50, 2), (40, 1), (20, 2)],
         }
     )
-    # expand returns empty extra → same ids; then source query empty; then FOR UPDATE
-    acquire_oc_confirm_locks(cur, [30, 10, 20])
+    assert acquire_oc_confirm_locks(cur, [30, 10, 20]) == [10, 20, 30, 40, 50]
     advisory = [e for e in cur.executed if "pg_advisory_xact_lock" in e[0]]
-    assert len(advisory) >= 3
-    assert advisory[0][1][1] == 10
+    assert [params[1] for _, params in advisory] == [10, 20, 30, 40, 50, 1, 2]
+    assert "FOR UPDATE" in cur.executed[-1][0]
 
 
 def test_assert_ocs_available_raises_on_closed():
@@ -122,9 +121,15 @@ def test_find_blocking_empty():
     assert find_blocking_oc_assignments(cur, [1, 2]) == []
 
 
-def test_find_delivery_evidence_empty_on_error():
+def test_find_delivery_evidence_empty_before_events_migration():
+    assert find_delivery_evidence(_Cur(rows=[(False,)]), [1]) == []
+
+
+def test_find_delivery_evidence_propagates_unexpected_database_errors():
     class Boom(_Cur):
         def execute(self, sql, params=None):
-            raise RuntimeError("missing table")
+            if "to_regclass" not in sql:
+                raise RuntimeError("sin acceso")
 
-    assert find_delivery_evidence(Boom(), [1]) == []
+    with pytest.raises(RuntimeError, match="sin acceso"):
+        find_delivery_evidence(Boom(rows=[(True,)]), [1])

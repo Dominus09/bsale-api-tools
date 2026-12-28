@@ -122,6 +122,9 @@ def list_order_assignments(cur, plan_id: int) -> list[dict[str, Any]]:
         INNER JOIN distribuidora.dispatch_plan_load_batches b
           ON b.id = a.load_batch_id AND b.dispatch_plan_id = a.dispatch_plan_id
         WHERE a.dispatch_plan_id = %s
+          AND EXISTS (SELECT 1 FROM distribuidora.dispatch_plan_orders o
+                      WHERE o.dispatch_plan_id=a.dispatch_plan_id AND o.oc_document_id=a.oc_document_id
+                        AND to_jsonb(o)->>'excluded_at' IS NULL)
         ORDER BY b.sort_order ASC, a.oc_document_id ASC
         """,
         (plan_id,),
@@ -154,7 +157,7 @@ def list_plan_orders_for_organization(cur, plan_id: int) -> list[dict[str, Any]]
          AND a.oc_document_id = o.oc_document_id
         LEFT JOIN distribuidora.dispatch_plan_load_batches b
           ON b.id = a.load_batch_id AND b.dispatch_plan_id = o.dispatch_plan_id
-        WHERE o.dispatch_plan_id = %s
+        WHERE o.dispatch_plan_id = %s AND to_jsonb(o)->>'excluded_at' IS NULL
         ORDER BY o.route_order NULLS LAST, o.oc_document_id
         """,
         (plan_id,),
@@ -173,7 +176,7 @@ def list_oc_variant_ids_for_plan(cur, plan_id: int) -> dict[int, list[int]]:
         FROM distribuidora.dispatch_plan_orders o
         INNER JOIN distribuidora.document_details dd
           ON dd.document_id = o.oc_document_id
-        WHERE o.dispatch_plan_id = %s
+        WHERE o.dispatch_plan_id = %s AND to_jsonb(o)->>'excluded_at' IS NULL
           AND dd.variant_id IS NOT NULL
         """,
         (plan_id,),
@@ -219,7 +222,7 @@ def list_oc_box_coverage_for_plan(cur, plan_id: int) -> dict[int, dict[str, Any]
           ON s.document_id = o.oc_document_id
         INNER JOIN distribuidora.order_weight_snapshot_lines l
           ON l.snapshot_id = s.id
-        WHERE o.dispatch_plan_id = %s
+        WHERE o.dispatch_plan_id = %s AND to_jsonb(o)->>'excluded_at' IS NULL
         GROUP BY o.oc_document_id
         """,
         (plan_id,),

@@ -1124,6 +1124,10 @@ def _picking_totals_from_current_snapshot(
             WHERE pk.dispatch_plan_id = ANY(%s)
               AND pk.is_current = TRUE
               AND pc.related_document_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM distribuidora.dispatch_plan_orders o
+                          WHERE o.dispatch_plan_id=pk.dispatch_plan_id
+                            AND o.oc_document_id=pc.oc_document_id
+                            AND to_jsonb(o)->>'excluded_at' IS NULL)
             ORDER BY pk.dispatch_plan_id, pc.related_document_id, pc.id
         ) x
         GROUP BY x.dispatch_plan_id
@@ -1148,33 +1152,30 @@ def _picking_totals_from_invoicing_views(
     ids = sorted({int(x) for x in plan_ids if x is not None})
     if not ids:
         return {}
-    try:
-        cur.execute(
-            """
-            SELECT
-                x.dispatch_plan_id,
-                COUNT(*)::int AS document_count,
-                COALESCE(SUM(x.total_amount), 0)::float AS amount_total
-            FROM (
-                SELECT DISTINCT
-                    dpo.dispatch_plan_id,
-                    st.invoicing_document_id AS related_document_id,
-                    d.total_amount
-                FROM distribuidora.dispatch_plan_orders dpo
-                INNER JOIN distribuidora.v_orders_purchase_status st
-                    ON st.document_id = dpo.oc_document_id
-                   AND COALESCE(st.is_invoiced, FALSE) = TRUE
-                   AND st.invoicing_document_id IS NOT NULL
-                INNER JOIN distribuidora.v_documents_latest d
-                    ON d.document_id = st.invoicing_document_id
-                WHERE dpo.dispatch_plan_id = ANY(%s)
-            ) x
-            GROUP BY x.dispatch_plan_id
-            """,
-            (ids,),
-        )
-    except Exception:
-        return {}
+    cur.execute(
+        """
+        SELECT
+            x.dispatch_plan_id,
+            COUNT(*)::int AS document_count,
+            COALESCE(SUM(x.total_amount), 0)::float AS amount_total
+        FROM (
+            SELECT DISTINCT
+                dpo.dispatch_plan_id,
+                st.invoicing_document_id AS related_document_id,
+                d.total_amount
+            FROM distribuidora.dispatch_plan_orders dpo
+            INNER JOIN distribuidora.v_orders_purchase_status st
+                ON st.document_id = dpo.oc_document_id
+               AND COALESCE(st.is_invoiced, FALSE) = TRUE
+               AND st.invoicing_document_id IS NOT NULL
+            INNER JOIN distribuidora.v_documents_latest d
+                ON d.document_id = st.invoicing_document_id
+            WHERE dpo.dispatch_plan_id = ANY(%s) AND to_jsonb(dpo)->>'excluded_at' IS NULL
+        ) x
+        GROUP BY x.dispatch_plan_id
+        """,
+        (ids,),
+    )
     out: dict[int, dict[str, Any]] = {}
     for plan_id, document_count, amount_total in cur.fetchall():
         docs = int(document_count or 0)
@@ -1192,9 +1193,17 @@ def _picking_totals_by_plan_ids(cur, plan_ids: list[int]) -> dict[int, dict[str,
     Prioridad: snapshot de picking actual (monto operativo). Fallback: vistas de
     facturación. Dedup por identificador único de factura.
     """
-    snap = _picking_totals_from_current_snapshot(cur, plan_ids)
+    if not plan_ids:
+        return {}
+    # Instalaciones previas a picking/vistas: omitir la fuente ausente sin abortar la transacción.
+    cur.execute("""SELECT to_regclass('distribuidora.dispatch_plan_pickings') IS NOT NULL
+                      AND to_regclass('distribuidora.dispatch_plan_picking_clients') IS NOT NULL,
+                          to_regclass('distribuidora.v_orders_purchase_status') IS NOT NULL
+                      AND to_regclass('distribuidora.v_documents_latest') IS NOT NULL""")
+    has_picking, has_views = cur.fetchone()
+    snap = _picking_totals_from_current_snapshot(cur, plan_ids) if has_picking else {}
     missing = [int(x) for x in plan_ids if x is not None and int(x) not in snap]
-    if missing:
+    if missing and has_views:
         snap.update(_picking_totals_from_invoicing_views(cur, missing))
     return snap
 
@@ -1237,12 +1246,12 @@ def list_plans_for_driver_user(driver_user_id: int, *, limit: int = 50) -> list[
                 (
                     SELECT COUNT(*)::int
                     FROM distribuidora.dispatch_plan_orders o
-                    WHERE o.dispatch_plan_id = dp.id
+                    WHERE o.dispatch_plan_id = dp.id AND to_jsonb(o)->>'excluded_at' IS NULL
                 ) AS order_count,
                 (
                     SELECT COUNT(DISTINCT o.client_id)::int
                     FROM distribuidora.dispatch_plan_orders o
-                    WHERE o.dispatch_plan_id = dp.id
+                    WHERE o.dispatch_plan_id = dp.id AND to_jsonb(o)->>'excluded_at' IS NULL
                       AND o.client_id IS NOT NULL
                 ) AS client_count
             FROM distribuidora.dispatch_plan dp
@@ -1265,6 +1274,85 @@ def list_plans_for_driver_user(driver_user_id: int, *, limit: int = 50) -> list[
         return rows
     finally:
         conn.close()
+
+
+def current_helper_names(cur, plan_id: int) -> list[str]:
+    """Nombres vigentes solo si la dotación y el chofer siguen siendo los confirmados."""
+    cur.execute("SELECT to_regclass('distribuidora.transport_event')")
+    if not cur.fetchone()[0]:
+        return []
+    cur.execute("""
+        SELECT e.payload->'helpers', p.assistant_count, p.driver_user_id
+          FROM distribuidora.dispatch_plan p
+          JOIN distribuidora.transport_event e ON e.plan_id=p.id
+           AND e.period=date_trunc('month',p.planning_date)::date AND e.kind='crew'
+         WHERE p.id=%s AND p.assistant_count>0
+           AND NOT EXISTS (SELECT 1 FROM distribuidora.dispatch_plan_order_events a
+               WHERE a.dispatch_plan_id=p.id AND a.action IN ('assign_driver','update_peonetas')
+                 AND a.created_at>=e.happened_at)
+         ORDER BY e.id DESC LIMIT 1""", (plan_id,))
+    row = cur.fetchone()
+    if not row:
+        return []
+    helpers, count, driver = row
+    keys = {h["key"] for h in helpers}
+    if len(helpers) != count or len(keys) != count or f"u:{driver}" in keys:
+        return []
+    return [h["name"] for h in helpers]
+
+
+def _departure_check(cur, plan: dict[str, Any]) -> dict[str, Any] | None:
+    """Control informativo sobre el picking vigente, sin modificar el despacho o las visitas."""
+    cur.execute("SELECT to_regclass('distribuidora.dispatch_plan_pickings')")
+    if not cur.fetchone()[0]:
+        return None
+    cur.execute("""
+        SELECT k.version, p.needs_recalculation OR p.invalidated_at IS NOT NULL,
+               CASE WHEN p.peonetas_recorded OR p.assistant_count>0 THEN p.assistant_count END,
+               (SELECT count(*) FROM distribuidora.dispatch_plan_orders o
+                  WHERE o.dispatch_plan_id=p.id AND o.excluded_at IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM distribuidora.dispatch_plan_picking_clients pc
+                     WHERE pc.picking_id=k.id AND pc.oc_document_id=o.oc_document_id
+                       AND pc.related_document_id IS NOT NULL)),
+               (SELECT count(*) FROM distribuidora.dispatch_plan_picking_clients pc
+                  WHERE pc.picking_id=k.id AND pc.is_probable_included),
+               (SELECT count(*) FROM distribuidora.dispatch_plan_picking_products pr
+                  WHERE pr.picking_id=k.id AND (pr.sin_unidad_caja OR COALESCE(pr.units_per_box,0)<=0)),
+               (SELECT count(*) FROM distribuidora.dispatch_plan_picking_products pr WHERE pr.picking_id=k.id),
+               (SELECT count(*) FROM distribuidora.dispatch_plan_picking_clients pc
+                    WHERE pc.picking_id=k.id AND pc.related_document_id IS NOT NULL),
+               (SELECT count(*) FROM distribuidora.dispatch_plan_picking_clients pc
+                    WHERE pc.picking_id=k.id AND NOT EXISTS (
+                       SELECT 1 FROM distribuidora.dispatch_plan_orders o
+                        WHERE o.dispatch_plan_id=p.id AND o.oc_document_id=pc.oc_document_id
+                          AND o.excluded_at IS NULL))
+          FROM distribuidora.dispatch_plan p
+          LEFT JOIN distribuidora.dispatch_plan_pickings k ON k.dispatch_plan_id=p.id AND k.is_current
+         WHERE p.id=%s AND p.driver_user_id=%s""", (plan["id"], plan["driver_user_id"]))
+    result = cur.fetchone()
+    if not result:
+        return None
+    version, stale, count, missing, probable, no_factor, lines, documents, extra = result
+    alerts = []
+    if not version:
+        alerts.append("Falta el picking vigente. Confirma la carga con bodega.")
+    elif not lines or not documents:
+        alerts.append("Picking sin productos o documentos. Revisa la carga con bodega.")
+    if extra:
+        alerts.append(f"Documentos fuera del plan activo: {extra}. Revisa la carga con bodega.")
+    if stale:
+        alerts.append("La planificación cambió. Confirma la versión con bodega.")
+    if missing and version:
+        alerts.append(f"Órdenes sin documento en el picking: {missing}.")
+    if probable:
+        alerts.append(f"Documentos por confirmar: {probable}.")
+    if no_factor:
+        alerts.append(f"Productos sin conversión a cajas: {no_factor}. Revisa las unidades.")
+    helpers = current_helper_names(cur, plan["id"]) if count else []
+    if count is None or len(helpers) != count:
+        alerts.append("Falta confirmar la tripulación con bodega.")
+        helpers = []
+    return dict(version=version, assistant_count=count, helpers=helpers, alerts=alerts)
 
 
 def get_plan_summary_for_driver(
@@ -1292,12 +1380,12 @@ def get_plan_summary_for_driver(
                 (
                     SELECT COUNT(*)::int
                     FROM distribuidora.dispatch_plan_orders o
-                    WHERE o.dispatch_plan_id = dp.id
+                    WHERE o.dispatch_plan_id = dp.id AND to_jsonb(o)->>'excluded_at' IS NULL
                 ) AS order_count,
                 (
                     SELECT COUNT(DISTINCT o.client_id)::int
                     FROM distribuidora.dispatch_plan_orders o
-                    WHERE o.dispatch_plan_id = dp.id
+                    WHERE o.dispatch_plan_id = dp.id AND to_jsonb(o)->>'excluded_at' IS NULL
                       AND o.client_id IS NOT NULL
                 ) AS client_count
             FROM distribuidora.dispatch_plan dp
@@ -1316,6 +1404,7 @@ def get_plan_summary_for_driver(
         cols = [d[0] for d in cur.description]
         plan = dict(zip(cols, row))
         _attach_picking_totals(cur, [plan])
+        plan["departure"] = _departure_check(cur, plan)
         cur.close()
         return plan
     finally:

@@ -350,6 +350,7 @@ class OutboxSyncRuntime {
       })
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("lq-outbox-changed"))
+        window.dispatchEvent(new CustomEvent("lq-outbox-confirmed", { detail: { planId: fresh.planId } }))
       }
       return "ok"
     } catch (err) {
