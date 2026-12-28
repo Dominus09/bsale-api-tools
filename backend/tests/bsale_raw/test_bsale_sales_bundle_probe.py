@@ -32,7 +32,7 @@ class Client:
         rows=self.children[key];offset=params["offset"]
         return {"count":len(rows),"items":rows[offset:offset+params["limit"]]}
 
-@pytest.mark.parametrize("kind",[1,6,9])
+@pytest.mark.parametrize("kind",[1,6,9,10,25])
 def test_sales_bundle(kind):
     c=Client(kind);expected=parse_header(c.header,day=DAY,document_type=kind)
     bundle,taxes=get_bundle(c,DAY,kind,expected)

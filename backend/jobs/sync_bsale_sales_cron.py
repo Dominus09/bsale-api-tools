@@ -107,9 +107,14 @@ def tick(conn, budget, now, emit=print):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--apply", action="store_true", required=True)
-    parser.parse_args(argv)
+    parser.add_argument(
+        "--manual-history", action="store_true",
+        help="Procesa solo fechas pendientes de boletas manuales (tipo 10) de BC, "
+             "desde 2025 hasta ayer. Repite el comando para continuar por lotes.",
+    )
+    args = parser.parse_args(argv)
     try:
         with closing(get_connection()) as conn:
             with transaction(conn) as cur:
@@ -126,6 +131,8 @@ def main(argv=None):
                 with closing(client.session):
                     try:
                         budget = CronBudget(client, bucket)
+                        if args.manual_history:
+                            return supplement(conn, budget, now, manual_history=True)
                         fiscal = tick(conn, budget, now)
                         return fiscal | supplement(conn, budget, now)
                     finally:
@@ -133,6 +140,9 @@ def main(argv=None):
                         print(f"BC | HTTP={stats.requests} | 429={stats.http_429} | 5xx={stats.http_5xx}")
     except SalesWorkerBusy:
         print("BC | OMITIDO | otro proceso de ventas activo")
+        if args.manual_history:
+            print("BC | Repite el comando cuando termine el proceso activo.")
+            return 1
         return 0
     except Exception as exc:
         print(f"BC | ERROR | {error_label(exc)}")

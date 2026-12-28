@@ -63,48 +63,90 @@ def sync_notes(conn, client, today, night):
     print(f"NC | revisadas={checked} | sin confirmar={unknown}")
 
 
-def voucher_days(conn, now):
-    today = now.date()
-    yield today
-    night = 1 <= now.hour < 6
-    recent = today - timedelta(days=1+((now.hour-1)*4+now.minute//15)%7)
-    if night and recent >= date(2025,1,1):
-        yield recent
-    if not night and now.hour < 6:
-        return
+START = date(2025, 1, 1)
+LABELS = {25: "VALE", 10: "BOLETA MANUAL"}
+
+
+def pending_days(conn, today, kinds, *, night, exclude=None):
+    """One independent checkpoint per date and type. Never reopen a closed
+    voucher window just because the manual receipt inventory is missing."""
     with transaction(conn) as cur:
-        cur.execute("""SELECT %s::date-i FROM generate_series(1,%s::date-date '2025-01-01') i
+        cur.execute("""SELECT %s::date-i AS day,k.kind
+            FROM generate_series(1,%s::date-date '2025-01-01') i
+            CROSS JOIN unnest(%s::int[]) k(kind)
             LEFT JOIN bsale_raw.sales_sync_windows w ON w.company_id=3 AND w.office_id=1
-              AND w.document_type_id=25 AND w.emission_date=%s::date-i
+              AND w.document_type_id=k.kind AND w.emission_date=%s::date-i
             WHERE w.status IS DISTINCT FROM 'complete' AND (%s OR i=1)
-            ORDER BY w.manifest_checked_at NULLS FIRST,i LIMIT %s""",
-            (today,today,today,night,200 if night else 1))
-        days = cur.fetchall()
-    for day, in days:
-        if not night or day != recent:
-            yield day
+              AND %s::date-i IS DISTINCT FROM %s::date
+            ORDER BY (i<=7) DESC,w.manifest_checked_at NULLS FIRST,day,k.kind LIMIT 200""",
+            (today, today, list(kinds), today, night, today, exclude))
+        return cur.fetchall()
 
 
-def supplement(conn, client, now):
+def commercial_days(conn, now, kinds, *, manual_history=False):
+    today = now.date()
+    if today < START:
+        raise ValueError("Before historical scope")
+    if manual_history:
+        yield from pending_days(conn, today, (10,), night=True)
+        return
+    for kind in kinds:
+        yield today, kind
+    night = 1 <= now.hour < 6
+    recent = None
+    if night:
+        recent = today - timedelta(days=1+((now.hour-1)*4+now.minute//15)%7)
+        if recent >= START:
+            for kind in kinds:
+                yield recent, kind
+    elif now.hour < 6:
+        return
+    yield from pending_days(conn, today, kinds, night=night, exclude=recent)
+
+
+def supplement(conn, client, now, *, manual_history=False):
     if not client.can_continue:
         return 0
     with transaction(conn) as cur:
-        cur.execute("SELECT to_regclass('bsale_raw.sales_nc_flags')")
-        if not cur.fetchone()[0]:
+        cur.execute("""SELECT to_regclass('bsale_raw.sales_nc_flags'),
+                              to_regclass('bsale_raw.sales_report_precision')""")
+        flags_table, precision_table = cur.fetchone()
+        if not flags_table:
             print("Comercial | falta migración 083")
             return 1
+        # Only enable type 10 after the voucher view understands manual receipts.
+        if precision_table:
+            cur.execute("""SELECT EXISTS (SELECT 1 FROM bsale_raw.document_types
+                WHERE company_id=3 AND bsale_id=10 AND missing_since IS NULL
+                AND upper(trim(payload->>'name'))='BOLETA MANUAL'
+                AND payload->>'use'='0' AND payload->>'isSalesNote' IN ('0','false'))""")
+            ready = cur.fetchone()[0]
+        else:
+            ready = False
+    if not ready:
+        print("Comercial | revisar migración 084 y catálogo de boleta manual (10)")
+        if manual_history:
+            return 1
     client.begin_history(now)
-    errors = 0
+    errors = not ready
+    kinds = tuple(LABELS) if ready else (25,)
     try:
-        for day in voucher_days(conn, now):
+        for day, kind in commercial_days(conn, now, kinds, manual_history=manual_history):
             if not client.can_continue:
                 break
-            rows = _process_day_locked(conn,client,day,50,drain_day=True,
-                                       provisional=day==now.date(),kinds=(25,))
-            errors += sum(bool(r["errors"]) for r in rows)
-            print(f"VALE | {day} | {rows[0]['complete']}/{rows[0]['expected']}")
-            if day == now.date() and client.can_continue:
-                sync_notes(conn,client,day,client.history_started)
+            row, = _process_day_locked(conn, client, day, 50, drain_day=True,
+                                       provisional=day == now.date(), kinds=(kind,))
+            errors |= bool(row["errors"] or row["status"] == "blocked")
+            print(f"{LABELS[kind]} | {day} | {row['complete']}/{row['expected']} | {row['status']}")
+            if kind == 25 and day == now.date() and client.can_continue:
+                sync_notes(conn, client, day, client.history_started)
     except BudgetExceeded:
         pass
-    return int(bool(errors) or client.stop_reason not in (None,"BUDGET"))
+    if manual_history:
+        with transaction(conn) as cur:
+            cur.execute("""SELECT count(*) FROM bsale_raw.sales_sync_windows
+                WHERE company_id=3 AND office_id=1 AND document_type_id=10 AND status='complete'
+                AND emission_date >= %s AND emission_date < %s""", (START, now.date()))
+            pending = (now.date()-START).days - cur.fetchone()[0]
+        print(f"BOLETA MANUAL | días pendientes hasta ayer={pending}")
+    return int(errors or client.stop_reason not in (None, "BUDGET"))
