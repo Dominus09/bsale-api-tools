@@ -1,4 +1,4 @@
-import type {BuyingSignal,FieldCatalog,FieldProduct,SalesClientProfile} from "./api"
+import type {BuyingSignal,FieldCatalog,FieldProduct,SalesClientProfile,SalesOpportunities,SalesOpportunity,OpportunityProduct} from "./api"
 import {available,bonusOpportunity,currentPrice,fold,isMelinka,priceOrder,santiagoDay,units,type DraftLine} from "./sales-field.ts"
 import {simulate,type DiscountPolicy} from "./discounts.ts"
 
@@ -10,6 +10,18 @@ const aliases = new Map([
 export function guideQuery(input:string) {
   const key=fold(input)
   return aliases.get(key) ?? key
+}
+
+// A cached route can outlive a login, a change of seller or the commercial day.
+export function clientOpportunity(data:SalesOpportunities|null,id:number,seller:string|undefined,day:string){
+  if(!data?.complete||!seller||data.date!==day||data.seller!==seller)return
+  const item=data.items.find(row=>row.id===id&&row.seller===seller)
+  if(!item)return
+  return data.products_complete?item:{...item,products:[]}
+}
+
+export function volumeChange(item:OpportunityProduct){
+  return units(item.before_units,item.units_per_box)+" → "+units(item.recent_units,item.units_per_box)
 }
 
 function historyFor(profile:SalesClientProfile) {
@@ -34,6 +46,7 @@ export function typicalSpend(profile:SalesClientProfile) {
 export type GuideMode="plan"|"known"|"lost"|"new"
 type Context={
   profile:SalesClientProfile
+  opportunity?:SalesOpportunity
   catalog:FieldCatalog
   policy:DiscountPolicy|null
   now:number
@@ -135,6 +148,9 @@ export function guidePool(context:Context) {
   const day=santiagoDay(new Date(now))
   const island=isMelinka(catalog,profile.client.client_id,profile.client.city)
   const history=historyFor(profile)
+  const offer=context.opportunity
+  const changes=new Map((offer?.id===profile.client.client_id&&offer.seller===catalog.seller&&!offer.ordered_today
+    ?offer.products:[]).map(p=>[p.variant_id,p]))
   const anchors=new Set(lines.map(row=>row.id))
   const blocked=new Set(skip)
   const {trending,pairs}=marketFor(catalog,profile)
@@ -170,21 +186,30 @@ export function guidePool(context:Context) {
       if(previous&&available(product,now)!=null&&product.units_per_box)low++
       return []
     }
-    const personal=previous&&personalSignal(previous,day,profile.coverage.recent_complete)
+    // A 28-day total is not an order size. Keep the usual quantity, stock guard,
+    // buying cycle and the same price/discount engine as any other proposal.
+    const change=changes.get(id)
+    const rhythm=previous&&personalSignal(previous,day,profile.coverage.recent_complete)
+    const personal=change&&(!previous||previous.last_purchase<=change.last_purchase)?{
+      label:change.status==="lost"?"Recuperar":"Bajó la compra",
+      reason:volumeChange(change)+" · Períodos de 28 días",
+      score:change.status==="lost"?150:125,
+      early:rhythm?.early??(Date.parse(day)-Date.parse(change.last_purchase)<3*86400000)
+    }:rhythm
     const local=trending.get(id)
     const observed=search||category
     const fallback=observed?{label:"Alternativa",score:1,reason:"Por tu búsqueda · Sin compras registradas de este cliente"}:undefined
-    if(personal&&previous){
+    if(personal){
       counts.known++
-      known.push({product,priority:personal.score,reason:personal.label+" · "+previous.purchases+
-        (previous.purchases===1?" compra":" compras")+" · "+previous.last_purchase.split("-").reverse().join("/")})
+      known.push({product,priority:personal.score,reason:previous?personal.label+" · "+previous.purchases+
+        (previous.purchases===1?" compra":" compras")+" · "+previous.last_purchase.split("-").reverse().join("/"):personal.reason})
     }
     if(personal?.label==="Recuperar")counts.lost++
     const inOrder=lines.some(line=>pairs.get(id)?.has(line.id))
-    if(!previous&&(local||fallback||inOrder))counts.new++
+    if(!personal&&(local||fallback||inOrder))counts.new++
     if(mode==="lost"&&personal?.label!=="Recuperar")return []
-    if(mode==="known"&&!previous)return []
-    if(mode==="new"&&(previous||!(local||fallback||inOrder)))return []
+    if(mode==="known"&&!personal)return []
+    if(mode==="new"&&(personal||!(local||fallback||inOrder)))return []
     if(mode==="plan"&&!search&&!category&&personal?.early&&context.startWith!==id)return []
     if(!personal&&!local&&!fallback&&!pairs.has(id))return []
     const relevance=Math.min(8,2*Math.log2(1+(affinity.get(key)??0)))
@@ -233,7 +258,7 @@ export function guidedSelection(context:Context,pool=guidePool(context)):Idea[] 
       let score=signal.score+item.rank
       if(mode==="plan"&&selected.length<2&&personal&&!personal.early)score+=100
       if(pair)score+=selected.length===2||lines.length?36:10
-      if(mode==="plan"&&selected.length===2&&!previous&&local)score+=24
+      if(mode==="plan"&&selected.length===2&&!personal&&local)score+=24
       if(selected.some(other=>brand(other.product)===brand(product)))score-=45
       if(selected.some(other=>fold(other.product.category||"")===item.key))score-=8
       if(selected.some(other=>other.label===signal.label)&&personal)score-=5

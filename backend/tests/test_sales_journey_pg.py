@@ -925,6 +925,16 @@ def test_route_rules_migration_and_confirmation(service):
     owner={"id":1}
     def sample(data):
         return next(row for row in data["items"] if row["id"]==901)
+    # A regular SKU without a special deal must retain its resolved SEC.
+    from psycopg2.extras import RealDictCursor
+    with closing(service()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        item = {"id": 901}
+        rr.attach(cur, [item], DAY)
+        assert item["units_per_box"] == 12 and "special" not in item
+        cur.execute("UPDATE bsale.products_master SET units_per_box=6 WHERE barcode='00901'")
+        rr.attach(cur, [item], DAY)
+        assert item["conflict"] and item["units_per_box"] is None
+        conn.rollback()
     assert sample(rr.manage(owner))["mode"]=="pending"
     edit=rr.Change(targets=[dict(id=901,revision=0)],field="mode",value="boxes")
     assert sample(rr.manage(owner,edit))["mode"]=="boxes"
@@ -1122,3 +1132,111 @@ def test_offline_recovery_replay_and_retry(service,monkeypatch):
     order=recovery.Result(**dict(values,request_id=uuid4(),status="done",reason="Pedido tomado",
                                  follow_up=None,follow_up_at=None))
     assert recovery.record(seller,101,order)["saved"]
+
+
+def test_opportunities_active_portfolio_and_confirmed_units(service, monkeypatch):
+    """Synthetic 84-day series, independent of seasonal fixtures in this module."""
+    from datetime import timedelta
+    from backend.services import sales_opportunities as opportunities
+    day = date(2028, 4, 1)
+    monkeypatch.setattr(svc, "today", lambda: day)
+    if not svc.get_today({"id": 2})["seller"]:
+        svc.assign_seller({"id": 1}, "vendedor_1", 2, None)
+
+    with closing(service()) as conn, conn.cursor() as cur:
+        conn.autocommit = True
+        cur.execute("""
+            ALTER TABLE bsale_raw.documents ADD COLUMN details_count int DEFAULT 1;
+            ALTER TABLE bsale_raw.document_details ADD COLUMN bsale_id bigint,
+                ADD COLUMN related_detail_id bigint;
+            CREATE SCHEMA IF NOT EXISTS distribuidora;
+            CREATE TABLE IF NOT EXISTS distribuidora.documents(company_id int,office_id int,client_id int,
+                document_type_id int,state int,emission_date timestamp);
+            INSERT INTO bsale_raw.sales_sync_windows
+                SELECT 3,1,k,date '2028-04-01'-i,'complete' FROM generate_series(1,84) i
+                CROSS JOIN unnest(ARRAY[1,6,9,10,25]) k;
+            INSERT INTO bsale.rutero(company_id,bsale_id,nombre_fantasia,city,vendedor,activo)
+                SELECT 3,i,'Local QA '||i,CASE WHEN i=803 THEN ' MELINKA ' ELSE 'Ciudad QA' END,
+                    CASE WHEN i=802 THEN 'vendedor_2' ELSE 'vendedor_1' END,i<>804
+                FROM generate_series(801,808) i;
+            INSERT INTO bsale.products VALUES(3,810,401,'Marca QA'),(3,811,401,'Otra QA');
+            INSERT INTO bsale.variants VALUES
+                (3,821,810,'Lata (SEC 12)','A','81001',12),
+                (3,822,810,'Botella (SEC 6)','B','81002',6),
+                (3,823,811,'Bolsa (SEC 1)','C','81003',1);
+            INSERT INTO bsale_raw.variants VALUES(3,821,0,NULL),(3,822,0,NULL),(3,823,0,NULL);
+            INSERT INTO bsale_raw.documents(company_id,office_id,bsale_id,client_id,document_type_id,
+                emission_date,state,payload,number)
+                SELECT 3,1,c*100+i,c,6,date '2028-04-01'-i,0,
+                    jsonb_build_object('netAmount',CASE WHEN i>56 THEN 150 WHEN i>28 THEN 100
+                    WHEN c IN (805,806) THEN 400 ELSE 210 END),c*100+i
+                FROM generate_series(801,808) c CROSS JOIN unnest(ARRAY[84,57,56,35,29,1]) i
+                WHERE NOT (c=808 AND i=1);
+            INSERT INTO bsale_raw.document_details
+                SELECT 3,bsale_id,CASE WHEN bsale_id%100<>1 THEN 821 WHEN client_id=805 THEN 822
+                    WHEN client_id IN (802,806) THEN 821 ELSE 823 END,
+                    'a',CASE WHEN bsale_id%100=1 THEN 6 ELSE 12 END,'{}',bsale_id,NULL
+                FROM bsale_raw.documents WHERE client_id BETWEEN 801 AND 808;
+            INSERT INTO distribuidora.documents(company_id,office_id,client_id,document_type_id,state,emission_date)
+                VALUES (3,1,802,33,0,'2028-04-01 17:00'),(3,1,801,33,1,'2028-04-01'),
+                       (3,2,801,33,0,'2028-04-01'),(3,1,801,33,0,'2028-04-02');
+            INSERT INTO bsale_raw.documents(company_id,office_id,bsale_id,client_id,document_type_id,
+                emission_date,state,payload,number) VALUES
+                (3,1,91000,801,9,'2028-03-31',0,'{"netAmount":60}',91000),
+                (3,1,91001,801,10,'2028-03-04',0,'{"netAmount":25}',91001),
+                (3,1,91002,801,25,'2028-03-05',0,'{"netAmount":20}',91002),
+                (3,1,91003,801,25,'2028-03-06',0,'{"netAmount":25}',91003),
+                (3,1,91004,801,6,'2028-04-01',0,'{"netAmount":900}',91004),
+                (3,1,91005,801,6,'2028-03-29',1,'{"netAmount":900}',91005),
+                (3,2,91006,801,6,'2028-03-29',0,'{"netAmount":900}',91006);
+            INSERT INTO bsale_raw.document_details VALUES
+                (3,91000,821,'a',24,'{}',91000,NULL),(3,91001,823,'a',1,'{}',91001,91003),
+                (3,91002,823,'a',1,'{}',91002,NULL),(3,91003,823,'a',1,'{}',91003,NULL),
+                (3,80101,821,'stale',72,'{}',99998,NULL);
+            UPDATE bsale_raw.documents SET details_complete=false WHERE bsale_id=80701;
+        """)
+        folder = Path(__file__).resolve().parents[1]/"sql"
+        for migration in ("083_sales_commercial.sql", "084_sales_manual_receipts.sql"):
+            cur.execute((folder/migration).read_text())
+        cur.execute("""
+            INSERT INTO bsale_raw.sales_nc_flags VALUES(3,1,91000,'a',true,false);
+            INSERT INTO bsale_raw.sales_report_precision
+                VALUES(3,1,91002,'a',15,15,repeat('a',64)),(3,1,91001,'old',700,700,repeat('a',64));
+        """)
+
+        def report():
+            return opportunities.report({"id": 2})
+
+        board = opportunities.report({"id": 1}, management=True)
+        assert board["through"] == day-timedelta(days=1)
+        assert all(board[key] for key in ("complete","supplementary_complete","baseline_complete",
+                                          "orders_complete","products_complete"))
+        assert board["omitted_products"] == 1
+        items = {row["id"]: row for row in board["items"]}
+        assert set(items) == {801, 802, 806, 807}  # exclude island, inactive, substitution, lapsed
+        assert items[802]["ordered_today"] and not items[801]["ordered_today"]
+        assert items[802]["risk"] and items[802]["sustained"]  # exactly 30%
+        assert not items[806]["risk"] and items[806]["products"][0]["status"] == "down"
+        assert items[806]["products"][0]["recent_units"] == 6
+        assert items[807]["products"] == []
+        assert items[801]["recent_net"] == 190 and items[801]["before_net"] == 300
+        assert (items[801]["before_days"],items[801]["recent_days"]) == (3,3)
+        change, = items[801]["products"]
+        assert (change["status"],change["before_units"],change["recent_units"]) == ("lost",36,0)
+        assert change["units_per_box"] == 12 and change["category"] == "Bebidas"
+        assert change["last_purchase"] == day-timedelta(days=29)
+        own = report()
+        assert own["seller"] == "vendedor_1" and {r["id"] for r in own["items"]} == {801,806,807}
+        for uid in (4,5,6,7):
+            with pytest.raises(HTTPException):
+                opportunities.report({"id":uid})
+        cur.execute("UPDATE bsale_raw.sales_nc_flags SET price_adjustment=false WHERE document_id=91000")
+        assert next(r for r in report()["items"] if r["id"]==801)["products"] == []
+        cur.execute("UPDATE bsale_raw.sales_nc_flags SET version_hash='other' WHERE document_id=91000")
+        assert report()["omitted_products"] == 2
+        cur.execute("UPDATE bsale_raw.sales_sync_windows SET status='pending' WHERE emission_date='2028-01-08'")
+        partial = report()
+        assert not partial["baseline_complete"] and not any(r["sustained"] for r in partial["items"])
+        assert partial["complete"] and not partial["supplementary_complete"]
+        cur.execute("UPDATE bsale_raw.sales_sync_windows SET status='pending' WHERE emission_date='2028-03-31'")
+        assert not report()["complete"] and report()["items"] == []

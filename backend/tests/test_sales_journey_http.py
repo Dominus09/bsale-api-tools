@@ -127,3 +127,30 @@ def test_discount_approval_erp_owner_and_seller_separation(monkeypatch):
     app.dependency_overrides[r.require_seller] = lambda: {"id": 2}
     assert client.put(f"/distribuidora/pwa/sales/discount-requests/{ticket}",
                       json={"seller_user_id": 1, "approved": True}).status_code == 422
+
+
+def test_opportunities_require_seller_or_owner_and_ignore_foreign_scope(monkeypatch):
+    app = FastAPI()
+    app.include_router(r.router)
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS", "1")
+    report = Mock(return_value={"items": []})
+    monkeypatch.setattr(r.sales_opportunities, "report", report)
+    client = TestClient(app)
+    field = "/distribuidora/pwa/sales/opportunities"
+    dashboard = "/distribuidora/sales-management/opportunities"
+
+    def denied():
+        raise HTTPException(403)
+
+    app.dependency_overrides[r.require_seller] = denied
+    app.dependency_overrides[r.require_management_access] = lambda: {"id": 5, "is_owner": True}
+    assert client.get(field).status_code == client.get(dashboard).status_code == 403
+    report.assert_not_called()
+    app.dependency_overrides[r.require_seller] = lambda: {"id": 2}
+    app.dependency_overrides[r.require_management_access] = lambda: {"id": 1}
+    response = client.get(field+"?seller=vendedor_2&management=true")
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    report.assert_called_once_with({"id": 2})
+    response = client.get(dashboard)
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    report.assert_called_with({"id": 1}, management=True)

@@ -473,6 +473,22 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .seller .guide-known button{display:block;white-space:normal;text-align:left}
 .seller .guide-known small{display:block;font-size:.83rem;color:#bdc6d5;font-weight:400}
 .guide-pitch small+strong{display:block;margin-top:10px}
+.guide-intro{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.seller .guide-intro .sales-line{margin:0 0 5px}
+.seller .guide-intro .stock-detail{margin:0}
+.seller .guide-intro .guide-pitch{padding:10px 12px}
+.guide-intro .guide-pitch small{line-height:1.45;color:#e0d5dd}
+.seller .guide-intro .guide-pitch p{font-size:.95rem;margin:7px 0}
+.seller .guide-intro .btn-primary,.seller .guide-toggle{width:100%;margin:8px 0 0}
+.seller .guide-toggle{font-size:.85rem}
+.seller .guide-toggle[aria-expanded=true]{margin-bottom:10px}
+.guide-changes{font-size:.86rem}
+.seller .guide-changes summary{color:#efc4cd;min-height:44px;line-height:1.45}
+.guide-changes summary strong{color:#ffda90}
+.guide-changes[open]{padding-bottom:10px}
+.guide-changes ul{list-style:none;padding:0;margin:6px 0;max-height:34dvh;overflow:auto}
+.guide-changes li{border-top:1px solid var(--border);padding:7px 0}
+.guide-changes li small{color:#ffda90;margin-top:3px}
 .completion,.contact-dialog{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .contact-dialog .sales-line button{flex:none}
 .seller .completion{padding:10px 12px;scroll-margin-top:88px}

@@ -1,6 +1,8 @@
 "use client"
 import {ContactContext,contactWhatsapp} from "./use-sales-contacts"
 import {SalesGuide} from "./sales-guide"
+import {GuideIntro} from "./sales-opportunity"
+import {clientOpportunity} from "@/lib/sales-guide"
 import {DiscountTools,ProductQuote} from "./sales-discounts"
 import {buildAddressSearchUrl,buildGoogleMapsNavigation} from "@/lib/navigation"
 import {SalesIcon} from "./sales-navigation"
@@ -38,12 +40,12 @@ export function useProfileNavigation(){
   return {id,open,back,reset}
 }
 
-export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;ordered?:boolean}){
-  const {pack,login,choose,openOrder,publications,agenda}=useField()
+export function SalesProfile({id,onBack,ordered:hasOrder}:{id:number;onBack:()=>void;ordered?:boolean}){
+  const {pack,login,choose,openOrder,publications,agenda,buyers,opportunities}=useField()
   const [selected,pick]=useState<number|null>(null)
   const [tab,change]=useState("Resumen")
   const [gross,setGross]=useState(false)
-  const {profile,cached,error,retry}=useSalesProfile(id)
+  const {profile,cached,error,retry,offlineMissing}=useSalesProfile(id)
   const [now,tick]=useState(Date.now)
   useEffect(()=>{
     const sync=()=>tick(Date.now())
@@ -52,6 +54,9 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
     return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",sync)}
   },[])
   const day=santiagoDay(new Date(now))
+  const opportunity=clientOpportunity(opportunities,id,agenda?.seller?.code,day)
+  const ordered=!!(hasOrder||buyers?.has(id)||opportunity?.ordered_today)
+  const orderNotice=ordered&&<p className="field-notice">Ya tiene una OC hoy. Revisa el pedido en Bsale antes de ofrecer más productos.</p>
   const island=!!pack?.catalog.melinka.includes(id)||fold(profile?.client.city||"")==="melinka"
   const actions=publications?.date===day?publications.strategies.filter(s=>s.starts_on<=day&&day<=s.ends_on):[]
   function products(rows:SalesProductHistory[]){
@@ -85,6 +90,18 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
   const catalog=pack?.portfolio.items.some(c=>c.client_id===id)
   const active=actions.find(a=>a.policy)
   const back=<button onClick={onBack}>← Volver</button>
+  if(!profile&&offlineMissing&&opportunity)return <div className="sales-profile">
+    <header className="profile-header">
+      <div className="sales-line">{back}<small className="muted">Resumen sin conexión</small></div>
+      <h1>{opportunity.name}</h1><small>{opportunity.city}</small>
+    </header>
+    <section className="card">
+      {orderNotice}
+      <GuideIntro item={opportunity} question={!ordered}/>
+      <small className="muted">Con señal podrás consultar la ficha completa y confirmar precios y stock.</small>
+      <button onClick={retry}>Reintentar</button>
+    </section>
+  </div>
   if(!profile||profile.client.client_id!==id||profile.date!==day)return <div className="sales-profile">{back}
     {error||profile?.date&&profile.date!==day?<section className="card">
       <p role="alert">{error||"Cambió el día. Actualiza la ficha."}</p>
@@ -129,12 +146,14 @@ export function SalesProfile({id,onBack,ordered}:{id:number;onBack:()=>void;orde
         <div className="offer-heading"><h2>Qué ofrecer hoy</h2>
           {active&&<DiscountTools key={[id,active.id,active.revision,day,stats.last_purchase].join(":")} action={active} day={day} profile={profile} ordered={ordered}/>}
         </div>
-        {ordered&&<p className="field-notice">Ya tiene una OC hoy. Revisa el pedido en Bsale antes de ofrecer más productos.</p>}
+        {orderNotice}
         {profile.history?.[0]?.note&&<small className="muted">Última gestión · {profile.history[0].note}</small>}
         {partial&&<small className="order-alert">Historial parcial · {coverage.closed}/{coverage.expected} días de BC</small>}
-        {pack&&catalog&&login?<SalesGuide key={JSON.stringify([login.key,pack.catalog.seller,id,day])}
-          profile={profile} source={pack.catalog} login={login} policy={active?.policy??null} now={now} quote={pick}/>:
-          <p className="muted">Actualiza el catálogo y la cartera para ver las sugerencias.</p>}
+        {pack&&catalog&&login?<SalesGuide key={JSON.stringify([login.key,pack.catalog.seller,id,day,ordered])}
+          profile={profile} source={pack.catalog} login={login} policy={active?.policy??null} now={now} quote={pick}
+          opportunity={opportunity} ordered={ordered}/>:
+          <><GuideIntro item={opportunity} question={!ordered}/>
+          <p className="muted">Actualiza el catálogo y la cartera para ver las sugerencias.</p></>}
       </section>
     </div>
     {tab==="Resumen"&&<>

@@ -1032,6 +1032,24 @@ export function getSalesClientProfile(id:number,signal?:AbortSignal){
   return apiFetch<SalesClientProfile>("/distribuidora/pwa/sales/clients/"+id,{cache:"no-store",signal})
 }
 
+export type OpportunityProduct = {
+  variant_id:number; name:string; description:string; category:string|null; units_per_box:number|null
+  before_units:number; recent_units:number; last_purchase:string; status:"lost"|"down"
+}
+export type SalesOpportunity = {
+  id:number; seller:string; name:string; city:string|null
+  before_net:number; recent_net:number; before_days:number; recent_days:number; last_purchase:string
+  risk:boolean; sustained:boolean; ordered_today:boolean; products:OpportunityProduct[]
+}
+export type SalesOpportunities = {
+  date:string; through:string; seller:string; complete:boolean; products_complete:boolean; orders_complete:boolean
+  supplementary_complete?:boolean; baseline_complete?:boolean; omitted_products?:number
+  items:SalesOpportunity[]
+}
+export function getSalesOpportunities(signal:AbortSignal){
+  return apiFetch<SalesOpportunities>("/distribuidora/pwa/sales/opportunities",{signal,cache:"no-store"})
+}
+
 export type SalesCalls = {
   date: string
   items: {id:number; name:string; city:string|null; phone:string|null; phone_only:boolean|null;

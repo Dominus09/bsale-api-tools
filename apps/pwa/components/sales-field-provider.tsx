@@ -1,15 +1,61 @@
 "use client"
 import {createContext,useContext,useEffect,useState} from "react"
-import {getSalesPublications,type SalesPublications,getFieldCatalog,getSalesPortfolio,getSalesClientProfile,ApiError,type FieldCatalog,type SalesPortfolio,type SalesToday,type SalesClientProfile} from "@/lib/api"
+import {getSalesOpportunities,type SalesOpportunities,getSalesPublications,type SalesPublications,getFieldCatalog,getSalesPortfolio,getSalesClientProfile,ApiError,type FieldCatalog,type SalesPortfolio,type SalesToday,type SalesClientProfile} from "@/lib/api"
 import {read,save,sameLogin,type Login} from "@/lib/sales-storage"
 import {santiagoDay} from "@/lib/sales-field"
+import {validOpportunities} from "@/lib/opportunity-copy"
 
 type Pack={catalog:FieldCatalog;portfolio:SalesPortfolio;at:number}
-const Field=createContext<{buyers?:ReadonlySet<number>;agenda?:SalesToday|null;pack:Pack|null;login:Login|null;status:string;publications:SalesPublications|null;client:number;product?:number;openOrder:(id:number,variant?:number)=>void;choose:(n:number)=>void;refresh:()=>void}>({
-  pack:null,login:null,status:"",publications:null,client:0,openOrder:()=>{},choose:()=>{},refresh:()=>{}
+const Field=createContext<{buyers?:ReadonlySet<number>;agenda?:SalesToday|null;pack:Pack|null;login:Login|null;status:string;publications:SalesPublications|null;opportunities:SalesOpportunities|null;client:number;product?:number;openOrder:(id:number,variant?:number)=>void;choose:(n:number)=>void;refresh:()=>void}>({
+  pack:null,login:null,status:"",publications:null,opportunities:null,client:0,openOrder:()=>{},choose:()=>{},refresh:()=>{}
 })
 export const useField=()=>useContext(Field)
 export const profileKey=(seller:string,id:number)=>"profile:"+seller+":"+id
+
+// One request per seller refresh. A failed download must not block the catalog
+// or route profiles, and an offline seller can open a customer for the first time.
+function useOpportunityCopy(login:Login|null,seller:string|undefined,date:string|undefined,online:boolean,rev:number){
+  const [copy,setCopy]=useState<{scope:string;data:SalesOpportunities|null;note:string}>()
+  const scope=login&&seller&&date&&date===santiagoDay()?login.key+":"+seller+":"+date:""
+  useEffect(()=>{
+    if(!scope||!login||!seller||!date)return
+    const ctrl=new AbortController()
+    const session=login,code=seller,day=date
+    const key="opportunities:v1:"+code
+    const active=()=>!ctrl.signal.aborted&&sameLogin(session)&&day===santiagoDay()
+    function publish(data:SalesOpportunities|null,note=""){
+      if(active())setCopy({scope,data:data?.complete?data:null,note:note||(data?.complete?"":" · Oportunidades pendientes")})
+    }
+    async function load(){
+      const local=await read<SalesOpportunities>(session,key).catch(()=>null)
+      if(!active())return
+      const fallback=validOpportunities(local,code,day)?local:null
+      publish(fallback)
+      if(!online)return
+      try{
+        const data=await getSalesOpportunities(ctrl.signal)
+        if(!active())return
+        if(!validOpportunities(data,code,day)){
+          publish(null)
+          await save(session,key,null).catch(()=>{})
+          return
+        }
+        const stored=await save(session,key,data).then(()=>true,()=>false)
+        publish(data,stored?"":" · Oportunidades sin guardar")
+      }catch(e){
+        if(!active())return
+        if(e instanceof ApiError&&[401,403,404].includes(e.status)){
+          publish(null)
+          await save(session,key,null).catch(()=>{})
+        }else publish(fallback,fallback?.complete?" · Oportunidades de la última descarga":"")
+      }
+    }
+    void load()
+    return ()=>ctrl.abort()
+  },[scope,login,seller,date,online,rev])
+  return scope&&copy?.scope===scope?copy:null
+}
+
 export function FieldProvider({login,day,online,children,buyers}:{buyers?:ReadonlySet<number>;login:Login|null;day:SalesToday|null;online:boolean;children:React.ReactNode}){
   const [pack,set]=useState<Pack|null>(null)
   const [status,message]=useState("")
@@ -23,6 +69,7 @@ export function FieldProvider({login,day,online,children,buyers}:{buyers?:Readon
   const seller=day?.seller?.code
   const date=day?.date
   const journey=day?.journey?.id
+  const opportunities=useOpportunityCopy(login,seller,date,online,rev)
   useEffect(()=>{
     if(!login||!seller||!date)return
     const ctrl=new AbortController()
@@ -63,12 +110,12 @@ export function FieldProvider({login,day,online,children,buyers}:{buyers?:Readon
           if(!valid())return
           const key=profileKey(seller,row.client_bsale_id)
           const copy=await read<SalesClientProfile>(login,key)
-          if(copy?.date===date)ready++
+          if(copy&&copy.date===date&&copy.client.client_id===row.client_bsale_id)ready++
           else{
             try{
               const profile=await getSalesClientProfile(row.client_bsale_id,signal)
               if(!valid())return
-              if(profile.date===date){await save(login,key,profile);ready++}
+              if(profile.date===date&&profile.client.client_id===row.client_bsale_id){await save(login,key,profile);ready++}
             }catch(e){if(e instanceof ApiError&&e.status===403)throw e}
           }
           if(valid())message("Catálogo y cartera guardados · Fichas de ruta "+ready+"/"+rows.length)
@@ -109,7 +156,7 @@ export function FieldProvider({login,day,online,children,buyers}:{buyers?:Readon
     return ()=>{ctrl.abort();clearInterval(timer)}
   },[login,seller,date,online,rev])
   const current=pack?.catalog.seller===seller&&pack?.catalog.date===date?pack:null
-  return <Field.Provider value={{buyers,login,agenda:day,pack:current,status,publications:publications?.seller===seller?publications:null,client,product,openOrder,choose:n=>{choose(n);pick(undefined)},refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
+  return <Field.Provider value={{buyers,login,agenda:day,pack:current,status:status+(opportunities?.note??""),opportunities:opportunities?.data??null,publications:publications?.seller===seller?publications:null,client,product,openOrder,choose:n=>{choose(n);pick(undefined)},refresh:()=>bump(n=>n+1)}}>{children}</Field.Provider>
 }
 export function Preparation({offline=false}:{offline?:boolean}){
   const {status,refresh,pack}=useField()

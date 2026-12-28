@@ -694,3 +694,75 @@ test('Recuperar respeta Ruta, OC, reintentos y resultados locales',()=>{
  assert.equal(overlay(newer,[{client:1,body}]),newer)
  assert.equal(due(newer,day,now,false),false)
 })
+
+import {validOpportunities} from './opportunity-copy.ts'
+test('Oportunidades solo sirven para el rutero y el día de la sesión, con cierre de ayer',()=>{
+ const seller='vendedor_1',date='2026-01-01'
+ const item={seller,id:74,products:[]}
+ const data={seller,date,through:'2025-12-31',complete:true,orders_complete:false,products_complete:false,items:[item]}
+ assert.equal(validOpportunities(data,seller,date),true)
+ assert.equal(validOpportunities(data,'vendedor_2',date),false)
+ assert.equal(validOpportunities(data,seller,'2026-01-02'),false)
+ for(const change of [{through:date},{items:null},{items:[{...item,seller:'vendedor_3'}]},{items:[{seller,id:74}]},{orders_complete:undefined}]){
+   assert.equal(validOpportunities({...data,...change},seller,date),false)
+ }
+ assert.equal(validOpportunities(undefined,seller,date),false)
+})
+
+import {clientOpportunity,volumeChange} from "./sales-guide.ts"
+
+function guideOpportunity(){
+ const ctx=salesVisit()
+ const product={variant_id:4,name:"Harina",units_per_box:10,before_units:65,recent_units:0,
+   status:"lost",last_purchase:"2026-11-03"}
+ const item={id:44,seller:"v",risk:true,ordered_today:false,products:[product]}
+ return {ctx,item,product,data:{date:today,seller:"v",complete:true,products_complete:true,items:[item]}}
+}
+
+test("La ficha usa solo alertas descargadas del vendedor, cliente y fecha vigentes",()=>{
+ const {data,item}=guideOpportunity()
+ assert.equal(clientOpportunity(data,44,"v",today),item)
+ for(const change of [{complete:false},{date:"2001-01-01"},{seller:"otra"},{items:[{...item,seller:"otra"}]}]){
+   assert.equal(clientOpportunity({...data,...change},44,"v",today),undefined)
+ }
+ assert.equal(clientOpportunity(data,42,"v",today),undefined)
+ assert.equal(clientOpportunity(data,44,"otra",today),undefined)
+ assert.equal(clientOpportunity(null,44,"v",today),undefined)
+ const partial=clientOpportunity({...data,products_complete:false},44,"v",today)
+ assert.equal(partial.risk,true)
+ assert.deepEqual(partial.products,[])
+})
+
+test("Una sola propuesta inicial prioriza pérdidas de formato, sin sugerir las unidades de todo el mes",()=>{
+ const {ctx,item,product}=guideOpportunity()
+ const options={...ctx,opportunity:item,limit:1}
+ const picked=guidedSelection(options)
+ assert.deepEqual(picked.map(i=>[i.product.id,i.count,i.label]),[[4,20,"Recuperar"]])
+ assert.equal(volumeChange(product),"6 cajas + 5 un. → 0 un.")
+ assert.equal(picked[0].reason,"6 cajas + 5 un. → 0 un. · Períodos de 28 días")
+ assert.notEqual(guidedSelection({...options,skip:[4]})[0].product.id,4)
+ assert.notEqual(guidedSelection({...options,lines:[{id:4,count:20}]})[0].product.id,4)
+ for(const change of [{ordered_today:true},{seller:"otro"},{id:77}]){
+   assert.deepEqual(guidedSelection({...options,opportunity:{...item,...change}}),guidedSelection({...ctx,limit:1}))
+ }
+ assert.equal(guidedSelection({...options,now:at+7200001}).length,0)
+ const sku=ctx.catalog.items[3]
+ for(const change of [{available:20},{route_at:null},{units_per_box:null}]){
+   const items=ctx.catalog.items.map(p=>p===sku?{...p,...change}:p)
+   assert.notEqual(guidedSelection({...options,catalog:{...ctx.catalog,items}})[0].product.id,4)
+ }
+})
+
+test("Una baja de volumen no adelanta la recompra ni aparece como novedad al faltar historial detallado",()=>{
+ const {ctx,item,product}=guideOpportunity()
+ const options={...ctx,opportunity:item,limit:1}
+ Object.assign(product,{status:"down",recent_units:20,last_purchase:"2026-12-05"})
+ ctx.profile.buying_signals[3].last_purchase=product.last_purchase
+ assert.equal(guidedSelection(options)[0].label,"Bajó la compra")
+ ctx.profile.buying_signals[3].last_purchase=product.last_purchase="2026-12-14"
+ assert.notEqual(guidedSelection(options)[0].product.id,4)
+ ctx.profile.buying_signals=[]
+ product.last_purchase="2026-12-05"
+ assert.equal(guidedSelection(options)[0].count,10)
+ assert.equal(guidedSelection({...options,query:"harina",mode:"new"}).length,0)
+})

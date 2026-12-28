@@ -354,3 +354,18 @@ def track_recovery(response: Response, days: int = Query(30, ge=14, le=90),
 def my_recovery_tasks(response: Response, user: dict = Depends(require_seller)):
     response.headers["Cache-Control"] = "private, no-store"
     return recovery_assignments.tracking(user)
+
+
+from backend.services import sales_opportunities
+
+
+@router.get("/distribuidora/pwa/sales/opportunities")
+def seller_opportunities(response: Response, user: dict = Depends(require_seller)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_opportunities.report(user)
+
+
+@router.get("/distribuidora/sales-management/opportunities")
+def management_opportunities(response: Response, user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_opportunities.report(publication_owner(user), management=True)
