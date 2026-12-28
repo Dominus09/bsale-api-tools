@@ -1,6 +1,6 @@
 "use client"
 import {useEffect,useMemo,useRef,useState} from "react"
-import type {FieldCatalog,SalesClientProfile} from "@/lib/api"
+import type {FieldCatalog,SalesClientProfile,SalesOpportunity} from "@/lib/api"
 import {simulate,type DiscountPolicy} from "@/lib/discounts"
 import {type GuideMode,guidePool,guideQuery,guidedSelection,spokenLine,typicalSpend} from "@/lib/sales-guide"
 import {available,fold,isMelinka,orderCatalog,priceOrder,santiagoDay,units,type DraftLine} from "@/lib/sales-field"
@@ -9,6 +9,7 @@ import {useField} from "./sales-field-provider"
 import {clp} from "./sales-dashboard"
 import {StockBadge} from "./sales-stock"
 import {CopyProduct} from "./sales-barcode"
+import {GuideIntro} from "./sales-opportunity"
 
 type Props={
   profile:SalesClientProfile
@@ -17,6 +18,8 @@ type Props={
   policy:DiscountPolicy|null
   now:number
   quote:(id:number)=>void
+  opportunity?:SalesOpportunity
+  ordered:boolean
 }
 type Order=ReturnType<typeof priceOrder>
 type Selection=ReturnType<typeof guidedSelection>
@@ -58,7 +61,25 @@ function codes(code?:string|null){
   return value&&/^\d{6,}$/.test(value)?value.slice(-6):value
 }
 
-export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
+function FirstIdea({idea,order,add,disabled}:{idea:Selection[number];order:Order;add:()=>void;disabled:boolean}){
+  const {product,reason,stock,count,previous,label}=idea
+  const row=order.rows[order.rows.length-1]
+  const price=Math.round(row.final!/count)
+  const last=Math.round(Number(previous?.last_paid))
+  const prompt=label==="Recuperar"?"¿Todavía te queda o cambiaste de formato? ":
+    label==="Bajó la compra"?"¿Cómo va la salida? ":label==="Reponer"?"¿Te queda para esta semana? ":""
+  return <div className="guide-pitch">
+    <div className="sales-line"><strong>{label}</strong><StockBadge stock={stock} box={product.units_per_box}/></div>
+    <b>{product.name} · {product.description}</b>
+    <small>{reason}</small>
+    <p>“{prompt}¿Te dejo {spokenLine(idea,true)}?”</p>
+    <small>{last>0&&last!==price&&<>Última vez {clp(last)} · </>}Hoy aprox. <b>{clp(price)} c/u</b></small>
+    {!!row.rate&&<small>{row.rate}% sugerido en unidades que participan · Sujeto a revisión</small>}
+    <button type="button" className="btn-primary" disabled={disabled} onClick={add}>Sumar al borrador · {amount(row.final)}</button>
+  </div>
+}
+
+export function SalesGuide({profile,source,login,policy,now,quote,opportunity,ordered}:Props) {
   const {openOrder,refresh}=useField()
   const id=profile.client.client_id
   const seller=source.seller
@@ -68,6 +89,7 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
   const [busy,wait]=useState(false)
   const lock=useRef(false)
   const [query,setQuery]=useState("")
+  const [expanded,expand]=useState(false)
   const [passed,pass]=useState<number[]>([])
   const [skip,omit]=useState<number[]>([])
   const [mode,setMode]=useState<GuideMode>("plan")
@@ -92,22 +114,24 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
   const island=isMelinka(source,id,profile.client.city)
   const catalog=useMemo(()=>orderCatalog(source,policy),[source,policy])
   const {pool,ideas}=useMemo(()=>{
-    const context={profile,catalog,policy,now,query,category:group,mode,startWith,smaller,quantities,limit:3,
+    const context={profile,catalog,policy,now,query:expanded?query:"",category:expanded?group:"",
+      mode:expanded?mode:undefined,startWith:expanded?startWith:undefined,smaller:expanded&&smaller,quantities:expanded?quantities:{},
+      opportunity:ordered?undefined:opportunity,limit:expanded?3:ordered?0:1,
       skip:[...skip,...(draft?.skip??[])],lines:draft?.lines??[]}
     const pool=guidePool(context)
-    const remaining={...pool,candidates:pool.candidates.filter(item=>!passed.includes(item.product.id))}
+    const remaining=expanded?{...pool,candidates:pool.candidates.filter(item=>!passed.includes(item.product.id))}:pool
     return {pool,ideas:draft?guidedSelection(context,remaining):[]}
-  },[draft,profile,catalog,policy,now,query,group,mode,startWith,smaller,quantities,skip,passed])
+  },[draft,profile,catalog,policy,now,query,group,mode,startWith,smaller,quantities,skip,passed,expanded,ordered,opportunity])
   const spend=typicalSpend(profile)
   const staleStock=!ideas.length&&source.items.length>0&&source.items.every(p=>available(p,now)==null)
   const category=guideQuery(query)
   const open=()=>openOrder(id)
-  if(issue)return <div role="alert" className="field-notice">{issue} <button onClick={()=>load(reload+1)}>Recargar borrador</button></div>
+  if(issue)return <><GuideIntro item={opportunity}/><div role="alert" className="field-notice">{issue} <button onClick={()=>load(reload+1)}>Recargar borrador</button></div></>
   if(!draft)return <p role="status">Abriendo borrador…</p>
-  if(draft.stage||draft.discountTicket)return <div className="field-notice">
+  if(draft.stage||draft.discountTicket)return <><GuideIntro item={opportunity}/><div className="field-notice">
     {draft.stage?"Ya hay una propuesta guardada para este cliente.":"Hay una solicitud de descuento vinculada al borrador."}
     <button onClick={open}>Revisar en Pedidos</button>
-  </div>
+  </div></>
   const lines=draft.lines
   const calculate=(rows:DraftLine[],time=now)=>priceOrder(rows,catalog,island,time,policy,simulate)
   const base=calculate(lines)
@@ -170,6 +194,18 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
     }
   }
   return <div className="guide">
+    <GuideIntro item={opportunity} question={!ordered&&!expanded&&!ideas.length&&!lines.length&&!skip.length}>
+      {!ordered&&!expanded&&valid&&ideas.length>0&&<FirstIdea idea={ideas[0]} order={all}
+        disabled={busy} add={()=>save([...lines,additions[0]],1)}/>}
+    </GuideIntro>
+    {!expanded&&!ordered&&!ideas.length&&<small className="muted">
+      {staleStock?"Actualiza con señal para confirmar stock y precios.":"Busca otro producto o revisa el catálogo."}
+    </small>}
+    {!expanded&&!ordered&&!!ideas.length&&!valid&&<small className="order-alert">Revisa el borrador antes de cotizar.</small>}
+    <button className="guide-toggle" type="button" aria-expanded={expanded} disabled={busy} onClick={()=>expand(!expanded)}>
+      {expanded?"Ocultar alternativas":"Buscar productos y alternativas"}
+    </button>
+    {expanded&&<>
     <input aria-label="Qué busca el cliente" type="search" placeholder="¿Qué busca? Ej. abarrotes, arroz…" value={query}
       onChange={e=>search(e.target.value)} autoComplete="off" disabled={busy}/>
     <div className="guide-filters">
@@ -198,6 +234,7 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
       </details>:<small className="muted">Sin opciones del historial para este filtro</small>}
       {(query||group||mode!=="plan"||startWith)&&<button disabled={busy} onClick={()=>search("","","plan")}>Ver todo</button>}
     </div>
+    </>}
     {!!lines.length&&<div className="guide-draft">
       <div className="sales-line"><b>Borrador · {lines.length} {lines.length===1?"producto":"productos"} · {base.valid?amount(base.gross):"Revisar"}</b>
         <button onClick={open} disabled={busy}>Ver pedido</button></div>
@@ -212,7 +249,7 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
     <div className="sales-line" role="status">{notice}
       {undo&&<button disabled={busy} onClick={()=>save(undo.draft.lines,0)}>Deshacer</button>}
     </div>
-    {!ideas.length?<div className="field-notice">
+    {expanded&&<>{!ideas.length?<div className="field-notice">
       {staleStock?<><b>Stock por confirmar · Consulta qué le queda</b>
         {profile.habitual.filter(h=>!lines.some(l=>l.id===h.variant_id)&&!skip.includes(h.variant_id)
           &&(!group||fold(h.product_type||"")===group)
@@ -253,7 +290,7 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
         })}
         <div className="sales-actions">
           {pool.candidates.some(i=>!passed.includes(i.product.id)&&!additions.some(a=>a.id===i.product.id)
-            &&(i.previous||i.local||i.fallback||lines.some(line=>pool.pairs.get(i.product.id)?.has(line.id))))&&
+            &&(i.personal||i.local||i.fallback||lines.some(line=>pool.pairs.get(i.product.id)?.has(line.id))))&&
             <button disabled={busy} onClick={()=>{pass([...passed,...additions.map(a=>a.id)]);setQuantities({});start(undefined)}}>Otras ideas</button>}
           {(smaller||ideas.some(i=>i.count>i.step))&&<button disabled={busy} onClick={()=>{reduce(!smaller);setQuantities({})}}>{smaller?"Cantidad habitual":"Bajar el monto"}</button>}
         </div>
@@ -281,5 +318,6 @@ export function SalesGuide({profile,source,login,policy,now,quote}:Props) {
       {passed.length>0&&<button onClick={()=>{pass([])}}>Primeras ideas</button>}
       {skip.length>0&&<button onClick={()=>{omit(skip.slice(0,-1));pass([])}}>Deshacer descarte</button>}
     </div>
+    </>}
   </div>
 }

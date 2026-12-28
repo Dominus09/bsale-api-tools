@@ -61,7 +61,10 @@ def attach(cur, items, day):
         if not rule:
             item.update(mode="pending", units_per_box=None)
             continue
-        item.update(mode=rule["mode"], units_per_box=rule["special_box"], conflict=rule["conflict"],
+        # The special action has its own eligibility size. It must never
+        # replace the operational SEC or erase it for all ordinary variants.
+        item.update(mode=rule["mode"], units_per_box=None if rule["conflict"] else rule["sec"],
+                    conflict=rule["conflict"],
                     restriction=rule["restriction"], joker=rule["joker"])
         if rule["special_rate"]:
             item["special"] = dict(minimum=rule["special_min"],rate=rule["special_rate"],box=rule["special_box"])

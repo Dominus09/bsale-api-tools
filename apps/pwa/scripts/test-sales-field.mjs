@@ -15,7 +15,7 @@ try {
     if(await fetch(origin+"/sw.js").then(r=>r.ok).catch(()=>false))break
     await pause(250)
   }
-  browser=await chromium.launch({channel:"chrome",headless:true})
+  browser=await chromium.launch({...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{channel:"chrome"}),headless:true})
   const context=await browser.newContext({viewport:{width:375,height:812},timezoneId:"America/Santiago"})
   await context.addInitScript(()=>{
     Object.defineProperty(navigator,"clipboard",{value:{writeText:async code=>{window.copied=code}}})
@@ -50,6 +50,16 @@ try {
       if(path.endsWith("/orders"))return Response.json({date,items:[{code:seller.code,orders:3,customers:2,net:17027,synced:new Date().toISOString(),
         details:[{number:20,client:42,net:15527},{number:21,client:42,net:1000},{number:22,client:55,net:500}]}]})
       if(path.endsWith("/today"))return Response.json(today())
+      if(path.endsWith("/sales/opportunities")){
+        const ago=days=>new Date(Date.parse(date+"T12:00:00Z")-days*86400000).toISOString().slice(0,10)
+        const product={variant_id:21,name:"Aceite QA 1",description:"Vegetal 900 cc (SEC 12)",category:"Abarrotes",
+          units_per_box:12,before_units:36,recent_units:0,last_purchase:ago(36),status:"lost"}
+        const row={seller:seller.code,city:"Quellón",before_net:200000,recent_net:100000,before_days:4,recent_days:2,
+          last_purchase:ago(8),risk:true,sustained:true,ordered_today:false,products:[product]}
+        return Response.json({date,through:ago(1),seller:seller.code,complete:true,products_complete:true,orders_complete:true,items:[
+          {...row,id:43,name:"QA Ruta"},{...row,id:44,name:"QA Sin ficha"}
+        ]})
+      }
       const coverage={closed:92,expected:180,recent_complete:false,comparison_complete:false}
       if(path.endsWith("/route-summary"))return Response.json({date,coverage,items:{}})
       if(path.endsWith("/contacts")){
@@ -83,7 +93,8 @@ try {
       ]})
       if(path.endsWith("/clients"))return Response.json({date,coverage,items:[
         {client_id:42,display_name:client.display_name,rut:"765432103",city:client.city,no_geo:true,no_phone:false},
-        {client_id:43,display_name:"QA Ruta",rut:"12345670K",city:"Quellón",no_geo:false,no_phone:true}
+        {client_id:43,display_name:"QA Ruta",rut:"12345670K",city:"Quellón",no_geo:false,no_phone:true},
+        {client_id:44,display_name:"QA Sin ficha",rut:null,city:"Quellón",no_geo:false,no_phone:false}
       ],has_more:false})
       if(path.endsWith("/clients/42")||path.endsWith("/clients/43"))return Response.json({date,coverage,history_from:date,stats:{net_30d:0,credits_30d:0,purchases_30d:0,credit_net_30d:0},
         client:path.endsWith("/43")?{client_id:43,display_name:"QA Ruta",city:"Quellón"}:{client_id:42,display_name:client.display_name,city:client.city},not_recent:[],recent_purchases:[],
@@ -190,6 +201,10 @@ try {
   await ficha.click()
   await page.getByText(/Ya tiene una OC hoy/).waitFor()
   const guide=()=>page.locator(".guide")
+  const alternatives=()=>guide().getByRole("button",{name:"Buscar productos y alternativas"})
+  await alternatives().waitFor()
+  assert.equal(await guide().locator(".guide-intro .guide-pitch, .guide-intro .btn-primary").count(),0)
+  await alternatives().click()
   await guide().getByText(/Última vez/).waitFor()
   await guide().getByText(/Ver historial/).click()
   await guide().locator(".guide-known button").first().click()
@@ -302,6 +317,22 @@ try {
   await page.getByText("QA Ruta",{exact:true}).waitFor()
   assert.equal(await page.locator(".completion, .seller a[href='#contacts']").count(),0)
   assert.equal(await page.getByRole("button",{name:/Completar contacto|Verificar teléfono|Editar contacto|Sin georreferencia|Sin teléfono/}).count(),0)
+  for(const name of ["QA Ruta","QA Sin ficha"]){
+    await page.locator("article").filter({hasText:name}).getByRole("button",{name:"Ver ficha"}).click()
+    const intro=page.locator(".guide-intro")
+    await intro.getByText(/Neto .*50%/).first().waitFor()
+    if(name==="QA Ruta"){
+      await alternatives().waitFor()
+      await intro.locator(".guide-pitch").getByText(/Aceite QA 1/i).first().waitFor()
+      assert.equal(await guide().getByRole("searchbox").count(),0)
+    }else await page.getByText(/Resumen sin conexión/).waitFor()
+    await fit([320,390,834,375])
+    await intro.getByText(/Ver cambios/).click()
+    await intro.locator("details[open]").getByText(/Aceite QA 1/i).first().waitFor()
+    await fit([320,390,834,375])
+    await page.getByRole("button",{name:/Volver/}).click()
+  }
+  console.log("PASS commercial opportunities after offline restart, including a never-opened customer")
   await page.locator(".sales-context button").click()
   await fit([320,390,834,375])
   await page.locator(".sales-grid").getByRole("button",{name:/Verificar clientes/}).click()
@@ -505,6 +536,7 @@ try {
   await page.getByRole("button",{name:"Ficha",exact:true}).click()
   await page.getByText("Qué ofrecer hoy",{exact:true}).waitFor()
   await page.getByText(/Historial parcial/).first().waitFor()
+  await alternatives().click()
   const category=guide().getByRole("searchbox")
   const groups=guide().getByLabel("Categoría de productos")
   await groups.selectOption("abarrotes")
