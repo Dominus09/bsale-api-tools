@@ -58,7 +58,7 @@ def fake_bundle(kind,expected,tax_amount=190,now=None):
     spec,children=document_pipeline_spec("documents")
     h=header(doc=doc,type_id=kind,emissionDate=TS,totalAmount=int(expected.amount),state=expected.state)
     h["client"]["id"]=str(expected.client_id)
-    typed=build_header(spec,doc,h,frozenset((*m.TYPES,25)))
+    typed=build_header(spec,doc,h,frozenset((*m.TYPES,10,25)))
     parts={}
     for name,rows in {"details":[detail(1,201,doc=doc,qty=2)],
                       "references":[],"sellers":[seller(77),seller(78)]}.items():
@@ -424,7 +424,7 @@ def test_voucher_resume_and_notes(conn,api):
     with conn,conn.cursor() as cur:
         cur.execute((SQL.parent/"083_sales_commercial.sql").read_text())
     now=datetime.combine(DAY,datetime.min.time()).replace(hour=2)
-    assert DAY-timedelta(days=2) in list(cs.voucher_days(conn,now))
+    assert (DAY-timedelta(days=2),25) in list(cs.commercial_days(conn,now,(25,10)))
     for provisional in (True,False,False):
         rows=m._process_day_locked(conn,object(),DAY,kinds=(25,),provisional=provisional)
         assert len(rows)==1 and rows[0]["status"]==("loading" if provisional else "complete")
@@ -444,3 +444,66 @@ def test_voucher_resume_and_notes(conn,api):
     assert cs.flags(client,301)==(False,False)
     client.get_json.return_value={"items":[],"count":0}
     assert cs.flags(client,301)==(None,None)
+
+
+def test_manual_receipt_resume_scoped_by_kind(conn,api,monkeypatch):
+    from datetime import timedelta
+    from backend.services.bsale_raw import commercial_sync as cs
+    from unittest.mock import Mock
+    api.rows[10]={501:Header(501,0,77,Decimal(11900))}
+    run(conn)
+    with conn,conn.cursor() as cur:
+        cur.execute((SQL.parent/"083_sales_commercial.sql").read_text())
+        cur.execute((SQL.parent/"084_sales_manual_receipts.sql").read_text())
+        cur.execute("""CREATE TABLE bsale_raw.document_types(company_id int,bsale_id int,payload jsonb,missing_since date);
+            INSERT INTO bsale_raw.document_types VALUES
+            (3,10,'{"name":"BOLETA MANUAL","use":0,"isSalesNote":0}',NULL);
+            INSERT INTO bsale_raw.sales_sync_windows
+               (company_id,office_id,document_type_id,emission_date,status,expected_count,completed_at)
+            SELECT 3,1,k,'2025-01-01'::date+i,'complete',0,now()
+            FROM generate_series(0,%s::date-'2025-01-01'::date) i CROSS JOIN (VALUES(10),(25)) t(k)
+            WHERE k=25 OR '2025-01-01'::date+i<>%s""", (DAY,DAY))
+    now=datetime.combine(DAY+timedelta(days=1),datetime.min.time()).replace(hour=9)
+    assert list(cs.commercial_days(conn,now,(25,10)))==[(now.date(),25),(now.date(),10),(DAY,10)]
+    assert list(cs.commercial_days(conn,now,(25,10),manual_history=True))==[(DAY,10)]
+    client=Mock(can_continue=True,stop_reason=None)
+    monkeypatch.setattr(cs,"sync_notes",Mock(side_effect=AssertionError("unexpected NC refresh")))
+    for _ in range(2):
+        assert cs.supplement(conn,client,now,manual_history=True)==0
+    assert api.calls.count(501)==1
+    assert fetch_one(conn,"SELECT count(*) FROM bsale_raw.documents WHERE document_type_id=10")== (1,)
+    assert list(cs.commercial_days(conn,now,(25,10),manual_history=True))==[]
+    assert all(r["status"]=="complete" for r in m.status_rows(conn,DAY,(1,6,9,10,25)))
+    with conn,conn.cursor() as cur:
+        cur.execute("UPDATE bsale_raw.document_types SET payload='{}'")
+    assert cs.supplement(conn,client,now,manual_history=True)==1
+
+
+def test_nightly_manual_history_catches_up_both_years_without_reopening_vales(conn):
+    from datetime import timedelta
+    from backend.services.bsale_raw import commercial_sync as cs
+    today=date(2027,1,1)
+    start=date(2025,1,1)
+    now=datetime(2027,1,1,1,0)
+    kinds=(25,10)
+    with conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO bsale_raw.sales_sync_windows
+            (company_id,office_id,document_type_id,emission_date,status,expected_count,completed_at)
+            SELECT 3,1,25,%s::date+i,'complete',0,now()
+            FROM generate_series(0,%s) i""",(start,(today-start).days-1))
+    seen=set()
+    for _ in range(4):
+        plan=list(cs.commercial_days(conn,now,kinds))
+        assert len(plan)==len(set(plan))
+        assert plan[:4]==[(today,25),(today,10),(today-timedelta(days=1),25),(today-timedelta(days=1),10)]
+        assert all(kind==10 and start<=day<today and day not in seen for day,kind in plan[4:])
+        due={day for day,kind in plan if kind==10 and day<today}
+        seen.update(due)
+        with conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO bsale_raw.sales_sync_windows
+                (company_id,office_id,document_type_id,emission_date,status,expected_count,completed_at)
+                SELECT 3,1,10,d,'complete',0,now() FROM unnest(%s::date[]) d
+                ON CONFLICT DO NOTHING""",(list(due),))
+    assert len(seen)==730
+    assert len(list(cs.commercial_days(conn,now,kinds)))==4
+    assert not list(cs.commercial_days(conn,now,kinds,manual_history=True))
