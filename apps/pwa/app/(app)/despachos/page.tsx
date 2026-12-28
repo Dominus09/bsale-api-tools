@@ -438,6 +438,7 @@ export default function DespachosPage() {
           No hay planificaciones con tu usuario como chofer. Si crees que falta
           uno, pide a operaciones que te asigne con el selector de chofer.
         </p>
+        <AppLink className="btn btn-secondary" href="/mi-productividad">Mi avance</AppLink>
       </div>
     )
   }
@@ -455,7 +456,10 @@ export default function DespachosPage() {
     <div className="stack-gap driver-home">
       <section className="driver-jornada" aria-label="Resumen de jornada">
         <div className="driver-eyebrow">Jornada · {todayLabel}</div>
-        <h2>Mis despachos</h2>
+        <div className="driver-jornada-head">
+          <h2>Mis despachos</h2>
+          <AppLink className="btn btn-secondary btn-compact" href="/mi-productividad">Mi avance</AppLink>
+        </div>
         <div className="driver-jornada-grid">
           <div><strong>{buckets.today.length}</strong><span>Despachos hoy</span></div>
           <div><strong>{todayManaged ?? "—"}</strong><span>Gestionados</span></div>

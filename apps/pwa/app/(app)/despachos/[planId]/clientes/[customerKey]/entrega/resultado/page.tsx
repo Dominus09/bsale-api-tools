@@ -12,6 +12,8 @@ import {
   type RouteProgress,
   type WhatsappReportResponse,
 } from "@/lib/api"
+import { DeliveryShortages } from "@/components/delivery-shortages"
+import { useRouteRecords } from "@/lib/use-route-records"
 import { RouteProgressCard } from "@/components/route-progress-card"
 import { WhatsappSharePanel } from "@/components/whatsapp-share-panel"
 import { buildEntregaHref, moneyCLP } from "@/lib/delivery-flow"
@@ -26,6 +28,7 @@ type VisitDetailPayload = Awaited<ReturnType<typeof getVisitDetail>>
 
 function ResultadoInner() {
   const { planId, customerKey } = useDeliveryParams()
+  const { local } = useRouteRecords(planId)
   const search = useSearchParams()
   const visitIdParam = Number(search.get("visitId") || 0)
   const session = useVisitSession(planId, customerKey)
@@ -63,6 +66,13 @@ function ResultadoInner() {
       try {
         const d = await getVisitDetail(planId, visitId)
         if (cancelled) return
+        if (d.visit.customer_key !== customerKey || d.visit.dispatch_plan_id !== planId) {
+          setDetail(null)
+          setReport(null)
+          setProgress(null)
+          setErr("La visita no corresponde a este cliente y despacho.")
+          return
+        }
         setDetail(d)
         setErr(null)
         if (isClosedVisitStatus(d.visit?.status)) {
@@ -96,7 +106,7 @@ function ResultadoInner() {
     return () => {
       cancelled = true
     }
-  }, [planId, visitId, session.clientName])
+  }, [planId, visitId, customerKey, session.clientName])
 
   const visit: DeliveryVisit | null = detail?.visit || null
   const summary = useMemo(() => {
@@ -124,7 +134,8 @@ function ResultadoInner() {
     sem.color === "green" ? "ok" : sem.color === "yellow" ? "warn" : sem.color === "red" ? "bad" : "neutral"
 
   const next = progress?.next_customer
-  const nextHref = next?.customer_key
+  const nextLocal = !!next?.customer_key && local.has(next.customer_key)
+  const nextHref = next?.customer_key && !nextLocal
     ? `/despachos/${planId}/clientes/${encodeURIComponent(next.customer_key)}`
     : null
   const remaining = progress?.remaining_clients ?? null
@@ -166,7 +177,7 @@ function ResultadoInner() {
           {status === "completed" ? "✓" : status === "not_delivered" ? "✕" : "!"}
         </div>
         <h2 style={{ margin: "12px 0 4px", fontSize: "1.25rem" }}>
-          {closed ? "Entrega registrada" : "Estado de visita"}
+          {closed ? "Visita registrada" : "Estado de visita"}
         </h2>
         <p style={{ margin: "0 0 10px", fontWeight: 650 }}>{session.clientName}</p>
         <div className="ficha-summary" style={{ justifyContent: "center" }}>
@@ -192,13 +203,15 @@ function ResultadoInner() {
           {(detail?.documents || []).map((d, i) => (
             <div key={`doc-${i}`} className="meta-row" style={{ marginTop: 6 }}>
               <span className="muted">
-                {d.document_type || "Doc"} {d.document_number ?? "—"}
+                {String(d.document_type || "Doc")} {String(d.document_number ?? "—")}
               </span>
               <span>{moneyCLP(d.document_total as number | null | undefined)}</span>
             </div>
           ))}
         </div>
       ) : null}
+
+      {closed && detail && <DeliveryShortages docs={detail.documents} lines={detail.lines} />}
 
       {closed && progress ? (
         routeDone ? (
@@ -212,7 +225,7 @@ function ResultadoInner() {
             </p>
           </div>
         ) : (
-          <RouteProgressCard progress={progress} nextHref={nextHref} />
+          <RouteProgressCard progress={nextLocal ? { ...progress, next_customer: null } : progress} nextHref={nextHref} />
         )
       ) : null}
 
@@ -245,6 +258,9 @@ function ResultadoInner() {
         </div>
       )}
 
+      {closed && nextLocal && (
+        <Link href={clientsHref} className="btn btn-primary">Seguir recorrido · Revisar envíos pendientes</Link>
+      )}
       {closed && nextHref && !routeDone ? (
         <Link href={nextHref} className="btn btn-primary" style={{ textAlign: "center" }}>
           Siguiente cliente

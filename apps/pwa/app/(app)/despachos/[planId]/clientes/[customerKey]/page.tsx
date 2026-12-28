@@ -21,6 +21,9 @@ import {
 } from "@/lib/offline-v2-pilot-auth"
 import { resolveSemaphore, validationLabelEs } from "@/lib/semaphore"
 import { DeliveryLocalToolsHost } from "@/components/delivery-local-tools-host"
+import { callablePhone, localLabel } from "@/lib/driver-route"
+import { useRouteRecords } from "@/lib/use-route-records"
+import { OfflineOutboxPanel } from "@/components/offline-outbox-panel"
 import { DeliveryVisitStart } from "@/components/delivery-visit-start"
 import { asAmount } from "@/lib/money-display"
 
@@ -37,6 +40,9 @@ export default function ClienteFichaPage() {
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [showPedido, setShowPedido] = useState(false)
   const [offlineSource, setOfflineSource] = useState<string | null>(null)
+  const { local, revision } = useRouteRecords(planId, offlineSource)
+  const localOp = local.get(customerKey)
+  const [outboxOpen, setOutboxOpen] = useState(false)
   const [offlineV2Ui, setOfflineV2Ui] = useState(false)
 
   useEffect(() => {
@@ -74,9 +80,11 @@ export default function ClienteFichaPage() {
       return
     }
     let cancelled = false
+    const uid = getSessionUserId()
+    const current = () => !cancelled && uid === getSessionUserId()
     async function loadFromOffline() {
       const outcome = await readOfflineClientDetail(planId, customerKey)
-      if (cancelled) return
+      if (!current()) return
       if (outcome.status === "success") {
         setData(outcome.payload as Awaited<ReturnType<typeof getMyCliente>>)
         setOfflineSource(outcome.syncedAt)
@@ -88,12 +96,12 @@ export default function ClienteFichaPage() {
     async function load() {
       const local = await readOfflineClientDetail(planId, customerKey)
       let hasLocal = false
-      if (!cancelled && local.status === "success") {
+      if (current() && local.status === "success") {
         setData(local.payload as Awaited<ReturnType<typeof getMyCliente>>)
         setOfflineSource(local.syncedAt)
         setError(null)
         hasLocal = true
-      } else if (!cancelled && isDeviceOffline()) {
+      } else if (current() && isDeviceOffline()) {
         setError(
           local.status === "error" || local.status === "empty"
             ? local.message
@@ -102,15 +110,14 @@ export default function ClienteFichaPage() {
         return
       }
       // Con snapshot local: no esperar API (avión con navigator.onLine=true).
-      if (cancelled || isDeviceOffline()) return
+      if (!current() || isDeviceOffline()) return
       if (hasLocal) {
         void getMyCliente(planId, customerKey)
           .then(async (res) => {
-            if (cancelled) return
+            if (!current()) return
             setData(res)
             setError(null)
             setOfflineSource(null)
-            const uid = getSessionUserId()
             if (uid) {
               await saveOfflineClientDetail(uid, planId, customerKey, {
                 payload: res,
@@ -118,16 +125,21 @@ export default function ClienteFichaPage() {
               })
             }
           })
-          .catch(() => undefined)
+          .catch((err) => {
+            if (current() && err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+              setData(null)
+              setOfflineSource(null)
+              setError("Cliente no pertenece a tu despacho o no estás autorizado.")
+            }
+          })
         return
       }
       try {
         const res = await getMyCliente(planId, customerKey)
-        if (cancelled) return
+        if (!current()) return
         setData(res)
         setError(null)
         setOfflineSource(null)
-        const uid = getSessionUserId()
         if (uid) {
           await saveOfflineClientDetail(uid, planId, customerKey, {
             payload: res,
@@ -135,7 +147,7 @@ export default function ClienteFichaPage() {
           })
         }
       } catch (err) {
-        if (cancelled || hasLocal) return
+        if (!current() || hasLocal) return
         if (isLikelyOfflineError(err) || isDeviceOffline()) {
           await loadFromOffline()
           return
@@ -151,7 +163,7 @@ export default function ClienteFichaPage() {
     return () => {
       cancelled = true
     }
-  }, [planId, customerKey, reloadToken])
+  }, [planId, customerKey, reloadToken, revision])
 
   const totals = useMemo(() => {
     if (!data) return { count: 0, amount: null as number | null }
@@ -182,6 +194,7 @@ export default function ClienteFichaPage() {
   }
 
   const c = data.client
+  const phone = callablePhone(c.phone)
   const nav = data.navigation
   const facadeUrl = c.facade?.url || c.facade_photo || null
   const locLabel = c.location_registration?.label_es || "Ubicación no disponible"
@@ -261,8 +274,8 @@ export default function ClienteFichaPage() {
         <div className="ficha-compact-row">
           <span className="muted">Teléfono</span>
           <span>
-            {c.phone ? (
-              <a href={`tel:${c.phone}`} style={{ color: "var(--accent)", fontWeight: 650 }}>
+            {phone ? (
+              <a href={`tel:${phone}`} style={{ color: "var(--accent)", fontWeight: 650 }}>
                 {c.phone}
               </a>
             ) : (
@@ -300,7 +313,9 @@ export default function ClienteFichaPage() {
         </div>
 
         <div className="group-row" style={{ marginTop: 10 }}>
-          <span className={`sem-pill ${sem.cssClass}`}>{operationalLabel}</span>
+          {localOp ? <span className={localOp.server_confirmed ? "pill pill-ok" : "pill pill-warn"}>
+            {localLabel(localOp)}
+          </span> : <span className={`sem-pill ${sem.cssClass}`}>{operationalLabel}</span>}
           {valLabel ? (
             <span
               className={`pill${
@@ -377,103 +392,119 @@ export default function ClienteFichaPage() {
         </div>
       ) : null}
 
-      <DeliveryVisitStart
-        planId={planId}
-        customerKey={customerKey}
-        clientName={c.client_name || "Cliente"}
-        documentCount={totals.count}
-        documentTotalLabel={totals.amount != null ? moneyCLP(totals.amount) : "—"}
-        p4Ready={Boolean(data.p4?.tables_ready)}
-        p4Note={data.p4?.note_es}
-        activeVisit={data.active_visit || null}
-        latestVisit={data.latest_visit || data.active_visit || null}
-        lastClosedVisit={data.last_closed_visit || null}
-        allowCreateAfterClose={
-          data.capabilities?.create_new_visit_after_close ??
-          !["completed", "partial", "not_delivered"].includes(
-            String(data.last_closed_visit?.status || ""),
-          )
-        }
-        blockNote={data.capabilities?.note_es || null}
-        offlineReadOnly={Boolean(offlineSource)}
-        onChanged={() => setReloadToken((n) => n + 1)}
-      />
-
-      {!offlineSource &&
-      !adminReview &&
-      (data.capabilities?.start_delivery_visit ||
-        data.active_visit?.status === "in_progress" ||
-        data.capabilities?.create_new_visit_after_close) ? (
-        <div className="btn-row">
-          <AppLink
-            href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=closed_store`}
-            className="btn btn-danger"
-            style={{ textAlign: "center" }}
-          >
-            Local cerrado
-          </AppLink>
-          <AppLink
-            href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=rejected_order`}
-            className="btn btn-secondary"
-            style={{ textAlign: "center" }}
-          >
-            Pedido rechazado
-          </AppLink>
-        </div>
-      ) : null}
-
-      {offlineSource && offlineV2Ui ? (
+      {localOp ? (
         <div className="stack-gap">
           <div className="banner banner-info">
-            <strong>Entrega sin conexión</strong>
-            <div style={{ fontSize: "0.78rem", marginTop: 4 }}>
-              Tus registros quedan en el teléfono hasta que el servidor confirme el envío.
-            </div>
+            {localOp.server_confirmed ? "El servidor ya confirmó este registro."
+              : "Hay un registro en este teléfono. Revisa su envío antes de volver a atender al cliente."}
           </div>
-          <div className="btn-row">
-            <AppLink
-              href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/offline-completa`}
-              className="btn btn-primary"
-              style={{ textAlign: "center" }}
-            >
-              Entrega completa (local)
-            </AppLink>
-            <AppLink
-              href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/offline-cerrado`}
-              className="btn btn-danger"
-              style={{ textAlign: "center" }}
-            >
-              Local cerrado (local)
-            </AppLink>
-          </div>
-          <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>
-            WhatsApp manual solo después de confirmación del servidor.
-          </p>
-        </div>
-      ) : offlineSource ? (
-        <div className="banner banner-info">
-          <strong>Consulta sin conexión</strong>
-          <div style={{ fontSize: "0.78rem", marginTop: 4 }}>
-            Puedes consultar esta ficha. Para guardar entregas sin conexión, prepara y autoriza el despacho mientras tengas internet.
-          </div>
+          <button className="btn btn-secondary" type="button" onClick={() => setOutboxOpen(true)}>
+            Revisar mis envíos
+          </button>
+          <AppLink className="btn btn-primary" href={backClients}>Seguir recorrido</AppLink>
+          <OfflineOutboxPanel open={outboxOpen} onClose={() => setOutboxOpen(false)} />
         </div>
       ) : (
-        <DeliveryLocalToolsHost
-          planId={planId}
-          customerKey={customerKey}
-          address={c.address}
-          city={c.city}
-          latitude={c.latitude}
-          longitude={c.longitude}
-          coordinatesSource={c.coordinates_source}
-          locationRegistration={c.location_registration}
-          facade={c.facade}
-          facadePhoto={c.facade_photo}
-          navigationUrl={nav?.available ? nav.google_maps_url || null : null}
-          warnAccuracyM={data.p3?.gps_warn_accuracy_m}
-          backHref={backClients}
-          onChanged={() => setReloadToken((n) => n + 1)}
-        />
+        <>
+          <DeliveryVisitStart
+            planId={planId}
+            customerKey={customerKey}
+            clientName={c.client_name || "Cliente"}
+            documentCount={totals.count}
+            documentTotalLabel={totals.amount != null ? moneyCLP(totals.amount) : "—"}
+            p4Ready={Boolean(data.p4?.tables_ready)}
+            p4Note={data.p4?.note_es}
+            activeVisit={data.active_visit || null}
+            latestVisit={data.latest_visit || data.active_visit || null}
+            lastClosedVisit={data.last_closed_visit || null}
+            allowCreateAfterClose={
+              data.capabilities?.create_new_visit_after_close ??
+              !["completed", "partial", "not_delivered"].includes(
+                String(data.last_closed_visit?.status || ""),
+              )
+            }
+            blockNote={data.capabilities?.note_es || null}
+            offlineReadOnly={Boolean(offlineSource)}
+            onChanged={() => setReloadToken((n) => n + 1)}
+          />
+
+          {!offlineSource &&
+          !adminReview &&
+          (data.capabilities?.start_delivery_visit ||
+            data.active_visit?.status === "in_progress" ||
+            data.capabilities?.create_new_visit_after_close) ? (
+            <div className="btn-row">
+              <AppLink
+                href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=closed_store`}
+                className="btn btn-danger"
+                style={{ textAlign: "center" }}
+              >
+                Local cerrado
+              </AppLink>
+              <AppLink
+                href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=rejected_order`}
+                className="btn btn-secondary"
+                style={{ textAlign: "center" }}
+              >
+                Pedido rechazado
+              </AppLink>
+            </div>
+          ) : null}
+
+          {offlineSource && offlineV2Ui ? (
+            <div className="stack-gap">
+              <div className="banner banner-info">
+                <strong>Entrega sin conexión</strong>
+                <div style={{ fontSize: "0.78rem", marginTop: 4 }}>
+                  Tus registros quedan en el teléfono hasta que el servidor confirme el envío.
+                </div>
+              </div>
+              <div className="btn-row">
+                <AppLink
+                  href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/offline-completa`}
+                  className="btn btn-primary"
+                  style={{ textAlign: "center" }}
+                >
+                  Entrega completa (local)
+                </AppLink>
+                <AppLink
+                  href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/offline-cerrado`}
+                  className="btn btn-danger"
+                  style={{ textAlign: "center" }}
+                >
+                  Local cerrado (local)
+                </AppLink>
+              </div>
+              <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>
+                WhatsApp manual solo después de confirmación del servidor.
+              </p>
+            </div>
+          ) : offlineSource ? (
+            <div className="banner banner-info">
+              <strong>Consulta sin conexión</strong>
+              <div style={{ fontSize: "0.78rem", marginTop: 4 }}>
+                Puedes consultar esta ficha. Para guardar entregas sin conexión, prepara y autoriza el despacho mientras tengas internet.
+              </div>
+            </div>
+          ) : (
+            <DeliveryLocalToolsHost
+              planId={planId}
+              customerKey={customerKey}
+              address={c.address}
+              city={c.city}
+              latitude={c.latitude}
+              longitude={c.longitude}
+              coordinatesSource={c.coordinates_source}
+              locationRegistration={c.location_registration}
+              facade={c.facade}
+              facadePhoto={c.facade_photo}
+              navigationUrl={nav?.available ? nav.google_maps_url || null : null}
+              warnAccuracyM={data.p3?.gps_warn_accuracy_m}
+              backHref={backClients}
+              onChanged={() => setReloadToken((n) => n + 1)}
+            />
+          )}
+        </>
       )}
 
       {lightbox ? (

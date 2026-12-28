@@ -287,7 +287,8 @@ def confirm_plan(
             driver_user_id=body.driver_user_id,
             actor=_ops,
             driver_count=body.driver_count,
-            assistant_count=body.assistant_count,
+            # El cero por defecto de clientes antiguos no confirma que el chofer salga solo.
+            assistant_count=body.assistant_count if "assistant_count" in body.model_fields_set else None,
             driver_cost_clp=body.driver_cost_clp,
             assistant_cost_clp=body.assistant_cost_clp,
             diesel_price_per_liter=body.diesel_price_per_liter,

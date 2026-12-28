@@ -15,6 +15,7 @@ from psycopg2.extras import RealDictCursor
 
 from backend.db import get_connection
 from backend.repositories.distribuidora import dispatch_plan_load_batch_repo as batch_repo
+from backend.repositories.distribuidora import dispatch_plan_repo
 from backend.utils.rutero_coords_sql import R_LAT, R_LON
 
 ACTION_DELIVERY_STOP = "delivery_stop_status"
@@ -174,6 +175,8 @@ def get_delivery_map(plan_id: int) -> dict[str, Any]:
         plan = _fetch_plan(cur, plan_id)
         status_map = _latest_delivery_status_by_key(cur, plan_id)
 
+        # El mismo filtro que usa planificación (compatible con instalaciones anteriores a 062).
+        active_orders = "AND o.excluded_at IS NULL" if dispatch_plan_repo.order_exclude_columns_ready(cur) else ""
         # Una sola query: órdenes + coords efectivas (order → rutero → clients)
         cur.execute(
             f"""
@@ -204,7 +207,7 @@ def get_delivery_map(plan_id: int) -> dict[str, Any]:
               ON o.client_id IS NOT NULL AND r.bsale_id = o.client_id
             LEFT JOIN bsale.clients c
               ON o.client_id IS NOT NULL AND c.bsale_id = o.client_id
-            WHERE o.dispatch_plan_id = %s
+            WHERE o.dispatch_plan_id = %s {active_orders}
             ORDER BY o.route_order NULLS LAST, o.id
             """,
             (plan_id,),
@@ -303,10 +306,16 @@ def get_delivery_map(plan_id: int) -> dict[str, Any]:
                     "amount": 0.0,
                     "items_count": 0,
                     "units_count": 0.0,
-                    "min_route_order": row.get("route_order") or 10_000,
+                    "min_route_order": row["route_order"] if row.get("route_order") is not None else 10_000,
+                    "_addresses": set(),
+                    "_cities": set(),
                 }
 
             g = grouped[key]
+            for field, bucket in (("address", "_addresses"), ("city", "_cities")):
+                normalized = " ".join((row.get(field) or "").casefold().split())
+                if normalized:
+                    g[bucket].add(normalized)
             g["orders"].append(order)
             if order["oc_number"] is not None:
                 g["documents"].append(str(order["oc_number"]))
@@ -332,6 +341,9 @@ def get_delivery_map(plan_id: int) -> dict[str, Any]:
 
         for s in stops:
             s.pop("min_route_order", None)
+            # Mantener la clave de entrega histórica. Un mismo ID puede tener varios locales.
+            addresses, cities = s.pop("_addresses"), s.pop("_cities")
+            s["multiple_addresses"] = len(addresses) > 1 or len(cities) > 1
             s["amount"] = round(float(s["amount"]), 2)
             s["units_count"] = round(float(s["units_count"]), 3)
             s["search_text"] = " ".join(

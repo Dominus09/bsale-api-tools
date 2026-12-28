@@ -68,7 +68,7 @@ async function fetchOnce(url: string, init?: RequestInit): Promise<Response> {
   }
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetchOnce(`${getApiBase()}${path}`, {
     ...init,
     headers: { ...jsonAuthHeaders(), ...(init?.headers || {}) },
@@ -112,6 +112,7 @@ export async function fetchMe(): Promise<AuthMe> {
 }
 
 export type DriverDespacho = {
+  departure?: { version: number | null; assistant_count: number | null; helpers: string[]; alerts: string[] } | null
   id: number
   planning_code?: string | null
   planning_name?: string | null
@@ -140,6 +141,10 @@ export type LoadGroupRef = {
 }
 
 export type DriverClientCard = {
+  document_numbers?: string[]
+  oc_numbers?: string[]
+  latitude?: number | null
+  longitude?: number | null
   customer_key: string
   client_id?: number | null
   client_name?: string | null
@@ -939,11 +944,18 @@ export async function uploadFacadePhoto(
   return res.json()
 }
 
+export type DriverRoad = {
+  type: "LineString"
+  coordinates: [number, number][]
+  coverage: "partial" | "full" | null
+}
+
 export async function getMyMapa(
   planId: number,
   origin?: { lat: number; lng: number },
 ): Promise<{
   markers: DriverMapMarker[]
+  route_geometry?: DriverRoad | null
   without_gps?: DriverMapClientNoGps[]
   count: number
   summary: {

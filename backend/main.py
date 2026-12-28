@@ -35,6 +35,7 @@ from backend.routers import distribuidora_pwa_driver
 from backend.routers import distribuidora_client_locations
 from backend.routers import distribuidora_delivery_visits_erp
 from backend.routers import distribuidora_seguimiento_entregas
+from backend.routers import transport_productivity
 from backend.routers import distribuidora_cuadraturas
 from backend.routers import distribuidora_clients
 from backend.routers import commercial_analytics
@@ -179,6 +180,7 @@ app.include_router(distribuidora_pwa_driver.router)
 app.include_router(distribuidora_client_locations.router)
 app.include_router(distribuidora_delivery_visits_erp.router)
 app.include_router(distribuidora_seguimiento_entregas.router)
+app.include_router(transport_productivity.router)
 app.include_router(distribuidora_cuadraturas.router)
 app.include_router(distribuidora_planning.router)
 app.include_router(distribuidora_clients.router)

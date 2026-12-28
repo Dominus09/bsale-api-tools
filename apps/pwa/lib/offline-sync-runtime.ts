@@ -323,14 +323,18 @@ class OfflineSyncRuntime {
   }
 
   private async _runPriorityCycle(plans: DriverDespacho[]): Promise<void> {
+    const uid = this.userId
+    if (!uid) return
     this.set({ phase: "probing", message: "Comprobando conexión…" })
     const reachable = await this.probeApiReachability()
+    if (uid !== this.userId) return
     if (!reachable) {
-      const active = this.userId ? getActivePlanId(this.userId) : null
+      const active = getActivePlanId(uid)
       const build = await loadOfflineBuildInfo()
-      const readyRows = await listOfflineReadyPlans(this.userId!, {
+      const readyRows = await listOfflineReadyPlans(uid, {
         includeDataOnly: true,
       })
+      if (uid !== this.userId) return
       const preferred =
         readyRows.find((r) => r.planId === active && isOfflineUiReady(r, build.navBuildId)) ||
         readyRows.find((r) => isOfflineUiReady(r, build.navBuildId)) ||
@@ -349,17 +353,19 @@ class OfflineSyncRuntime {
     }
 
     try {
-      await reconcileOfflineNavForCurrentBuild(this.userId!)
+      await reconcileOfflineNavForCurrentBuild(uid)
     } catch {
       /* best effort */
     }
 
+    if (uid !== this.userId) return
     this.set({ phase: "selecting", message: "Eligiendo despacho prioritario…" })
     const todayYmd = santiagoTodayYmd()
-    const activePlanId = getActivePlanId(this.userId)
-    const knownLocal = await listOfflineReadyPlans(this.userId!, {
+    const activePlanId = getActivePlanId(uid)
+    const knownLocal = await listOfflineReadyPlans(uid, {
       includeDataOnly: true,
     })
+    if (uid !== this.userId) return
     const probes = selectProgressProbeCandidates(plans, {
       todayYmd,
       activePlanId,
@@ -379,6 +385,7 @@ class OfflineSyncRuntime {
       }),
     )
 
+    if (uid !== this.userId) return
     const decision = resolvePriorityPlan(plans, signalsById, {
       todayYmd,
       activePlanId,
@@ -403,6 +410,7 @@ class OfflineSyncRuntime {
     if (!decision.plan) {
       // Refrescar ready del active si existe
       await this.refreshReady(activePlanId)
+      if (uid !== this.userId) return
       this.set({
         phase: "idle",
         plan: null,
@@ -412,20 +420,22 @@ class OfflineSyncRuntime {
       return
     }
 
-    setActivePlanId(this.userId, decision.plan.id)
+    setActivePlanId(uid, decision.plan.id)
     this.set({ plan: decision.plan })
 
-    const before = await getOfflinePlanReady(this.userId, decision.plan.id)
+    const before = await getOfflinePlanReady(uid, decision.plan.id)
     const build = await loadOfflineBuildInfo()
+    if (uid !== this.userId) return
     const alreadyUiReady = before ? isOfflineUiReady(before, build.navBuildId) : false
     const openModal = !alreadyUiReady
     if (openModal) this.set({ showPrepModal: true, phase: "syncing" })
 
     const ready = await syncSinglePriorityPlanForOffline(
-      this.userId,
+      uid,
       decision.plan,
       {
         onProgress: (p) => {
+          if (uid !== this.userId) return
           this.set({
             phase: "syncing",
             progress: p,
@@ -436,6 +446,7 @@ class OfflineSyncRuntime {
       },
     )
 
+    if (uid !== this.userId) return
     if (ready.complete && (alreadyUiReady || ready.fingerprint)) {
       // Skip silencioso si ya estaba listo; si es prep nueva, ofrecer "Entendido".
       const showDone = openModal && this.shouldShowModal(ready, decision.plan.id)

@@ -1324,11 +1324,12 @@ def add_supplemental_orders_to_plan(
         conn2.close()
 
     # F3-D2: versionar picking global solo con docs facturados (no inventar suplemento).
+    picking_error = None
     auto_regen = bool(has_picking and uses_supplemental and invoicing.get("any_invoiced"))
     force_regen = bool(has_picking and regenerate_picking)
     should_regen = auto_regen or force_regen
     if should_regen:
-        if not invoicing.get("any_invoiced") and force_regen and uses_supplemental:
+        if not invoicing.get("any_invoiced"):
             # Flag explícito sin facturas: no generar picking ficticio del suplemento.
             logger.info(
                 "supplemental_skip_regen_no_invoice plan_id=%s ocs=%s",
@@ -1343,7 +1344,12 @@ def add_supplemental_orders_to_plan(
                 regenerated_by=actor,
                 regeneration_reason=reason_n or "OC adicionales",
                 regeneration_action=ACTION_ADD_SUPPLEMENTAL,
+                pending_supplement=invoicing.get("pending_invoice_oc_document_ids") or [],
             )
+            if not picking_result or picking_result.get("ready") is False or not picking_result.get("version"):
+                picking_error = (picking_result or {}).get("reason") or "No se generó una nueva versión."
+                picking_result = None
+        if picking_result:
             try:
                 from backend.services.distribuidora import (
                     dispatch_plan_load_batch_service as batch_svc,
@@ -1358,7 +1364,7 @@ def add_supplemental_orders_to_plan(
     supplemental_picking_ready = bool(
         uses_supplemental
         and supplemental_batch
-        and invoicing.get("any_invoiced")
+        and invoicing.get("all_invoiced")
         and picking_result
         and reconciliation
         and reconciliation.get("document_assignment_complete")
@@ -1372,6 +1378,8 @@ def add_supplemental_orders_to_plan(
             f"{n_added} OC incorporadas correctamente al plan "
             "(sin grupo suplementario: plan no organized)."
         )
+    if picking_error:
+        msg += f" Picking sin actualizar. {picking_error}"
     if invoicing.get("picking_pending_invoice"):
         msg += " Picking definitivo pendiente de facturación."
     elif supplemental_picking_ready:
@@ -1447,6 +1455,7 @@ def add_supplemental_orders_to_plan(
             "weight_ack": weight_ack,
             "invoicing": invoicing,
             "picking": picking_result,
+            "picking_error": picking_error,
             "picking_updated": bool(picking_result),
             "picking_version": picking_version,
             "document_reconciliation": reconciliation,

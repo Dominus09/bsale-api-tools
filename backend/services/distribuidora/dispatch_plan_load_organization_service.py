@@ -510,7 +510,13 @@ def get_load_organization(plan_id: int) -> dict[str, Any]:
                 }
             )
 
-        batches, created_defaults = ensure_predefined_load_batches(cur, plan_id)
+        orders = org_repo.list_plan_orders_for_organization(cur, plan_id)
+        # Leer un plan sin OC activas no crea grupos ni eventos de carga.
+        if orders and plan["status"] not in {"closed", "dispatched", "delivered", "squared"}:
+            cur.execute("SELECT id FROM distribuidora.dispatch_plan WHERE id=%s FOR UPDATE", (plan_id,))
+            batches, created_defaults = ensure_predefined_load_batches(cur, plan_id)
+        else:
+            batches, created_defaults = batch_repo.list_load_batches(cur, plan_id), False
         if created_defaults:
             org_repo.insert_organization_event(
                 cur,
@@ -525,7 +531,6 @@ def get_load_organization(plan_id: int) -> dict[str, Any]:
             conn.commit()
             batches = batch_repo.list_load_batches(cur, plan_id)
 
-        orders = org_repo.list_plan_orders_for_organization(cur, plan_id)
         assignments = org_repo.list_order_assignments(cur, plan_id)
         by_oc = {
             int(a["oc_document_id"]): int(a["load_batch_id"]) for a in assignments

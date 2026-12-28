@@ -1,6 +1,9 @@
 /** Resumen seguro para pantalla /entrega/resultado (sin PII extra). */
 
+import { docStatusLabel } from "./delivery-labels.ts"
+
 export type ResultadoDoc = {
+  id?: number | null
   document_type?: string | null
   document_number?: number | string | null
   document_total?: number | null
@@ -8,6 +11,8 @@ export type ResultadoDoc = {
 }
 
 export type ResultadoLine = {
+  document_result_id?: number | null
+  undelivered_note?: string | null
   product_name?: string | null
   planned_units?: number | null
   delivered_units?: number | null
@@ -53,7 +58,7 @@ export function buildResultadoSummary(input: {
 
   for (const d of docs) {
     compact.push(
-      `${d.document_type || "Doc"} ${d.document_number ?? "—"} · ${d.result_status || "—"}`,
+      `${d.document_type || "Doc"} ${d.document_number ?? "—"} · ${docStatusLabel(d.result_status)}`,
     )
   }
   let full = 0
@@ -106,4 +111,24 @@ export function buildResultadoSummary(input: {
     deliveryObservations: obs,
     compactLines: compact,
   }
+}
+
+/** Mostrar diferencias persistidas por producto, sin inferir cero a partir de un dato ausente. */
+export function deliveryShortages(docs: ResultadoDoc[], lines: ResultadoLine[]) {
+  const folios = new Map(docs.filter(d => d.id != null).map(d => [String(d.id), d.document_number]))
+  return lines.flatMap(line => {
+    if (line.delivered_units == null || line.planned_units == null) return []
+    const delivered = Number(line.delivered_units)
+    const planned = Number(line.planned_units)
+    if (!Number.isFinite(delivered) || !Number.isFinite(planned) || delivered < 0 || delivered >= planned) return []
+    return [{
+      product: line.product_name || "Producto",
+      folio: folios.get(String(line.document_result_id)) ?? null,
+      planned,
+      delivered,
+      missing: planned - delivered,
+      reason: line.undelivered_reason || null,
+      note: line.undelivered_note || null,
+    }]
+  })
 }

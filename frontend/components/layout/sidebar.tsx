@@ -37,6 +37,7 @@ import {
   UserCircle2,
   Stethoscope,
   PackageCheck,
+  Award,
   Truck,
   Crosshair,
   UsersRound,
@@ -145,6 +146,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
         label: "Seguimiento de entregas",
         icon: Truck,
       },
+      { href: "/distribuidora/bonos-transporte", label: "Bonos de transporte", icon: Award },
       {
         href: "/logistica/mapa-entregas/PLAN-00044",
         label: "Mapa de entregas",
@@ -297,6 +299,9 @@ function buildNavSectionsForRole(
     }
     if (section.title === "Distribuidora") {
       const items = section.items.filter((item) => {
+        if (item.href === "/distribuidora/bonos-transporte") {
+          return companyId === 3 && hasManagementAccess(authMeStaff)
+        }
         if (item.href === "/distribuidora/planificacion-simplificada") {
           return simplePlanning
         }

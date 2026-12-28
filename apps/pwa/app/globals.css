@@ -2218,3 +2218,74 @@ input {
 .module-picker .module-badge { white-space: normal; text-align: center; }
 .module-picker-note { margin: 0; font-size: .8rem; line-height: 1.5; color: var(--muted); }
 .module-picker-offline { margin: 12px 0 0; color: var(--warn); font-size: .8rem; }
+
+/* Recorrido de chofer. Los envíos del teléfono se separan de los resultados confirmados. */
+.driver-module .driver-jornada-head,
+.driver-module .route-snapshot,
+.driver-module .route-order-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.driver-module .driver-jornada-head { margin-bottom: 12px; }
+.driver-module .driver-jornada-head h2 { margin: 0; }
+.driver-module .driver-jornada-head .btn,
+.driver-module .route-snapshot .btn { flex-shrink: 0; min-height: 44px; }
+.driver-module .route-results {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.driver-module .route-results span {
+  padding: 10px 4px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  text-align: center;
+  color: var(--muted);
+  font-size: .73rem;
+}
+.driver-module .route-results strong {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 1.3rem;
+  line-height: 1;
+  color: #67e6a4;
+  font-variant-numeric: tabular-nums;
+}
+.driver-module .route-results span:nth-child(2) strong { color: #ffcc6e; }
+.driver-module .route-results span:nth-child(3) strong { color: #ff8791; }
+.driver-module .route-next-stop {
+  border-color: rgba(196,41,60,.6);
+  background: linear-gradient(145deg, #272029, var(--surface) 70%);
+  overflow-wrap: anywhere;
+}
+.driver-module .route-next-stop h3 { margin: 5px 0; font-size: 1.1rem; line-height: 1.3; }
+.driver-module .route-next-stop p { margin: 4px 0; color: var(--muted); font-size: .88rem; }
+.driver-module .route-next-stop .route-obs { color: #ffd487; }
+.driver-module .route-next-stop .btn-row { margin-top: 12px; }
+.driver-module .route-next-stop .btn { display: grid; place-items: center; flex-basis: 110px; }
+.driver-module .route-snapshot { color: var(--muted); font-size: .8rem; line-height: 1.4; }
+.driver-module .route-order-bar select {
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  width: auto;
+  max-width: 62%;
+  min-height: 44px;
+  padding: 8px;
+  border-radius: 10px;
+}
+.driver-module .route-waiting { border-color: #846832; color: #ffd487; }
+.driver-module .no-gps-card[data-next="true"] { border-color: #ffcc6e; scroll-margin-top: 120px; }
+.driver-module .driver-client-card .client-card-meta span { overflow-wrap: anywhere; }
+.driver-module .group-row .pill { white-space: normal; overflow-wrap: anywhere; }
+.driver-module .driver-shortages h3 { margin: 0; font-size: 1rem; }
+.driver-module .driver-shortages ul { list-style: none; margin: 0; padding: 0; }
+.driver-module .driver-shortages li { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--border); font-size: .85rem; line-height: 1.5; overflow-wrap: anywhere; }
+.driver-module .driver-shortage-reason { color: #ffd487; font-weight: 650; }
+
+.driver-module .driver-map-page .filter-chips { gap: 5px; }
+.driver-module .driver-map-page .filter-chip { flex: 1 1 0; min-width: 0; padding: 6px 3px; font-size: .76rem; }
+.driver-module .driver-map-page > .driver-screen-heading .btn { min-width: 76px; flex-shrink: 0; }
