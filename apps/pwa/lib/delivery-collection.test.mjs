@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
   isDeclarativeCollection,
+  confirmedPayment,
+  paymentCards,
   paymentMethodLabel,
   validatePaymentMethod,
   validateMixedPayments,
@@ -36,19 +38,82 @@ describe("delivery-collection declarative", () => {
 describe("delivery-collection mixed payments (legado)", () => {
   it("acepta cash + pending", () => {
     const rows = [
-      { key: "1", method: "cash", amount: "50000", note: "" },
-      { key: "2", method: "pending", amount: "105033", note: "" },
+      { key: "1", method: "cash", amount: "1", note: "" },
+      { key: "2", method: "pending", amount: "2", note: "" },
     ]
-    assert.equal(validateMixedPayments(155033, rows), null)
-    assert.equal(sumDeclared(rows), 155033)
-    assert.equal(pendingBalance(155033, rows), 0)
+    assert.equal(validateMixedPayments(3, rows), null)
+    assert.equal(sumDeclared(rows), 3)
+    assert.equal(pendingBalance(3, rows), 0)
   })
 
   it("rechaza suma sobre el total", () => {
     const rows = [
-      { key: "1", method: "cash", amount: "100000", note: "" },
-      { key: "2", method: "pending", amount: "100000", note: "" },
+      { key: "1", method: "cash", amount: "2", note: "" },
+      { key: "2", method: "pending", amount: "2", note: "" },
     ]
-    assert.match(validateMixedPayments(155033, rows) || "", /suma|supera/i)
+    assert.match(validateMixedPayments(3, rows) || "", /suma|supera/i)
+  })
+})
+
+describe("Cobranza por folio", () => {
+  const docs = [
+    { related_document_id: 42, document_number: 15, document_total: 3, payment_method: "Cheque" },
+    { related_document_id: 43, document_number: 16, document_total: 4 },
+  ]
+  const results = [
+    { id: 16, related_document_id: 43, result_status: "partial" },
+    { id: 15, related_document_id: 42, result_status: "full" },
+  ]
+
+  it("el medio previsto no se considera un pago ni se copia al segundo folio", () => {
+    const [first, next] = paymentCards(docs, results, [], new Map())
+    assert.equal(first.expected, "Cheque")
+    assert.equal(first.done, false)
+    assert.equal(next.done, false)
+    const saved = paymentCards(docs, results, [{ document_result_id: 15, method: "check_declared" }], new Map([[16, "pending"]]))
+    assert.deepEqual(saved.map((d) => d.methods), [["check_declared"], ["pending"]])
+    assert.deepEqual(saved.map((d) => d.done), [true, true])
+    assert.deepEqual(saved.map((d) => d.total), [3, 4])
+  })
+
+  it("no exige pago por folios sin entrega ni omite un pago anterior contradictorio", () => {
+    for (const result_status of ["none", "skipped"]) {
+      const visits = [{ ...results[0], result_status }, results[1]]
+      const [, second] = paymentCards(docs, visits, [], new Map())
+      assert.equal(second.done, true)
+      assert.deepEqual(second.methods, [])
+      const [, conflict] = paymentCards(docs, visits, [{ document_result_id: 16, method: "cash" }], new Map())
+      assert.equal(conflict.mismatch, true)
+      assert.equal(conflict.done, false)
+    }
+  })
+
+  it("ignora cobros ajenos y no permite sustituir verificados ni cobros con montos", () => {
+    for (const row of [{ method: "transfer_verified" }, { method: "cash", declared_amount: 1 }]) {
+      const cards = paymentCards(docs, results, [
+        { document_result_id: 15, ...row }, { document_result_id: 17, method: "pending" },
+      ], new Map([[15, "pending"]]))
+      assert.equal(cards[0].locked, true)
+      assert.deepEqual(cards[0].methods, [row.method])
+      assert.equal(cards[1].done, false)
+    }
+  })
+
+  it("no avanza con productos incompletos ni vínculos ambiguos", () => {
+    for (const rows of [[], [results[0], results[0]], [{ ...results[0], result_status: "pending" }]]) {
+      const [, second] = paymentCards(docs, rows, [], new Map())
+      assert.equal(second.resultId, null)
+      assert.equal(second.done, false)
+    }
+  })
+
+  it("valida la respuesta contra la visita, el documento y el método elegidos", () => {
+    const collection = { visit_id: 4, document_result_id: 15, method: "check_declared" }
+    const ok = { persisted: true, collection }
+    assert.equal(confirmedPayment(ok, 4, 15, "check_declared"), true)
+    assert.equal(confirmedPayment(ok, 4, 16, "check_declared"), false)
+    assert.equal(confirmedPayment(ok, 4, 15, "cash"), false)
+    assert.equal(confirmedPayment(ok, 5, 15, "check_declared"), false)
+    assert.equal(confirmedPayment({ collection }, 4, 15, "check_declared"), false)
   })
 })

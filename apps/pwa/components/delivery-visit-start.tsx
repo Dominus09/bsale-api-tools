@@ -1,13 +1,14 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import {
   ApiError,
   type DeliveryVisit,
+  type DriverDocument,
   startDeliveryVisit,
 } from "@/lib/api"
-import { buildEntregaHref, visitStatusLabel } from "@/lib/delivery-flow"
+import { buildEntregaHref, deliveryDocumentsReady, visitStatusLabel } from "@/lib/delivery-flow"
 import { resultadoHref } from "@/lib/finalize-visit-nav"
 import { resolveVisitRecovery } from "@/lib/visit-recovery"
 
@@ -15,6 +16,7 @@ type Props = {
   planId: number
   customerKey: string
   clientName: string
+  documents: DriverDocument[]
   documentCount: number
   documentTotalLabel: string
   p4Ready: boolean
@@ -60,6 +62,8 @@ function captureGps(): Promise<{
 /** Ficha: estado + Retomar / Ver resultado histórico / Nueva visita explícita. */
 export function DeliveryVisitStart(props: Props) {
   const router = useRouter()
+  const startLock = useRef(false)
+  const documentsReady = deliveryDocumentsReady(props.documents, props.documentCount)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [confirmNewAfterClosed, setConfirmNewAfterClosed] = useState(false)
@@ -79,13 +83,17 @@ export function DeliveryVisitStart(props: Props) {
   const closedOnly =
     !canResume && !closedWithAdminDup && recovery.canViewClosedResult
 
+  const canWrite = documentsReady && props.p4Ready && !props.offlineReadOnly
+
   async function onStart() {
+    if (startLock.current || !documentsReady || !props.p4Ready) return
     if (props.offlineReadOnly || (typeof navigator !== "undefined" && !navigator.onLine)) {
       setErr(
-        "Sin conexión. No se inicia ni confirma entrega offline; solo consulta de datos sincronizados.",
+        "Sin conexión. Espera a tener señal para iniciar la entrega en línea.",
       )
       return
     }
+    startLock.current = true
     setBusy(true)
     setErr(null)
     try {
@@ -114,33 +122,26 @@ export function DeliveryVisitStart(props: Props) {
       props.onChanged()
       router.push(buildEntregaHref(props.planId, props.customerKey, "documentos"))
     } catch (e) {
+      startLock.current = false
+      setBusy(false)
       if (!navigator.onLine) {
-        setErr("Sin conexión. P4 es online-only: no se confirma entrega sin servidor.")
+        setErr("Sin conexión. Vuelve a intentar cuando tengas señal.")
       } else if (e instanceof ApiError) {
         setErr(e.message)
       } else {
         setErr("No se pudo iniciar la visita")
       }
-    } finally {
-      setBusy(false)
     }
   }
 
-  if (!props.p4Ready) {
-    return (
-      <div className="banner banner-info" style={{ fontSize: "0.85rem" }}>
-        Visitas de entrega no disponibles aún
-        {props.p4Note ? `: ${props.p4Note}` : " (migración 056 pendiente)."}
-      </div>
-    )
-  }
+  // La ficha muestra las opciones locales disponibles según la autorización.
+  if (props.offlineReadOnly && !recovery.canViewClosedResult) return null
 
-  if (props.offlineReadOnly) {
+  if (!props.p4Ready && !recovery.canViewClosedResult) {
     return (
-      <p className="muted" role="status" style={{ margin: "0 0 8px", fontSize: "0.82rem" }}>
-        Sin internet: use «Entrega completa (local)» o «Local cerrado (local)»
-        más abajo. Quedan pendientes de sincronización (no confirman servidor).
-      </p>
+      <div className="banner banner-info" role="status">
+        Solo consulta. El registro de entregas no está disponible. Avisa a despacho.
+      </div>
     )
   }
 
@@ -172,6 +173,13 @@ export function DeliveryVisitStart(props: Props) {
         )}
       </div>
 
+      {!documentsReady && !recovery.canViewClosedResult ? (
+        <div className="banner banner-info" role="status">
+          Solo consulta. Faltan facturas o productos por verificar. Puedes ver la
+          ubicación. Pide a despacho que revise los documentos y actualiza la ficha.
+        </div>
+      ) : null}
+
       {/* Duplicada abierta + cierre válido: resultado histórico + aviso admin. */}
       {closedWithAdminDup && recovery.lastClosed ? (
         <div className="stack-gap">
@@ -199,11 +207,10 @@ export function DeliveryVisitStart(props: Props) {
       ) : null}
 
       {/* Visita normal activa (sin cierre válido previo). */}
-      {canResume && recovery.active ? (
+      {canWrite && canResume && recovery.active ? (
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy}
           onClick={() =>
             router.push(
               buildEntregaHref(props.planId, props.customerKey, "documentos"),
@@ -240,7 +247,7 @@ export function DeliveryVisitStart(props: Props) {
               {props.blockNote ||
                 "No se puede iniciar otra visita normal: ya hay un cierre válido para este cliente en el despacho."}
             </div>
-          ) : !confirmNewAfterClosed ? (
+          ) : !canWrite ? null : !confirmNewAfterClosed ? (
             <button
               type="button"
               className="btn btn-ghost"
@@ -277,7 +284,7 @@ export function DeliveryVisitStart(props: Props) {
         </div>
       ) : null}
 
-      {!canResume && !closedOnly && !closedWithAdminDup ? (
+      {canWrite && !canResume && !closedOnly && !closedWithAdminDup ? (
         <button
           type="button"
           className="btn btn-primary"

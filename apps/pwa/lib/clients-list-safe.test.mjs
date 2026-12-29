@@ -110,3 +110,51 @@ describe("recorrido del chofer", () => {
     assert.equal(callablePhone("+56 (9) 1234-5678"), "+56912345678")
   })
 })
+
+import { destinationLink, stopNames } from "./driver-route.ts"
+
+describe("ubicar al cliente", () => {
+  const local = { client_name: "Empresa de prueba", fantasy_name: "Café del Sur", city: "Quellón",
+    address: "Calle de prueba 87", document_numbers: ["874"], oc_numbers: ["986"], customer_key: "demo" }
+
+  it("distingue el nombre del local de la razón social y evita duplicarla", () => {
+    assert.deepEqual(stopNames(local), { title: "Café del Sur", subtitle: "Empresa de prueba" })
+    assert.equal(stopNames({ ...local, fantasy_name: "  EMPRESA DE PRUEBA " }).subtitle, "")
+    assert.equal(stopNames({ ...local, fantasy_name: "0" }).title, local.client_name)
+  })
+
+  it("combina palabras en distintos campos y separa la búsqueda de OC y folio", () => {
+    const [card] = normalizeClientCards([local]).items
+    for (const q of ["cafe  quellon", "87 sur", "folio 874", "OC N° 986"]) assert.ok(matchesStop(card, q))
+    for (const q of ["OC 874", "folio 986", "quellon norte"]) assert.ok(!matchesStop(card, q))
+  })
+
+  it("navega por coordenadas del local y solo muestra el punto para Melinka", () => {
+    const point = { ...local, has_coordinates:true, latitude:-42, longitude:-73 }
+    const nav = destinationLink(point)
+    assert.equal(new URL(nav.href).searchParams.get("destination"), "-42,-73")
+    assert.equal(nav.label, "Cómo llegar")
+    const island = destinationLink({ ...point, city:"Melinka" })
+    assert.equal(island.label, "Ver ubicación")
+    assert.equal(new URL(island.href).searchParams.get("query"), "-42,-73")
+  })
+
+  it("sin GPS válido busca solo la dirección y nunca usa la ciudad sola", () => {
+    for (const coords of [{has_coordinates:false}, {has_coordinates:true,latitude:0,longitude:-73},
+         {has_coordinates:true, latitude:-41, longitude:0}, {has_coordinates:true,latitude:NaN,longitude:-73}]) {
+      const nav = destinationLink({ ...local,...coords })
+      assert.equal(nav.gps,false)
+      assert.equal(new URL(nav.href).searchParams.get("query"), local.address + ", " + local.city)
+      assert.equal(destinationLink({ ...local, ...coords, address: "Sin dirección" }), null)
+    }
+  })
+
+  it("habilita solo teléfonos chilenos completos", () => {
+    for (const raw of ["123", "0", "9 000", "sin número", "123456789", "+56", "999999999 x10"]) {
+      assert.equal(callablePhone(raw), null)
+    }
+    for (const raw of ["912345678", "56 9 1234 5678", "+56 (9) 1234-5678"]) {
+      assert.equal(callablePhone(raw), "+56912345678")
+    }
+  })
+})

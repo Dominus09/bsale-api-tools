@@ -42,3 +42,12 @@ describe("plan-buckets America/Santiago", () => {
     )
   })
 })
+
+import { planLoadLabel } from "./plan-buckets.ts"
+it("distingue facturación previa y picking sin depender del estado del plan", () => {
+  assert.equal(planLoadLabel({ amounts_basis: "document_total_with_tax", document_count: 2 }), "Picking pendiente")
+  assert.equal(planLoadLabel({ amounts_basis: "picking_document_total_with_tax", document_count: 0 }), "Picking pendiente")
+  assert.equal(planLoadLabel({ departure: { version: null }, document_count: 2 }), "Picking pendiente")
+  assert.equal(planLoadLabel({ amounts_basis: "picking_document_total_with_tax", document_count: 2 }), "Monto del picking")
+  assert.equal(planLoadLabel({ departure: { version: 3 }, document_count: 2 }), "Picking v3")
+})

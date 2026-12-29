@@ -26,7 +26,8 @@ import {
 import { isOfflineUiReady, loadOfflineBuildInfo } from "@/lib/offline-build"
 import { offlineSyncRuntime } from "@/lib/offline-sync-runtime"
 import { selectProgressProbeCandidates } from "@/lib/offline-priority"
-import { partitionPlansByDate, santiagoTodayYmd } from "@/lib/plan-buckets"
+import styles from "./departure.module.css"
+import { partitionPlansByDate, santiagoTodayYmd, planLoadLabel } from "@/lib/plan-buckets"
 import { getActivePlanId, setActivePlanId } from "@/lib/active-plan"
 
 function PlanCard(props: {
@@ -41,6 +42,8 @@ function PlanCard(props: {
 }) {
   const p = props.plan
   const amount = asAmount(p.amount_total)
+  const loadLabel = planLoadLabel(p)
+  const waiting = loadLabel === "Picking pendiente"
   const docs =
     typeof p.document_count === "number" ? p.document_count : null
   const clients =
@@ -81,7 +84,7 @@ function PlanCard(props: {
             </span>
             <span>{docs ?? "—"} doc{(docs || 0) === 1 ? "" : "s"}</span>
             <span className="plan-card-amount">
-              {amount != null ? moneyCLP(amount) : "Monto —"}
+              {waiting ? loadLabel : amount != null ? moneyCLP(amount) : "Monto —"}
             </span>
           </div>
           {props.progress ? (
@@ -92,12 +95,12 @@ function PlanCard(props: {
               Faltan {remaining} cliente{remaining === 1 ? "" : "s"} por gestionar
             </p>
           ) : null}
-          {props.offlineReady?.complete ? (
+          {!waiting && props.offlineReady?.complete ? (
             <p className="muted" style={{ margin: "8px 0 0", fontSize: "0.78rem" }}>
               {p.planning_code || `Plan #${p.id}`} · Listo para usar sin conexión ·{" "}
               {formatSyncedAt(props.offlineReady.syncedAt)}
             </p>
-          ) : props.offlineReady?.dataComplete ? (
+          ) : !waiting && props.offlineReady?.dataComplete ? (
             <p className="muted" style={{ margin: "8px 0 0", fontSize: "0.78rem" }}>
               Datos guardados · falta preparar navegación de esta versión
             </p>
@@ -110,7 +113,7 @@ function PlanCard(props: {
           >
             {cta}
           </AppLink>
-          {!props.offlineReady?.complete && props.onPrepareOffline ? (
+          {!waiting && !props.offlineReady?.complete && props.onPrepareOffline ? (
             <button
               type="button"
               className="btn btn-ghost"
@@ -137,52 +140,29 @@ function PlanCard(props: {
             {statusLabel(p.status)}
           </span>
         </div>
-        {!props.hero ? (
-          <div className="muted" style={{ marginTop: 4, fontSize: "0.8rem" }}>
-            {formatDate(p.planning_date)}
-          </div>
-        ) : null}
-
-        <div className="despacho-hero-grid">
-          <div>
-            <span className="meta-label">Vehículo</span>
-            <span className="meta-value">{p.truck_name || "—"}</span>
-          </div>
-          <div>
-            <span className="meta-label">Patente</span>
-            <span className="meta-value">{p.truck_plate || "—"}</span>
-          </div>
-          <div>
-            <span className="meta-label">Clientes</span>
-            <span className="meta-value">{clients ?? "—"}</span>
-          </div>
-          <div>
-            <span className="meta-label">Documentos</span>
-            <span className="meta-value">{docs ?? "—"}</span>
-          </div>
-          <div>
-            <span className="meta-label">Fecha</span>
-            <span className="meta-value">{formatDate(p.planning_date)}</span>
-          </div>
-        </div>
-
+        <p className={styles.quick}>
+          <strong>{p.truck_name || "Vehículo por confirmar"}</strong>{p.truck_plate ? " · " + p.truck_plate : ""} · {formatDate(p.planning_date)}
+          <br />{clients ?? "—"} clientes · {docs ?? "—"} documentos
+        </p>
         {props.progress ? (
           <RouteProgressCard progress={props.progress} variant="compact" />
         ) : null}
 
-        <div className="despacho-amount">
-          <span className="despacho-amount-label">Monto picking</span>
+        {waiting ? <p className={styles.notes} style={{ paddingLeft: 12 }}>
+          <strong>Picking pendiente.</strong> Puedes consultar los clientes. Confirma la carga con bodega antes de registrar entregas.
+        </p> : <div className="despacho-amount">
+          <span className="despacho-amount-label">{loadLabel}</span>
           <div className="despacho-amount-value">
             {amount != null ? moneyCLP(amount) : "Monto no disponible"}
           </div>
-        </div>
+        </div>}
 
-        {props.offlineReady?.complete ? (
+        {!waiting && props.offlineReady?.complete ? (
           <p className="muted" style={{ margin: "10px 0 0", fontSize: "0.78rem" }}>
             {p.planning_code || `Plan #${p.id}`} · Listo sin conexión ·{" "}
             {formatSyncedAt(props.offlineReady.syncedAt)}
           </p>
-        ) : props.offlineReady?.dataComplete ? (
+        ) : !waiting && props.offlineReady?.dataComplete ? (
           <p className="muted" style={{ margin: "10px 0 0", fontSize: "0.78rem" }}>
             Datos guardados · falta preparar navegación de esta versión
           </p>
@@ -202,7 +182,7 @@ function PlanCard(props: {
             </svg>
           ) : null}
         </AppLink>
-        {!props.offlineReady?.complete && props.onPrepareOffline ? (
+        {!waiting && !props.offlineReady?.complete && props.onPrepareOffline ? (
           <button
             type="button"
             className="btn btn-ghost"
@@ -238,7 +218,7 @@ export default function DespachosPage() {
     setSyncNote(`Preparando ${plan.planning_code || `plan #${plan.id}`}…`)
     try {
       const ready = await offlineSyncRuntime.syncPlan(plan.id, {
-        force: false,
+        force: true,
         manual: true,
         plan,
       })
@@ -250,6 +230,9 @@ export default function DespachosPage() {
             : "Preparación incompleta · reintenta con señal",
         )
       }
+      else setSyncNote("No se pudo preparar el recorrido. Comprueba la señal y el picking.")
+    } catch {
+      setSyncNote("No se pudo guardar la ruta. Reintenta con conexión.")
     } finally {
       setPreparingId(null)
     }
@@ -317,7 +300,6 @@ export default function DespachosPage() {
             syncedAt,
           })
         }
-        const buckets = partitionPlansByDate(list)
         const activePlanId = uid ? getActivePlanId(uid) : null
         const probePlans = selectProgressProbeCandidates(list, { activePlanId })
         const map: Record<number, RouteProgress> = {}
@@ -369,7 +351,7 @@ export default function DespachosPage() {
               setReadyById(readyMap)
             })
             .catch(() => {
-              if (!cancelled) setSyncNote("No se pudo completar sync offline")
+              if (!cancelled) setSyncNote("No se pudo guardar la ruta sin conexión")
             })
         }
       } catch (err) {
@@ -443,6 +425,7 @@ export default function DespachosPage() {
     )
   }
 
+  const otherUpcoming = buckets.today.length ? buckets.upcoming : buckets.upcoming.slice(1)
   const todayProgress = buckets.today.map(p => progressById[p.id])
   const hasTodayProgress = todayProgress.length > 0 && todayProgress.every(Boolean)
   const todayManaged = hasTodayProgress
@@ -454,7 +437,10 @@ export default function DespachosPage() {
 
   return (
     <div className="stack-gap driver-home">
-      <section className="driver-jornada" aria-label="Resumen de jornada">
+      {buckets.today.length <= 1 ? <div className={styles.inline}>
+        <h1 className={styles.title}>Mis despachos</h1>
+        <AppLink className="btn btn-secondary btn-compact" href="/mi-productividad">Mi avance</AppLink>
+      </div> : <section className="driver-jornada" aria-label="Resumen de jornada">
         <div className="driver-eyebrow">Jornada · {todayLabel}</div>
         <div className="driver-jornada-head">
           <h2>Mis despachos</h2>
@@ -468,18 +454,22 @@ export default function DespachosPage() {
         {!hasTodayProgress && buckets.today.length > 0 ? (
           <p className="driver-small-note">Avance pendiente de consultar.</p>
         ) : null}
-      </section>
+      </section>}
       {syncNote ? (
         <p className="muted" role="status" style={{ margin: 0, fontSize: "0.78rem" }}>
           {syncNote}
         </p>
       ) : null}
       <section>
-        <h2 className="section-title">Despacho de hoy</h2>
-        <p className="muted" style={{ margin: "0 0 10px", fontSize: "0.78rem" }}>
-          Fecha operativa Chile · {todayLabel}
-        </p>
-        {buckets.today.length === 0 ? (
+        <h2 className="section-title">
+          {buckets.today.length ? "Hoy" : buckets.upcoming.length ? "Tu próximo despacho" : "Hoy"}
+        </h2>
+        {buckets.today.length === 0 && buckets.upcoming.length > 0 ? (
+          <PlanCard key={buckets.upcoming[0].id} plan={buckets.upcoming[0]} hero
+            cta="Abrir despacho" onPrepareOffline={preparePlanOffline}
+            preparing={preparingId === buckets.upcoming[0].id}
+            offlineReady={readyById[buckets.upcoming[0].id] || null} />
+        ) : buckets.today.length === 0 ? (
           <div className="card">
             <p style={{ margin: 0 }}>No tienes un despacho asignado para hoy.</p>
             <p className="muted" style={{ margin: "8px 0 0", fontSize: "0.85rem" }}>
@@ -529,23 +519,17 @@ export default function DespachosPage() {
         </section>
       ) : null}
 
-      <details className="details-block">
+      {otherUpcoming.length > 0 && <details className="details-block">
         <summary>
           Próximos despachos
-          <span className="muted">{buckets.upcoming.length}</span>
+          <span className="muted">{otherUpcoming.length}</span>
         </summary>
         <div className="details-body">
-          {buckets.upcoming.length === 0 ? (
-            <p className="muted" style={{ margin: 0 }}>
-              Sin despachos futuros asignados.
-            </p>
-          ) : (
-            buckets.upcoming.map((p) => (
+          {otherUpcoming.map((p) => (
               <PlanCard key={p.id} plan={p} compact cta="Ver detalle" />
-            ))
-          )}
+            ))}
         </div>
-      </details>
+      </details>}
 
       <details className="details-block">
         <summary>

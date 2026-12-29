@@ -2,14 +2,16 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { DeliveryStepChrome } from "@/components/delivery-step-chrome"
 import {
   ApiError,
+  type DriverDocument,
   confirmVisitDocumentDelivery,
 } from "@/lib/api"
 import {
   buildEntregaHref,
+  deliveryProgress,
   docKeyFromDocument,
   moneyCLP,
 } from "@/lib/delivery-flow"
@@ -24,82 +26,6 @@ import { useVisitSession } from "@/lib/use-visit-session"
 
 type Mode = "simple" | "detailed"
 
-function docLineProgress(
-  doc: {
-    related_document_id?: number | null
-    document_number?: number | null
-    products?: Array<{ source_detail_id?: number | null }>
-    quantities_registrable?: boolean
-    line_identity?: string
-  },
-  visitDocs: Array<Record<string, unknown>>,
-  visitLines: Array<Record<string, unknown>>,
-): {
-  registrable: boolean
-  expected: number
-  registered: number
-  pending: number
-  complete: boolean
-  label: string
-  ok: boolean
-  resultStatus: string
-} {
-  const key = docKeyFromDocument(doc)
-  const expectedIds = (doc.products || [])
-    .filter((p) => p.source_detail_id != null)
-    .map((p) => Number(p.source_detail_id))
-  const ambiguous =
-    doc.line_identity === "ambiguous_display_only" ||
-    (doc.products || []).some((p) => p.source_detail_id == null)
-  const registrable =
-    doc.quantities_registrable !== false && expectedIds.length > 0 && !ambiguous
-  const docMeta = visitDocs.find(
-    (d) => String(d.related_document_id ?? d.document_number ?? "") === key,
-  )
-  const resultStatus = String(docMeta?.result_status || "")
-  if (!registrable) {
-    return {
-      registrable: false,
-      expected: 0,
-      registered: 0,
-      pending: 0,
-      complete: true,
-      label: "Solo lectura",
-      ok: false,
-      resultStatus,
-    }
-  }
-  const docResId = docMeta?.id != null ? String(docMeta.id) : null
-  const registeredIds = new Set(
-    (visitLines || [])
-      .filter((ln) => docResId && String(ln.document_result_id ?? "") === docResId)
-      .map((ln) => Number(ln.source_detail_id))
-      .filter((n) => Number.isFinite(n)),
-  )
-  const registered = expectedIds.filter((id) => registeredIds.has(id)).length
-  const pending = Math.max(0, expectedIds.length - registered)
-  const complete = pending === 0
-  let label = "Pendiente"
-  if (complete) {
-    if (resultStatus === "full") label = "Completo"
-    else if (resultStatus === "partial") label = "Parcial"
-    else if (resultStatus === "none") label = "Sin entrega"
-    else label = "Registrado"
-  } else if (registered > 0) {
-    label = "En registro"
-  }
-  return {
-    registrable: true,
-    expected: expectedIds.length,
-    registered,
-    pending,
-    complete,
-    label,
-    ok: complete,
-    resultStatus,
-  }
-}
-
 export default function EntregaDocumentosPage() {
   const { planId, customerKey } = useDeliveryParams()
   const router = useRouter()
@@ -108,7 +34,9 @@ export default function EntregaDocumentosPage() {
   const [gateErr, setGateErr] = useState<string | null>(null)
   const [mode, setMode] = useState<Mode>("simple")
   const [busyKey, setBusyKey] = useState<string | null>(null)
-  const [confirmKey, setConfirmKey] = useState<string | null>(null)
+  const saving = useRef(false)
+  const [reloadRequired, setReloadRequired] = useState(false)
+  const [savedVersion, setSavedVersion] = useState<number | null>(null)
   const [partialKey, setPartialKey] = useState<string | null>(null)
   const [partialNote, setPartialNote] = useState("")
   /** Productos con diferencia: cantidad REAL entregada (no forzar 0). */
@@ -116,67 +44,75 @@ export default function EntregaDocumentosPage() {
   const [productQ, setProductQ] = useState("")
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
 
-  const savedDocs = session.visitDetail?.documents || []
-  const savedLines = session.visitDetail?.lines || []
   const visitVersion =
     typeof session.visitDetail?.visit?.version === "number"
       ? session.visitDetail.visit.version
       : undefined
 
-  const perDoc = useMemo(
-    () =>
-      session.documents.map((doc) => ({
-        doc,
-        prog: docLineProgress(doc, savedDocs, savedLines),
-      })),
-    [session.documents, savedDocs, savedLines],
+  const { documentsReady, perDoc, doneCount, nextDoc, allSaved, canPay } = useMemo(
+    () => deliveryProgress(
+      session.documents,
+      session.documentCount,
+      session.visitDetail?.documents ?? [],
+      session.visitDetail?.lines ?? [],
+    ),
+    [session.documents, session.documentCount, session.visitDetail],
   )
 
-  const missingTotal = perDoc.reduce(
-    (acc, x) => acc + (x.prog.registrable ? x.prog.pending : 0),
-    0,
-  )
-  const allSaved = perDoc.length > 0 && missingTotal === 0
+  const needsRefresh = reloadRequired || !session.visitDetail ||
+    (savedVersion !== null && (visitVersion ?? 0) < savedVersion)
+  const busy = busyKey !== null
 
-  async function confirmFull(doc: (typeof session.documents)[0]) {
-    if (!session.activeVisit || doc.related_document_id == null) return
-    if (busyKey) return
-    const key = docKeyFromDocument(doc)
-    if (
-      !window.confirm(
-        `¿Confirma entrega COMPLETA de ${doc.document_type || "Doc"} ${doc.document_number ?? ""}?\nSe registrarán todas las cantidades del pedido.`,
-      )
-    ) {
-      return
-    }
-    setBusyKey(key)
-    setConfirmKey(key)
+  async function saveDocument(
+    doc: DriverDocument,
+    result: Pick<Parameters<typeof confirmVisitDocumentDelivery>[2],
+      "mode" | "notes" | "difference_lines" | "rest_delivered_confirmed">,
+  ) {
+    if (saving.current || busy || !documentsReady || needsRefresh ||
+        !session.activeVisit || !doc.related_document_id) return
+    saving.current = true
+    setBusyKey(docKeyFromDocument(doc))
     setGateErr(null)
     try {
-      await confirmVisitDocumentDelivery(planId, session.activeVisit.id, {
-        related_document_id: Number(doc.related_document_id),
-        mode: "full",
+      const saved = await confirmVisitDocumentDelivery(planId, session.activeVisit.id, {
+        related_document_id: doc.related_document_id,
         oc_document_id: doc.oc_document_id ?? null,
         document_number: doc.document_number ?? null,
         document_type: doc.document_type ?? null,
-        document_total:
-          typeof doc.document_total === "number" ? doc.document_total : null,
+        document_total: doc.document_total ?? null,
         expected_version: visitVersion ?? null,
-        notes: "Confirmación masiva modo simple",
+        ...result,
       })
-      setConfirmKey(null)
-      void session.softReloadVisitDetail()
+      if (typeof saved.visit_version === "number") setSavedVersion(saved.visit_version)
+      setPartialKey(null)
+      setDiffDelivered({})
+      setPartialNote("")
+      setProductQ("")
+      setExpandedKey("")
+      // El siguiente folio necesita la versión actualizada de la misma visita.
+      await session.softReloadVisitDetail()
     } catch (e) {
-      setGateErr(e instanceof ApiError ? e.message : "No se pudo confirmar")
+      if (!(e instanceof ApiError) || e.status === 409 || e.status >= 500) {
+        setReloadRequired(true)
+      } else {
+        setGateErr(e.message)
+      }
     } finally {
       setBusyKey(null)
+      saving.current = false
     }
   }
 
-  async function confirmPartial(doc: (typeof session.documents)[0]) {
-    if (!session.activeVisit || doc.related_document_id == null) return
-    if (busyKey) return
-    const key = docKeyFromDocument(doc)
+  async function confirmFull(doc: DriverDocument) {
+    if (saving.current || busy) return
+    if (!window.confirm(
+      `¿Confirma entrega COMPLETA de ${doc.document_type || "Doc"} ${doc.document_number}?\nSe registrarán todas las cantidades del pedido.`,
+    )) return
+    await saveDocument(doc, { mode: "full", notes: "Confirmación masiva modo simple" })
+  }
+
+  async function confirmPartial(doc: DriverDocument) {
+    if (saving.current || busy) return
     const selected = (doc.products || []).filter(
       (p) => p.source_detail_id != null && diffDelivered[Number(p.source_detail_id)] != null,
     )
@@ -196,7 +132,7 @@ export default function EntregaDocumentosPage() {
       const raw = String(diffDelivered[sid] ?? "").trim()
       if (raw === "") {
         setGateErr(
-          `Indique unidades entregadas de «${commercialProductLabel(p)}» (0…${planned - 1}). Si desconoce la cantidad, use Incidencia.`,
+          `Indique unidades entregadas de «${commercialProductLabel(p)}» (menos de ${planned}). Si desconoce la cantidad, use Incidencia.`,
         )
         return
       }
@@ -229,68 +165,25 @@ export default function EntregaDocumentosPage() {
       .join("\n")
     if (
       !window.confirm(
-        `¿Registrar entrega PARCIAL?\n${summary}\n\nEl resto se registrará como entregado completo.`,
+        `¿Registrar entrega PARCIAL de ${doc.document_type || "Doc"} ${doc.document_number}?\n${summary}\n\nEl resto se registrará como entregado completo.`,
       )
     ) {
       return
     }
-    setBusyKey(key)
-    setGateErr(null)
-    try {
-      await confirmVisitDocumentDelivery(planId, session.activeVisit.id, {
-        related_document_id: Number(doc.related_document_id),
-        mode: "partial",
-        oc_document_id: doc.oc_document_id ?? null,
-        document_number: doc.document_number ?? null,
-        document_type: doc.document_type ?? null,
-        document_total:
-          typeof doc.document_total === "number" ? doc.document_total : null,
-        expected_version: visitVersion ?? null,
-        difference_lines: diffs,
-        rest_delivered_confirmed: true,
-        notes: partialNote.trim() || null,
-      })
-      setPartialKey(null)
-      setDiffDelivered({})
-      setPartialNote("")
-      void session.softReloadVisitDetail()
-    } catch (e) {
-      setGateErr(e instanceof ApiError ? e.message : "No se pudo registrar parcial")
-    } finally {
-      setBusyKey(null)
-    }
+    await saveDocument(doc, {
+      mode: "partial",
+      difference_lines: diffs,
+      rest_delivered_confirmed: true,
+      notes: partialNote.trim() || null,
+    })
   }
 
-  async function confirmNone(doc: (typeof session.documents)[0]) {
-    if (!session.activeVisit || doc.related_document_id == null) return
-    const key = docKeyFromDocument(doc)
-    if (
-      !window.confirm(
-        `¿Marcar documento como NO ENTREGADO?\nPara rechazo con foto use Incidencia.`,
-      )
-    ) {
-      return
-    }
-    setBusyKey(key)
-    setGateErr(null)
-    try {
-      await confirmVisitDocumentDelivery(planId, session.activeVisit.id, {
-        related_document_id: Number(doc.related_document_id),
-        mode: "none",
-        oc_document_id: doc.oc_document_id ?? null,
-        document_number: doc.document_number ?? null,
-        document_type: doc.document_type ?? null,
-        document_total:
-          typeof doc.document_total === "number" ? doc.document_total : null,
-        expected_version: visitVersion ?? null,
-        notes: "No entregado (modo simple)",
-      })
-      void session.softReloadVisitDetail()
-    } catch (e) {
-      setGateErr(e instanceof ApiError ? e.message : "No se pudo registrar")
-    } finally {
-      setBusyKey(null)
-    }
+  async function confirmNone(doc: DriverDocument) {
+    if (saving.current || busy) return
+    if (!window.confirm(
+      `¿Marcar ${doc.document_type || "Doc"} ${doc.document_number} como NO ENTREGADO?\nPara rechazo con foto usa Incidencia.`,
+    )) return
+    await saveDocument(doc, { mode: "none", notes: "No entregado (modo simple)" })
   }
 
   if (session.loading) return <div className="empty">Cargando documentos…</div>
@@ -320,6 +213,35 @@ export default function EntregaDocumentosPage() {
     )
   }
 
+  if (!documentsReady || (!busy && needsRefresh)) {
+    return (
+      <div className="stack-gap">
+        <div className="banner banner-info" role="status">
+          {!documentsReady
+            ? "Solo consulta. Faltan facturas o productos por verificar. Pide a despacho que revise los documentos."
+            : "No pudimos verificar el último registro. Actualiza antes de volver a confirmar."}
+        </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => {
+            setPartialKey(null)
+            setPartialNote("")
+            setDiffDelivered({})
+            setGateErr(null)
+            setReloadRequired(false)
+            session.reload()
+          }}
+        >
+          Actualizar
+        </button>
+        <Link href={fichaHref} className="btn btn-ghost">
+          Ir a ficha
+        </Link>
+      </div>
+    )
+  }
+
   return (
     <DeliveryStepChrome
       clientName={session.clientName}
@@ -327,36 +249,43 @@ export default function EntregaDocumentosPage() {
       title="Paso 1 · Pedido"
       backHref={fichaHref}
       footer={
-        <div className="btn-row">
-          <Link
-            href={buildEntregaHref(planId, customerKey, "incidencia")}
-            className="btn btn-ghost"
-          >
-            Incidencia
-          </Link>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              if (!allSaved) {
-                setGateErr(
-                  `Faltan ${missingTotal} línea(s) por confirmar antes del pago`,
-                )
-                return
-              }
-              setGateErr(null)
-              router.push(buildEntregaHref(planId, customerKey, "cobranza"))
-            }}
-          >
-            Continuar a forma de pago
-          </button>
-        </div>
+        <>
+          <div role="status" style={{ fontSize: "0.86rem", textAlign: "center" }}>
+            {busy
+              ? "Guardando… Espera un momento."
+              : allSaved && !canPay
+                ? "Sin entrega. Elige Incidencia para indicar el motivo."
+                : perDoc.length === 1
+                  ? (nextDoc ? `Confirma el folio ${nextDoc.document_number} para continuar` : "Documento confirmado")
+                  : `${doneCount} de ${perDoc.length} confirmados${nextDoc ? " · Falta folio " + nextDoc.document_number : ""}`}
+          </div>
+          {gateErr ? <div className="banner banner-error" role="alert">{gateErr}</div> : null}
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy}
+              onClick={() => router.push(buildEntregaHref(planId, customerKey, "incidencia"))}
+            >
+              Incidencia
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || !canPay}
+              onClick={() => router.push(buildEntregaHref(planId, customerKey, "cobranza"))}
+            >
+              Continuar a forma de pago
+            </button>
+          </div>
+        </>
       }
     >
       <div className="filter-chips" role="group" aria-label="Modo de captura">
         <button
           type="button"
           className={`filter-chip${mode === "simple" ? " active" : ""}`}
+          disabled={busy || partialKey !== null}
           onClick={() => setMode("simple")}
         >
           Guía rápida
@@ -364,6 +293,7 @@ export default function EntregaDocumentosPage() {
         <button
           type="button"
           className={`filter-chip${mode === "detailed" ? " active" : ""}`}
+          disabled={busy || partialKey !== null}
           onClick={() => setMode("detailed")}
         >
           Modo detallado
@@ -372,24 +302,22 @@ export default function EntregaDocumentosPage() {
 
       {mode === "simple" ? (
         <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
-          Consulte el pedido y confirme el resultado por documento. No se
-          marca entregado solo por abrir el listado.
+          Revisa cada folio. Si entregaste todo, elige «Entrega completa».
+          Si faltaron productos, elige «Entrega parcial».
         </p>
       ) : (
         <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
-          Registro línea a línea (avanzado). Mismas reglas de persistencia.
+          Abre el documento para registrar cantidades y motivos por producto.
         </p>
       )}
 
-      {gateErr ? <div className="banner banner-error">{gateErr}</div> : null}
-
       <div className="stack-gap">
-        {perDoc.map(({ doc, prog }) => {
-          const key = docKeyFromDocument(doc) || String(Math.random())
+        {perDoc.map(({ doc, prog }, index) => {
+          const key = docKeyFromDocument(doc)
           const href = buildEntregaHref(planId, customerKey, "documentos", {
             docKey: key,
           })
-          const expanded = expandedKey === key || perDoc.length === 1
+          const expanded = expandedKey === key || (expandedKey === null && perDoc.length === 1)
           const q = productQ.trim().toLowerCase()
           const products = (doc.products || []).filter((p) => {
             if (!q) return true
@@ -401,6 +329,7 @@ export default function EntregaDocumentosPage() {
             <div key={key} className="card doc-card">
               <div className="doc-card-top">
                 <h3 style={{ fontSize: "1rem", margin: 0 }}>
+                  {perDoc.length > 1 ? `${index + 1}/${perDoc.length} · ` : ""}
                   {doc.document_type || "Documento"} {doc.document_number ?? "—"}
                 </h3>
                 <span className={`pill${prog.ok ? " pill-ok" : ""}`}>{prog.label}</span>
@@ -415,9 +344,11 @@ export default function EntregaDocumentosPage() {
                     type="button"
                     className="btn btn-ghost btn-compact"
                     style={{ marginTop: 8 }}
-                    onClick={() =>
-                      setExpandedKey((cur) => (cur === key ? null : key))
-                    }
+                    aria-expanded={expanded}
+                    onClick={() => {
+                      setProductQ("")
+                      setExpandedKey(expanded ? "" : key)
+                    }}
                   >
                     {expanded ? "Ocultar pedido" : "Ver pedido"}
                   </button>
@@ -431,6 +362,9 @@ export default function EntregaDocumentosPage() {
                           placeholder="Buscar producto o código"
                           aria-label="Buscar productos"
                         />
+                      ) : null}
+                      {q && products.length === 0 ? (
+                        <p className="muted" role="status">Sin coincidencias. Borra la búsqueda para ver todo el pedido.</p>
                       ) : null}
                       {products.map((p, idx) => {
                         const units = typeof p.unidades === "number" ? p.unidades : 0
@@ -464,26 +398,25 @@ export default function EntregaDocumentosPage() {
                     </div>
                   ) : null}
 
-                  {!prog.complete ? (
+                  {!prog.complete && partialKey === null ? (
                     <div className="doc-result-actions">
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={busyKey === key}
+                        disabled={busy}
                         onClick={() => void confirmFull(doc)}
                       >
-                        {busyKey === key && confirmKey === key
-                          ? "Guardando…"
-                          : "Entrega completa"}
+                        {busyKey === key ? "Guardando…" : "Entrega completa"}
                       </button>
                       <button
                         type="button"
                         className="btn btn-secondary"
-                        disabled={busyKey === key}
+                        disabled={busy}
                         onClick={() => {
                           setPartialKey(key)
                           setDiffDelivered({})
-                          setConfirmKey(null)
+                          setGateErr(null)
+                          setPartialNote("")
                         }}
                       >
                         Entrega parcial
@@ -491,24 +424,26 @@ export default function EntregaDocumentosPage() {
                       <button
                         type="button"
                         className="btn btn-ghost"
-                        disabled={busyKey === key}
+                        disabled={busy}
                         onClick={() => void confirmNone(doc)}
                       >
                         No entregado
                       </button>
-                      <Link href={href} className="btn btn-ghost btn-compact">
-                        Abrir modo detallado
-                      </Link>
+                      {!busy ? (
+                        <Link href={href} className="btn btn-ghost btn-compact">
+                          Abrir modo detallado
+                        </Link>
+                      ) : null}
                     </div>
                   ) : null}
 
                   {partialKey === key ? (
                     <div className="card" style={{ marginTop: 10 }}>
-                      <p style={{ marginTop: 0, fontSize: "0.85rem" }}>
-                        Marque solo los productos con diferencia e indique las
-                        unidades realmente entregadas (ej. 35 de 60). El resto se
-                        registra completo tras confirmar. Si no conoce la
-                        cantidad, use Incidencia — no se inventan unidades.
+                      <strong>Entrega parcial · Folio {doc.document_number}</strong>
+                      <p style={{ marginTop: 6, fontSize: "0.85rem" }}>
+                        Marca solo los faltantes físicos e indica cuántas unidades
+                        entregaste. El resto se registra completo. Si el cliente
+                        rechazó productos, cancela y usa «Modo detallado».
                       </p>
                       <div className="stack-gap">
                         {(doc.products || [])
@@ -538,6 +473,7 @@ export default function EntregaDocumentosPage() {
                                 >
                                   <input
                                     type="checkbox"
+                                    disabled={busy}
                                     checked={selected}
                                     onChange={(e) => {
                                       setDiffDelivered((prev) => {
@@ -565,10 +501,11 @@ export default function EntregaDocumentosPage() {
                                     style={{ marginTop: 8, marginBottom: 0 }}
                                   >
                                     <label htmlFor={`deliv-${key}-${sid}`}>
-                                      Entregadas (0…{Math.max(0, planned - 1)})
+                                      Unidades entregadas (menos de {planned})
                                     </label>
                                     <input
                                       id={`deliv-${key}-${sid}`}
+                                      disabled={busy}
                                       inputMode="decimal"
                                       value={diffDelivered[sid] ?? ""}
                                       placeholder="Ej. 35"
@@ -582,6 +519,7 @@ export default function EntregaDocumentosPage() {
                                     <button
                                       type="button"
                                       className="btn btn-ghost btn-compact"
+                                      disabled={busy}
                                       style={{ marginTop: 6 }}
                                       onClick={() =>
                                         setDiffDelivered((prev) => ({
@@ -602,25 +540,23 @@ export default function EntregaDocumentosPage() {
                         <label htmlFor={`partial-note-${key}`}>Motivo / nota</label>
                         <input
                           id={`partial-note-${key}`}
+                          disabled={busy}
                           value={partialNote}
                           onChange={(e) => setPartialNote(e.target.value)}
-                          placeholder="Ej. faltante físico en 2 SKUs"
+                          placeholder="Ej. faltaron dos cajas"
                         />
                       </div>
                       <p className="muted" style={{ fontSize: "0.78rem" }}>
-                        Cantidad desconocida →{" "}
-                        <Link
-                          href={buildEntregaHref(planId, customerKey, "incidencia")}
-                        >
-                          registrar incidencia
-                        </Link>
-                        , sin inventar unidades.
+                        Si desconoces la cantidad, elige «Incidencia».
                       </p>
                       <div className="btn-row" style={{ marginTop: 10 }}>
                         <button
                           type="button"
                           className="btn btn-ghost"
+                          disabled={busy}
                           onClick={() => {
+                            setGateErr(null)
+                            setPartialNote("")
                             setPartialKey(null)
                             setDiffDelivered({})
                           }}
@@ -630,10 +566,10 @@ export default function EntregaDocumentosPage() {
                         <button
                           type="button"
                           className="btn btn-primary"
-                          disabled={busyKey === key}
+                          disabled={busy}
                           onClick={() => void confirmPartial(doc)}
                         >
-                          Confirmar parcial
+                          {busy ? "Guardando…" : "Confirmar parcial"}
                         </button>
                       </div>
                     </div>
