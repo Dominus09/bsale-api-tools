@@ -41,6 +41,8 @@ def list_plans_by_session(cur, plan_session_id: str) -> list[dict[str, Any]]:
         SELECT
             dp.id,
             dp.plan_session_id,
+            dp.planning_origin,
+            dp.ors_metrics_calculated,
             dp.planning_code,
             dp.planning_name,
             dp.planning_date,

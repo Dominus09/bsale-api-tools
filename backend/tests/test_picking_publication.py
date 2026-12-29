@@ -51,6 +51,26 @@ def plan(connection, monkeypatch):
     return rows
 
 
+def test_auto_picking_without_ors_route_requires_invoicing_and_runs_once(connection, plan):
+    with connection, connection.cursor() as c:
+        c.execute(next(MIGRATIONS.glob("050_*.sql")).read_text())
+        c.execute("UPDATE distribuidora.dispatch_plan SET ors_metrics_calculated=false WHERE id=1")
+    invoice = plan.pop()
+    svc._try_auto_generate_picking_snapshot(1)
+    assert svc._resolve_picking_row(1) is None
+    plan.append(invoice)
+    svc._try_auto_generate_picking_snapshot(1)
+    svc._try_auto_generate_picking_snapshot(1)
+    with connection.cursor() as c:
+        c.execute("""
+            SELECT p.status, p.ors_metrics_calculated, pk.version, pk.stops_count
+            FROM distribuidora.dispatch_plan p
+            JOIN distribuidora.dispatch_plan_pickings pk ON pk.dispatch_plan_id = p.id
+            WHERE p.id = 1
+        """)
+        assert c.fetchall() == [("picking_generated", False, 1, 1)]
+
+
 def test_lite_and_versioned_crew(connection, plan, monkeypatch):
     def missing_view(cur, _):
         cur.execute("SELECT 1 FROM nonexistent_test_view")

@@ -141,6 +141,7 @@ def test_ors_passes_selected_driver_date_and_authenticated_actor(client, monkeyp
         assert kw["driver_user_id"] == 9
         assert kw["planning_date"] == date(2026, 12, 23)
         assert kw["planning_origin"] == "ors"
+        assert kw["ors_metrics_calculated"] is True
         return {"plan": {"id": 77}, "same_day_conflicts": [{"id": 76}]}
 
     monkeypatch.setattr(distribuidora_dispatch_plan.svc, "confirm_dispatch_plan", confirm)
@@ -152,14 +153,37 @@ def test_ors_passes_selected_driver_date_and_authenticated_actor(client, monkeyp
     assert res.json()["same_day_conflicts"] == [{"id": 76}]
 
 
-def test_ors_cannot_assign_without_permission(client, monkeypatch):
+@pytest.mark.parametrize("extra", [
+    {"ors_metrics_calculated": "false"},
+    {"ors_metrics_calculated": 0},
+    {"km_total": None},
+    {"ors_metrics_calculated": False, "duration_min": 12},
+    {"ors_metrics_calculated": False, "fuel_cost_clp": 1000},
+    {"ors_metrics_calculated": False, "total_route_cost_clp": 2000},
+    {"ors_metrics_calculated": False, "route_geometry": {"type": "LineString"}},
+    {"ors_metrics_calculated": False, "driver_user_id": None},
+    {"ors_metrics_calculated": False, "planning_date": None},
+])
+def test_ors_requires_explicit_consistent_fallback(client, monkeypatch, extra):
+    monkeypatch.setattr(
+        distribuidora_dispatch_plan.svc,
+        "confirm_dispatch_plan",
+        lambda **kw: pytest.fail("No debe guardar datos de ruta inconsistentes"),
+    )
+    res = client.post(CONFIRM, headers=_auth(), json={**ORS, "driver_user_id": 9, **extra})
+    assert res.status_code == 422
+
+
+@pytest.mark.parametrize("calculated", [True, False])
+def test_ors_cannot_assign_without_permission(client, monkeypatch, calculated):
     monkeypatch.setattr(
         distribuidora_dispatch_plan.svc,
         "get_connection",
         lambda: pytest.fail("Se debe rechazar antes de bloquear OC"),
     )
     res = client.post(
-        CONFIRM, headers=_auth("vendedor"), json={**ORS, "driver_user_id": 9}
+        CONFIRM, headers=_auth("vendedor"),
+        json={**ORS, "driver_user_id": 9, "ors_metrics_calculated": calculated},
     )
     assert res.status_code == 403
     assert res.json()["detail"]["code"] == "forbidden"

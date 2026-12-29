@@ -471,7 +471,7 @@ def confirm_dispatch_plan(
     ORS asigna al chofer en esta TX. En simple_list la sesión lo asigna
     antes de confirmar su propia TX.
     Con ``ors_metrics_calculated=False`` persiste métricas ORS como NULL y
-    costos CLP en 0 legacy, sin interpretarlos como costo real.
+    costos calculados en 0 legacy. En el mapa conserva ferry y extras manuales.
     """
     from backend.services.distribuidora.dispatch_plan_oc_guard import (
         CONFIRM_BLOCKING_PLAN_STATUSES,
@@ -489,10 +489,10 @@ def confirm_dispatch_plan(
     origin = str(planning_origin or "ors").strip().lower()
     if origin not in ("ors", "simple_list"):
         raise ValueError(f"planning_origin inválido: {planning_origin!r}")
-    metrics_ok = bool(ors_metrics_calculated)
-    if origin == "ors" and not metrics_ok:
-        # ORS tradicional siempre calcula; evitar inconsistencias accidentales.
-        metrics_ok = True
+    if type(ors_metrics_calculated) is not bool:
+        raise ValueError("ors_metrics_calculated debe ser booleano")
+    metrics_ok = ors_metrics_calculated
+    keep_manual_costs = metrics_ok or origin == "ors"
     if metrics_ok:
         if diesel_price_per_liter is None:
             raise ValueError("diesel_price_per_liter es obligatorio cuando ORS calculó métricas")
@@ -605,12 +605,12 @@ def confirm_dispatch_plan(
             "duration_min": _metric_or_none(duration_min, 2),
             "liters_estimated": _metric_or_none(liters_estimated, 3),
             "fuel_cost_clp": int(fuel_cost_clp) if metrics_ok else 0,
-            "ferry_cost_clp": int(ferry_cost_clp) if metrics_ok else 0,
+            "ferry_cost_clp": int(ferry_cost_clp) if keep_manual_costs else 0,
             "toll_cost_clp": int(toll_cost_clp) if metrics_ok else 0,
-            "extras_cost_clp": int(extras_cost_clp) if metrics_ok else 0,
+            "extras_cost_clp": int(extras_cost_clp) if keep_manual_costs else 0,
             "crew_cost_clp": int(crew_cost_clp) if metrics_ok else 0,
             "total_route_cost_clp": int(total_route_cost_clp) if metrics_ok else 0,
-            "route_geometry": json.dumps(route_geometry) if route_geometry else None,
+            "route_geometry": json.dumps(route_geometry) if metrics_ok and route_geometry else None,
             "confirmed_at": now,
             "planning_origin": origin,
             "ors_metrics_calculated": metrics_ok,
@@ -702,6 +702,7 @@ def confirm_dispatch_plan(
                 "planning_name": fields["planning_name"],
                 "status": fields["status"],
                 "planning_origin": origin,
+                "ors_metrics_calculated": metrics_ok,
                 "planning_date": pdate.isoformat(),
                 "driver_user_id": fields["driver_user_id"],
                 "driver_name": fields["driver_name"],
@@ -852,9 +853,7 @@ def compute_plan_margin(
             "no se calcula resultado post-transporte."
         )
     elif ors_ok is False:
-        out["route_cost_unavailable_reason"] = (
-            "Ruta ORS no calculada (planning_origin=simple_list sin Calcular ruta)."
-        )
+        out["route_cost_unavailable_reason"] = "Ruta ORS no calculada."
         if out.get("commercial_margin_clp") is not None and not (
             out.get("message") or ""
         ).strip():

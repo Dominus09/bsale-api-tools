@@ -25,6 +25,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 type OrsDispatchWorkflowProps = {
   plan: DispatchPlanSummary | null | undefined
   canConfirm: boolean
+  withoutOrs: boolean
   defaultPlanningName?: string
   onConfirm: (planningName: string) => Promise<string>
   draft: DispatchDraft
@@ -39,7 +40,7 @@ type OrsDispatchWorkflowProps = {
 export function OrsDispatchWorkflow({
   plan,
   draft, driverList, onDispatchChange, sameDay, plansState,
-  canConfirm,
+  canConfirm, withoutOrs,
   defaultPlanningName = "",
   onConfirm,
   onPlanUpdated,
@@ -67,6 +68,9 @@ export function OrsDispatchWorkflow({
       <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
         {isPlanned ? "Despacho guardado" : "Cierre del camión"}
       </p>
+      {isPlanned && plan?.ors_metrics_calculated === false ? (
+        <p className="text-xs text-muted-foreground">Confirmado sin ORS · Sin trazado ni costos calculados.</p>
+      ) : null}
       {plansState === "error" ? (
         <p role="alert" className="text-xs text-destructive">
           No se pudo verificar la planificación.{" "}
@@ -116,7 +120,7 @@ export function OrsDispatchWorkflow({
             ) : (
               <CheckCircle2 className="size-3.5" aria-hidden />
             )}
-            Confirmar planificación
+            {withoutOrs ? "Confirmar sin ORS" : "Confirmar planificación"}
           </Button>
           {onRecalculateWeights ? (
             <Button

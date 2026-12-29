@@ -49,6 +49,18 @@ def test_simple_list_costs_are_null_not_zero():
     assert out["picking"]["not_load_ready"] is True
 
 
+def test_ors_without_route_shows_only_manual_costs():
+    out = _base(
+        planning_origin="ors", ors_metrics_calculated=False,
+        ferry_cost_clp=4000, extras_cost_clp=1500,
+    )
+    costs = out["costs"]
+    assert costs["route_coverage"] == "none"
+    assert costs["route_total_clp"] is None and costs["fuel_clp"] is None
+    assert costs["ferry_clp"] == 4000 and costs["extras_clp"] == 1500
+    assert "simple_list" not in costs["note"]
+
+
 def test_ors_zeros_remain_numeric():
     out = _base(
         planning_origin="ors",

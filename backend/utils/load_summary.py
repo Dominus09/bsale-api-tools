@@ -70,23 +70,24 @@ def _route_coverage_meta(plan: dict[str, Any]) -> dict[str, Any]:
 
 
 def _cost_block(plan: dict[str, Any]) -> dict[str, Any]:
-    """Costos de ruta: si ORS no calculó, exponer null (no cero real)."""
+    """Si falta el cálculo, exponer solo los gastos manuales del mapa."""
     calculated = _ors_metrics_calculated(plan)
     cov = _route_coverage_meta(plan)
     if not calculated:
+        manual = plan.get("planning_origin") == "ors"
         return {
             "fuel_clp": None,
             "crew_clp": None,
             "tolls_clp": None,
-            "ferry_clp": None,
-            "extras_clp": None,
+            "ferry_clp": plan.get("ferry_cost_clp") if manual else None,
+            "extras_clp": plan.get("extras_cost_clp") if manual else None,
             "route_total_clp": None,
             "km_total": None,
             "duration_min": None,
             "liters_estimated": None,
             "ors_metrics_calculated": False,
             "route_coverage": "none",
-            "note": "Métricas ORS no calculadas (planificación simple_list)",
+            "note": "Ruta ORS no calculada. El costo total queda pendiente.",
             **{k: cov[k] for k in ("clients_total", "clients_georef", "clients_pending", "km_scope")},
         }
     note = None

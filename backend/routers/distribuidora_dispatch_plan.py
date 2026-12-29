@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from backend.services.distribuidora import dispatch_plan_service as svc
 from backend.services.distribuidora import dispatch_plan_cuadratura_service as cuad_svc
@@ -73,9 +73,10 @@ class ConfirmDispatchPlanBody(BaseModel):
     driver_cost_clp: int = Field(0, ge=0)
     assistant_cost_clp: int = Field(0, ge=0)
     diesel_price_per_liter: float = Field(..., gt=0)
-    km_total: float = Field(0, ge=0)
-    duration_min: float = Field(0, ge=0)
-    liters_estimated: float = Field(0, ge=0)
+    ors_metrics_calculated: bool = Field(True, strict=True)
+    km_total: float | None = Field(0, ge=0)
+    duration_min: float | None = Field(0, ge=0)
+    liters_estimated: float | None = Field(0, ge=0)
     fuel_cost_clp: int = Field(0, ge=0)
     ferry_cost_clp: int = Field(0, ge=0)
     toll_cost_clp: int = Field(0, ge=0)
@@ -85,6 +86,19 @@ class ConfirmDispatchPlanBody(BaseModel):
     route_geometry: dict[str, Any] | None = None
     orders: list[DispatchPlanOrderInput] = Field(..., min_length=1)
     planning_date: date
+
+    @model_validator(mode="after")
+    def validate_route_metrics(self) -> ConfirmDispatchPlanBody:
+        metrics = (self.km_total, self.duration_min, self.liters_estimated)
+        if self.ors_metrics_calculated:
+            if None in metrics:
+                raise ValueError("La ruta calculada requiere kilómetros, duración y litros.")
+        elif self.route_geometry is not None or any(metrics) or any((
+            self.fuel_cost_clp, self.toll_cost_clp, self.driver_cost_clp,
+            self.assistant_cost_clp, self.crew_cost_clp, self.total_route_cost_clp,
+        )):
+            raise ValueError("Para confirmar sin ruta, omite el trazado y los cálculos de ORS.")
+        return self
 
 
 class StatusBody(BaseModel):
@@ -305,7 +319,7 @@ def confirm_plan(
             orders=[o.model_dump() for o in body.orders],
             planning_date=body.planning_date,
             planning_origin="ors",
-            ors_metrics_calculated=True,
+            ors_metrics_calculated=body.ors_metrics_calculated,
         )
     except DriverAssignError as exc:
         raise HTTPException(

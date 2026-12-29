@@ -1,3 +1,4 @@
+import { OrsUnavailableError } from "@/lib/ors-confirmation"
 import { getApiBaseUrl } from "@/lib/api-base"
 import { prepareLabelResolveItems } from "@/lib/etiquetas-excel"
 import {
@@ -1941,13 +1942,16 @@ export async function postDistribuidoraPlanificacionOrsRoutes(params: {
   const res = await fetchWithTimeout(
     `${API_URL}/distribuidora/planificacion/ors-routes`,
     {
-    method: "POST",
-    headers: getAuthHeaders(),
+      method: "POST",
+      headers: getAuthHeaders(),
       body: JSON.stringify(body),
-    signal: params.signal,
+      signal: params.signal,
     },
     ORS_FETCH_TIMEOUT_MS,
-  )
+  ).catch((error: unknown) => {
+    if (params.signal?.aborted) throw error
+    throw new OrsUnavailableError("No hubo respuesta del servicio de rutas. Revisa la conexión.")
+  })
   if (!res.ok) {
     // El proxy del ERP y Cloudflare pueden devolver HTML en errores 502.
     // No mostrar nunca el cuerpo remoto (ni scripts, trazas o tokens) al usuario.
@@ -1973,6 +1977,9 @@ export async function postDistribuidoraPlanificacionOrsRoutes(params: {
           : res.status === 401 || res.status === 403
             ? "No se pudo autorizar el cálculo de rutas."
             : "No fue posible calcular la ruta ORS."
+    if (res.status >= 500 || res.status === 429 || res.status === 408) {
+      throw new OrsUnavailableError(safeDetail || statusMessage)
+    }
     throw new Error(safeDetail || statusMessage)
   }
   const data: unknown = await res.json().catch(() => null)
@@ -1984,7 +1991,7 @@ export async function postDistribuidoraPlanificacionOrsRoutes(params: {
     (data as { routes: unknown[] }).routes.length === 0 ||
     !("totals" in data)
   ) {
-    throw new Error("El servicio devolvió una ruta incompleta. No se puede confirmar.")
+    throw new OrsUnavailableError("El servicio devolvió una ruta incompleta.")
   }
   return data as DistribuidoraPlanificacionOrsResponse
 }
@@ -2981,9 +2988,10 @@ export async function confirmDispatchPlan(body: {
   driver_cost_clp: number
   assistant_cost_clp: number
   diesel_price_per_liter: number
-  km_total: number
-  duration_min: number
-  liters_estimated: number
+  ors_metrics_calculated?: boolean
+  km_total: number | null
+  duration_min: number | null
+  liters_estimated: number | null
   fuel_cost_clp: number
   ferry_cost_clp: number
   toll_cost_clp: number
