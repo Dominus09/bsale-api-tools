@@ -1240,3 +1240,77 @@ def test_opportunities_active_portfolio_and_confirmed_units(service, monkeypatch
         assert partial["complete"] and not partial["supplementary_complete"]
         cur.execute("UPDATE bsale_raw.sales_sync_windows SET status='pending' WHERE emission_date='2028-03-31'")
         assert not report()["complete"] and report()["items"] == []
+
+
+def test_phone_only_progress_and_legacy_pending_changes(service):
+    """Verifying a number is independent of location and of the manual Bsale queue."""
+    from uuid import uuid4
+    from pydantic import ValidationError
+    from backend.services import sales_contacts as contacts
+
+    seller, owner = {"id": 2}, {"id": 1}
+    if not svc.get_today(seller)["seller"]:
+        svc.assign_seller(owner, "vendedor_1", 2, None)
+    with closing(service()) as conn, conn.cursor() as cur:
+        conn.autocommit = True
+        cur.execute((Path(__file__).resolve().parents[1]/"sql"/"078_sales_contacts_PROPOSED.sql").read_text())
+        cur.execute("""
+            INSERT INTO bsale.rutero(company_id,bsale_id,nombre_fantasia,vendedor,activo,phone)
+            VALUES (3,9201,'Nuevo A','vendedor_1',true,'+56 9 0000 0001'),
+                   (3,9202,'Nuevo B','vendedor_1',true,NULL)
+        """)
+
+    def row(client):
+        return next(c for c in contacts.directory(seller)["items"] if c["id"] == client)
+
+    def phone_edit(c, **updates):
+        data = {k: v for k, v in c["data"].items() if k not in ("lat", "lon", "geo_verified")}
+        data.update(updates)
+        return contacts.Edit(seller=c["seller"], version=c["version"], **data)
+
+    def report():
+        inbox = contacts.inbox(owner)
+        counts = next(s for s in inbox["sellers"] if s["codigo"] == "vendedor_1")
+        assert counts["complete"] == counts["verified"]
+        for c in inbox["items"]:
+            if c["id"] in (9201, 9202) and c["updated"]:
+                latest, = [e for e in inbox["edits"] if e["client_id"] == c["id"] and e["latest"]]
+                assert (c["phone_pending"], c["geo_pending"]) == (latest["phone_pending"], latest["geo_pending"])
+        return counts, {c["id"]: c for c in inbox["items"]}
+
+    before, clients = report()
+    assert not clients[9201]["data"]["verified"]  # A valid number is not a confirmation.
+    for malformed in (dict(lat=None), dict(lon=-73.5), dict(geo_verified=False)):
+        with pytest.raises(ValidationError):
+            phone_edit(row(9201), **malformed)
+    edit = phone_edit(row(9201), verified=True)
+    ticket = uuid4()
+    saved = contacts.update(seller, 9201, ticket, edit)
+    assert contacts.update(seller, 9201, ticket, edit) == saved
+    assert saved["data"]["verified"] and saved["data"]["lat"] is None and not saved["pending"]
+    after, _ = report()
+    assert after["complete"] == before["complete"] + 1
+    assert after["geo_verified"] == before["geo_verified"]
+
+    # An earlier device can still send its original queued location update.
+    legacy = phone_edit(row(9202), lat=-42.3, lon=-73.5, geo_verified=True)
+    contacts.update(seller, 9202, uuid4(), legacy)
+    counts, clients = report()
+    assert counts["complete"] == after["complete"]
+    assert clients[9202]["geo_pending"] and not clients[9202]["phone_pending"]
+    change = phone_edit(row(9202), phone="900000002", verified=True, whatsapp="phone")
+    saved = contacts.update(seller, 9202, uuid4(), change)
+    assert (saved["data"]["lat"], saved["data"]["lon"], saved["data"]["geo_verified"]) == (-42.3, -73.5, True)
+    ticket = uuid4()
+    contacts.update(seller, 9202, ticket, phone_edit(saved, note="Prueba"))
+    counts, clients = report()
+    assert clients[9202]["geo_pending"] and clients[9202]["phone_pending"]
+    assert counts["complete"] == after["complete"] + 1
+    contacts.processed(owner, ticket)
+    ticket = uuid4()
+    contacts.update(seller, 9202, ticket, phone_edit(row(9202), alternate="900000003"))
+    _, clients = report()
+    assert clients[9202]["phone_pending"] and not clients[9202]["geo_pending"]
+    contacts.processed(owner, ticket)
+    _, clients = report()
+    assert not clients[9202]["phone_pending"] and not clients[9202]["geo_pending"]

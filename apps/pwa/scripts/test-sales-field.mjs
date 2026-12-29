@@ -65,7 +65,7 @@ try {
       if(path.endsWith("/contacts")){
         const saved=JSON.parse(localStorage.getItem("savedContact")||"null")
         return Response.json({seller:seller.code,items:[...Array.from({length:32},(_,i)=>({id:500+i,name:"Almacén "+i,registered_name:" ALMACEN  "+i,city:i===0?null:i%2?"Castro":" CASTRO ",seller:seller.code,
-          data:{phone:"",alternate:"",person:"",whatsapp:"none",verified:false,schedule:"",note:"",lat:null,lon:null}})),saved||{id:43,name:"QA Ruta",registered_name:"Comercial del Sur QA SpA",rut:"12345670K",city:"Quellón",version:"a".repeat(64),seller:seller.code,
+          data:{phone:i<=1?"912345678":"",alternate:"",person:"",whatsapp:"none",verified:i===0,schedule:"",note:"",lat:null,lon:null}})),saved||{id:43,name:"QA Ruta",registered_name:"Comercial del Sur QA SpA",rut:"12345670K",city:"Quellón",version:"a".repeat(64),seller:seller.code,
           data:{phone:"",alternate:"",person:"",whatsapp:"none",verified:false,schedule:"",note:"",lat:-43.1,lon:-73.6}}]})
       }
       if(path.includes("/contacts/43/")){
@@ -163,7 +163,7 @@ try {
     for(const width of widths){
       await page.setViewportSize({width,height:812})
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
-        [...document.querySelectorAll(".seller, .order-layout, .order-bottom, .order-quick, .order-results, .stock-detail, .stock-badge, .case-offer, .case-dialog[open], .case-options, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button, .contact-dialog[open], .phone-entry, .phone-prefix, .phone-entry input, .contact-filters button, .contact-point")]
+        [...document.querySelectorAll(".seller, .order-layout, .order-bottom, .order-quick, .order-results, .stock-detail, .stock-badge, .case-offer, .case-dialog[open], .case-options, .sales-profile, .quote-dialog[open], .customer-quote[open], .quote-prices, .quote-compare, .quote-card, .quote-groups button, .profile-tabs button, .sales-grid button, .contact-dialog[open], .phone-entry, .phone-prefix, .phone-entry input, .contact-filters label")]
           .every(el=>!el.clientWidth||el.scrollWidth<=el.clientWidth+1)), "Overflow at "+width)
     }
   }
@@ -335,25 +335,34 @@ try {
   console.log("PASS commercial opportunities after offline restart, including a never-opened customer")
   await page.locator(".sales-context button").click()
   await fit([320,390,834,375])
-  await page.locator(".sales-grid").getByRole("button",{name:/Verificar clientes/}).click()
-  await page.getByText(/0 de 33 clientes completos/).waitFor()
+  const verifyTile=page.locator(".sales-grid").getByRole("button",{name:/Verificar clientes/})
+  await verifyTile.getByText(/Teléfonos por verificar · 32/).waitFor()
+  await verifyTile.click()
+  await page.getByText(/1 de 33 teléfonos verificados/).waitFor()
   assert.equal(await page.getByRole("button",{name:"Ver ficha"}).count(),0)
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#contacts"]').click()
   const book=page.locator(".completion")
-  await book.getByText(/0 de 33 clientes completos/).waitFor()
+  await book.getByText(/1 de 33 teléfonos verificados/).waitFor()
   const city=book.getByLabel("Ciudad",{exact:true})
   const status=book.getByLabel("Estado de verificación")
   assert.equal(await city.locator("option").count(),4)
   await city.selectOption("castro")
-  await book.getByText("0 de 31 clientes completos").waitFor()
+  await book.getByText("0 de 31 teléfonos verificados").waitFor()
   await book.getByText("Ver más clientes").click()
   assert.equal(await book.locator("article").count(),31)
   assert.ok(await book.locator(".contact-filters").evaluate(el=>el.getBoundingClientRect().bottom<0))
   assert.ok(await book.locator(".contact-list").evaluate(el=>el.scrollHeight<=el.clientHeight+1))
   await book.getByText(/Volver a filtros/).click()
-  await city.selectOption("sin ciudad")
+  await status.selectOption("Por verificar")
   assert.equal(await book.locator("article").count(),1)
+  await book.getByRole("button",{name:"Verificar teléfono"}).waitFor()
+  await city.selectOption("sin ciudad")
+  await status.selectOption("Pendientes")
+  assert.equal(await book.locator("article").count(),0)
+  await status.selectOption("Verificados")
+  assert.equal(await book.locator("article").count(),1)
+  await book.getByRole("button",{name:"Editar contacto"}).waitFor()
   assert.equal(await book.locator(".registered-name").count(),0)
   await city.selectOption("quellon")
   await status.selectOption("Sin número")
@@ -379,7 +388,10 @@ try {
   await number.fill("923456789")
   assert.ok(!await form.getByRole("checkbox",{name:/Confirmé con el cliente/}).isChecked())
   await form.getByRole("checkbox",{name:/Confirmé con el cliente/}).check()
-  await form.getByLabel(/Confirmé que el punto/).check()
+  assert.equal(await form.getByRole("checkbox").count(),1)
+  assert.doesNotMatch(await book.textContent(),/ubicación|mapa|latitud|longitud|GPS|georreferenci/i)
+  assert.ok(await form.getByText("Guardar contacto").isEnabled())
+  await form.getByText("Más datos del contacto").click()
   await form.getByLabel("Quién hace los pedidos").fill("Contacto QA")
   await form.locator('input[type="tel"]').last().fill("652345678")
   for(const width of [320,375,390,430,768,834]){
@@ -399,7 +411,9 @@ try {
   await book.getByText(/1 cambio local/).waitFor()
   assert.equal(await city.inputValue(),"quellon")
   await book.getByText("Sin clientes en este filtro.").waitFor()
-  await book.getByText(/1 de 1 cliente completo/).waitFor()
+  await book.getByText(/1 de 1 teléfono verificado/).waitFor()
+  await status.selectOption("Verificados")
+  await book.getByText("✓ Verificado",{exact:true}).waitFor()
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#orders"]').click()
   await page.getByRole("button",{name:"Para ofrecer",exact:true}).click()
@@ -632,7 +646,12 @@ try {
   await page.getByText(/Registrado a las/).waitFor()
   assert.equal(await page.evaluate(()=>localStorage.getItem("writes")),"1")
   await page.waitForFunction(()=>JSON.parse(localStorage.getItem("savedContact")||"null")?.data.phone==="923456789")
-  console.log("PASS verified phone, extra digit rejected and offline sync")
+  const phoneEdit=await page.evaluate(()=>JSON.parse(localStorage.getItem("savedContact")).data)
+  assert.equal(phoneEdit.verified,true)
+  assert.equal(phoneEdit.alternate,"652345678")
+  assert.equal(phoneEdit.person,"Contacto QA")
+  for(const key of ["lat","lon","geo_verified"])assert.ok(!(key in phoneEdit))
+  console.log("PASS phone-only verification, extra digit rejected and offline sync")
   console.log("PASS menu, prices, offline restart, persistence and reconnect")
   await page.getByRole("button",{name:"Menú",exact:true}).click()
   await page.locator('.sales-drawer a[href="#orders"]').click()

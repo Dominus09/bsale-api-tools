@@ -1,7 +1,7 @@
 "use client"
 import {useContext,useEffect,useRef,useState} from "react"
 import type {SalesContact,ContactData} from "@/lib/api"
-import {validPhone,pastedPhone} from "@/lib/contact-phone"
+import {validPhone,pastedPhone,phoneStatus} from "@/lib/contact-phone"
 import {ContactContext} from "./use-sales-contacts"
 import {formatRutDisplay} from "@/lib/format-rut"
 import {fold} from "@/lib/sales-field"
@@ -26,31 +26,6 @@ function Phone({label,value,change,error,fail}:{label:string;value:string;change
   </label>
 }
 
-type Point=[number,number]
-function Picker({point,select}:{point:Point|null;select:(p:Point)=>void}){
-  const box=useRef<HTMLDivElement>(null)
-  const [error,fail]=useState(false)
-  const initial=useRef(point)
-  useEffect(()=>{
-    let active=true,dispose=()=>{}
-    void import("maplibre-gl").then(m=>{
-      if(!box.current||!active)return
-      const pos=initial.current
-      const map=new m.Map({container:box.current,style:{version:8,sources:{base:{type:"raster",
-        tiles:["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],tileSize:256,maxzoom:19,
-        attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}},
-        layers:[{id:"base",type:"raster",source:"base"}]},center:pos?[pos[1],pos[0]]:[-73.7,-42.7],zoom:pos?16:7})
-      if(pos)new m.Marker().setLngLat([pos[1],pos[0]]).addTo(map)
-      dispose=()=>map.remove()
-      map.addControl(new m.NavigationControl())
-      map.on("click",e=>select([e.lngLat.lat,e.lngLat.lng]))
-      map.on("error",()=>{if(active)fail(true)})
-    }).catch(()=>fail(true))
-    return ()=>{active=false;dispose()}
-  },[select])
-  return <><div ref={box} style={{height:260}}/>{error&&<small>Mapa no disponible. Usa el GPS.</small>}</>
-}
-
 function ContactIdentity({row}:{row:SalesContact}){
   const registered=row.registered_name?.trim().replace(/\s+/g," ")
   const distinct=registered&&fold(registered)!==fold(row.name.replace(/\s+/g," "))
@@ -66,16 +41,10 @@ function EditContact({row,close}:{row:SalesContact;close:()=>void}){
   const [primary,primaryError]=useState("")
   const [other,otherError]=useState("")
   const [data,set]=useState(row.data)
-  const [map,toggle]=useState(false)
   const [error,fail]=useState("")
   const [busy,wait]=useState(false)
   const dialog=useRef<HTMLDialogElement>(null)
   const update=(v:Partial<ContactData>)=>set(old=>({...old,...v}))
-  const choose=useRef(([lat,lon]:Point)=>{
-    if(!(lat>=-56&&lat<=-17&&lon>=-76&&lon<=-66)){fail("Ubicación fuera de cobertura.");return}
-    update({geo_verified:false,lat:+lat.toFixed(6),lon:+lon.toFixed(6)})
-    toggle(false);fail("")
-  }).current
   useEffect(()=>{const d=dialog.current!;d.showModal();return ()=>d.close()},[])
   const shared=validPhone(data.phone)&&book.items.some(other=>other.id!==row.id&&
     (other.data.phone===data.phone||other.data.alternate===data.phone))
@@ -99,26 +68,11 @@ function EditContact({row,close}:{row:SalesContact;close:()=>void}){
     <label>WhatsApp<select value={data.whatsapp} onChange={e=>update({whatsapp:e.target.value as ContactData["whatsapp"]})}>
       <option value="none">Sin confirmar</option><option value="phone" disabled={!validPhone(data.phone)}>Principal</option>
       <option value="alternate" disabled={!validPhone(data.alternate)}>Alternativo</option></select></label>
-    <label>Quién hace los pedidos<input value={data.person} maxLength={100} onChange={e=>update({person:e.target.value})}/></label>
-    <label>Mejor día y horario<input placeholder="Martes antes de las 11" value={data.schedule} maxLength={120} onChange={e=>update({schedule:e.target.value})}/></label>
-    <label>Información comercial<textarea rows={3} maxLength={500} value={data.note} onChange={e=>update({note:e.target.value})}/></label>
-    <strong>Ubicación del local</strong>
-    <small className="contact-point">{data.lat==null?"Sin ubicación":[data.lat,data.lon].map((v,i)=>
-      <span key={i}>{i?"Longitud":"Latitud"} <b>{v?.toFixed(6)}</b></span>)}</small>
-    <div className="sales-actions">
-      <button disabled={busy} onClick={()=>{
-        if(!navigator.geolocation){fail("GPS no disponible.");return}
-        wait(true)
-        navigator.geolocation.getCurrentPosition(p=>{wait(false);choose([p.coords.latitude,p.coords.longitude])},
-          ()=>{wait(false);fail("No se pudo obtener la ubicación. Revisa los permisos o usa el mapa.")},
-          {enableHighAccuracy:true,timeout:12000,maximumAge:0})
-      }}>Usar mi ubicación</button>
-      <button onClick={()=>toggle(!map)}>{map?"Cerrar mapa":"Elegir en mapa"}</button>
-    </div>
-    {map&&<><small>Acerca el mapa y toca el local para elegir el punto.</small>
-      <Picker point={data.lat==null?null:[data.lat,data.lon!]} select={choose}/></>}
-    <label className="verify"><input type="checkbox" disabled={data.lat==null||busy} checked={!!data.geo_verified}
-      onChange={e=>update({geo_verified:e.target.checked})}/>Confirmé que el punto corresponde al local</label>
+    <details className="contact-detail"><summary>Más datos del contacto</summary>
+      <label>Quién hace los pedidos<input value={data.person} maxLength={100} onChange={e=>update({person:e.target.value})}/></label>
+      <label>Mejor día y horario<input placeholder="Martes antes de las 11" value={data.schedule} maxLength={120} onChange={e=>update({schedule:e.target.value})}/></label>
+      <label>Información comercial<textarea rows={3} maxLength={500} value={data.note} onChange={e=>update({note:e.target.value})}/></label>
+    </details>
     {data.phone!==row.data.phone&&!!data.phone&&!data.verified&&<small className="order-alert">Confirma el nuevo teléfono antes de guardar.</small>}
     {error&&<p role="alert" className="order-alert">{error}</p>}
     <button className="btn-primary" disabled={busy||!changed||!!invalid||!!primary||!!other}
@@ -127,6 +81,13 @@ function EditContact({row,close}:{row:SalesContact;close:()=>void}){
         try{await book.submit({...row,data});close()}catch{fail("No se guardó. Revisa la sesión, el espacio o si hay un cambio pendiente.");wait(false)}
       }}>Guardar contacto</button>
   </dialog>
+}
+
+function contactSummary(data:ContactData){
+  return [data.phone||"Sin número", data.verified?"Verificado":"Sin verificar",
+    data.alternate&&"Alternativo "+data.alternate,
+    data.whatsapp!=="none"&&"WhatsApp "+data[data.whatsapp],
+    data.person,data.schedule,data.note].filter(Boolean).join(" · ")
 }
 
 function ContactButton({id}:{id:number}){
@@ -138,11 +99,11 @@ function ContactButton({id}:{id:number}){
   const blocked=book.blocked.includes(id)
   return <>
     {blocked&&entry?<details><summary className="order-alert">Revisar cambio sin aplicar</summary>
-      <p>En este equipo · {Object.values(entry.row.data).join(" · ")}</p>
-      <p>En ERP · {Object.values(row.data).join(" · ")}</p>
+      <p>En este equipo · {contactSummary(entry.row.data)}</p>
+      <p>En ERP · {contactSummary(row.data)}</p>
       <button onClick={()=>{if(confirm("¿Descartar la copia local y conservar la versión de la ERP?"))void book.discard(id)}}>Descartar copia local</button>
     </details>:entry?<small className="order-alert">Guardado aquí · Falta sincronizar</small>:
-    <button onClick={()=>open(row)}>{row.data.verified?(row.data.geo_verified?"Editar contacto":"Verificar ubicación"):row.data.phone?"Verificar teléfono":"Completar contacto"}</button>}
+    <button onClick={()=>open(row)}>{phoneStatus(row.data)==="Verificados"?"Editar contacto":row.data.phone?"Verificar teléfono":"Completar contacto"}</button>}
     {editing&&<EditContact row={editing} close={()=>open(undefined)}/>}
   </>
 }
@@ -161,12 +122,10 @@ export function Completion({client}:{client?:number}){
   if(!book)return null
   const {items,queue,message}=book
   const filters:Record<string,(r:SalesContact)=>boolean>={
-    "Pendientes":r=>!r.data.verified||!r.data.geo_verified,
-    "Sin número":r=>!r.data.phone,
-    "Sin ubicación":r=>r.data.lat==null,
-    "Revisar ubicación":r=>r.data.lat!=null&&!r.data.geo_verified,
-    "Revisar número":r=>!!r.data.phone&&!r.data.verified,
-    "Completos":r=>r.data.verified&&!!r.data.geo_verified,
+    "Pendientes":r=>phoneStatus(r.data)!=="Verificados",
+    "Sin número":r=>phoneStatus(r.data)==="Sin número",
+    "Por verificar":r=>phoneStatus(r.data)==="Por verificar",
+    "Verificados":r=>phoneStatus(r.data)==="Verificados",
     "Todos":()=>true,
     "Sin sincronizar":r=>queue.some(q=>q.row.id===r.id)
   }
@@ -182,12 +141,12 @@ export function Completion({client}:{client?:number}){
   const matches=client&&query===String(client)?area.filter(r=>r.id===client):needle?area.filter(r=>[r.name,r.registered_name,r.city,r.rut,r.data.phone&&"56"+r.data.phone,r.data.alternate&&"56"+r.data.alternate,r.id]
     .some(value=>searchable(String(value??"")).includes(needle))):area
   const list=matches.filter(filters[state])
-  const verified=area.filter(filters.Completos).length
+  const verified=area.filter(filters.Verificados).length
   const outside=queue.filter(q=>!book.byId.has(q.row.id)&&book.blocked.includes(q.row.id))
   return <section ref={top} className="card completion">
     <div className="contact-progress">
-      <div><b>{verified} de {area.length} {area.length===1?"cliente completo":"clientes completos"}</b>
-        <progress aria-label="Clientes completos" max={area.length||1} value={verified}/></div>
+      <div><b>{verified} de {area.length} {area.length===1?"teléfono verificado":"teléfonos verificados"}</b>
+        <progress aria-label="Teléfonos verificados" max={area.length||1} value={verified}/></div>
       <button onClick={book.retry} aria-label="Actualizar contactos">↻</button>
     </div>
     {message&&<p role="alert">{message}</p>}
@@ -213,9 +172,8 @@ export function Completion({client}:{client?:number}){
       </div>
       <div className="contact-list">{list.slice(0,limit).map(r=><article key={r.id}>
           <div className="contact-summary"><b>{r.name}</b><ContactIdentity row={r}/>
-            <p className="contact-number"><span>{r.data.phone?"+56 "+r.data.phone.replace(/^(\d)(\d{4})(\d{4})$/,"$1 $2 $3"):"Sin número válido"}</span>
-              {r.data.phone&&<small>{r.data.verified?"✓ Confirmado":"Por confirmar"}</small>}</p>
-            <small>{r.data.geo_verified?"✓ Ubicación confirmada":r.data.lat==null?"Sin ubicación":"Ubicación por confirmar"}</small>
+            <p className="contact-number"><span>{validPhone(r.data.phone)?"+56 "+r.data.phone.replace(/^(\d)(\d{4})(\d{4})$/,"$1 $2 $3"):"Sin número válido"}</span>
+              {validPhone(r.data.phone)&&<small>{r.data.verified?"✓ Verificado":"Por verificar"}</small>}</p>
           </div>
           <ContactButton id={r.id}/>
         </article>)}

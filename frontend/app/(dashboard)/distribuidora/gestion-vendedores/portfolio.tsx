@@ -114,6 +114,6 @@ export function Portfolio({sellers,children,inbox}:{sellers:Seller[];children:Re
   const [tab,select]=useState(inbox?"Cambios para Bsale":"Clientes")
   return <div className="space-y-4">
     <div className="flex flex-wrap gap-2">{["Clientes","Cambios para Bsale","Análisis de Quellón"].map(t=><button key={t} className={chip(tab===t)} onClick={()=>select(t)}>{t}</button>)}</div>
-    {tab==="Clientes"?<Directory sellers={sellers}/>:tab==="Cambios para Bsale"?<ContactInbox/>:children}
+    {tab==="Clientes"?<Directory sellers={sellers}/>:tab==="Cambios para Bsale"?<ContactInbox view="changes"/>:children}
   </div>
 }
