@@ -26,25 +26,18 @@ import { breakdownBoxUnits } from "@/lib/box-units"
 import { useDeliveryParams } from "@/lib/use-delivery-params"
 import { useVisitSession } from "@/lib/use-visit-session"
 
-type Mode = "simple" | "detailed"
-
 export default function EntregaDocumentosPage() {
   const { planId, customerKey } = useDeliveryParams()
   const router = useRouter()
   const session = useVisitSession(planId, customerKey)
   const fichaHref = buildEntregaHref(planId, customerKey, "ficha")
   const [gateErr, setGateErr] = useState<string | null>(null)
-  const [mode, setMode] = useState<Mode>("simple")
-  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const saving = useRef(false)
   const [reloadRequired, setReloadRequired] = useState(false)
   const [savedVersion, setSavedVersion] = useState<number | null>(null)
-  const [partialKey, setPartialKey] = useState<string | null>(null)
-  const [partialNote, setPartialNote] = useState("")
-  /** Productos con diferencia: cantidad REAL entregada (no forzar 0). */
-  const [diffDelivered, setDiffDelivered] = useState<Record<number, string>>({})
   const [productQ, setProductQ] = useState("")
-  const [expandedKey, setExpandedKey] = useState<string | null>(null)
+  const [expandedKey, setExpandedKey] = useState("")
 
   const visitVersion =
     typeof session.visitDetail?.visit?.version === "number"
@@ -61,34 +54,38 @@ export default function EntregaDocumentosPage() {
     [session.documents, session.documentCount, session.visitDetail],
   )
 
-  const needsRefresh = reloadRequired || !session.visitDetail ||
+  const needsRefresh = reloadRequired || visitVersion == null ||
+    session.visitDetail?.visit?.id !== session.activeVisit?.id ||
     (savedVersion !== null && (visitVersion ?? 0) < savedVersion)
-  const busy = busyKey !== null
 
-  async function saveDocument(
-    doc: DriverDocument,
-    result: Pick<Parameters<typeof confirmVisitDocumentDelivery>[2],
-      "mode" | "notes" | "difference_lines" | "rest_delivered_confirmed">,
-  ) {
+  async function confirmDocument(doc: DriverDocument, mode: "full" | "partial_review") {
     if (saving.current || busy || !documentsReady || needsRefresh ||
         !session.activeVisit || !doc.related_document_id) return
+    const label = salesDocumentLabel(doc)
+    const question = mode === "full"
+      ? `¿Entregaste todo lo de la ${label}?`
+      : `¿Confirmar entrega parcial de la ${label}?\nLlama a tu encargado antes de cobrar. Despacho revisará la diferencia.`
+    if (!window.confirm(question)) return
     saving.current = true
-    setBusyKey(docKeyFromDocument(doc))
+    setBusy(true)
     setGateErr(null)
     try {
       const saved = await confirmVisitDocumentDelivery(planId, session.activeVisit.id, {
         related_document_id: doc.related_document_id,
-        oc_document_id: doc.oc_document_id ?? null,
-        document_number: doc.document_number ?? null,
-        document_type: doc.document_type ?? null,
-        document_total: doc.document_total ?? null,
-        expected_version: visitVersion ?? null,
-        ...result,
+        ...(mode === "full" ? {
+          oc_document_id: doc.oc_document_id ?? null,
+          document_number: doc.document_number ?? null,
+          document_type: doc.document_type ?? null,
+          document_total: doc.document_total ?? null,
+        } : {}),
+        expected_version: visitVersion,
+        mode,
       })
-      if (typeof saved.visit_version === "number") setSavedVersion(saved.visit_version)
-      setPartialKey(null)
-      setDiffDelivered({})
-      setPartialNote("")
+      if (saved.persisted !== true || typeof saved.visit_version !== "number") {
+        setReloadRequired(true)
+        return
+      }
+      setSavedVersion(saved.visit_version)
       setProductQ("")
       setExpandedKey("")
       // El siguiente folio necesita la versión actualizada de la misma visita.
@@ -97,95 +94,14 @@ export default function EntregaDocumentosPage() {
       if (!(e instanceof ApiError) || e.status === 409 || e.status >= 500) {
         setReloadRequired(true)
       } else {
-        setGateErr(e.message)
+        setGateErr(mode === "partial_review" && e.status === 400
+          ? "No pudimos registrar la parcial. Llama a tu encargado y deja la entrega abierta."
+          : e.message)
       }
     } finally {
-      setBusyKey(null)
+      setBusy(false)
       saving.current = false
     }
-  }
-
-  async function confirmFull(doc: DriverDocument) {
-    if (saving.current || busy) return
-    if (!window.confirm(
-      `¿Confirma entrega COMPLETA de ${salesDocumentLabel(doc)}?\nSe registrarán todas las cantidades del pedido.`,
-    )) return
-    await saveDocument(doc, { mode: "full", notes: "Confirmación masiva modo simple" })
-  }
-
-  async function confirmPartial(doc: DriverDocument) {
-    if (saving.current || busy) return
-    const selected = (doc.products || []).filter(
-      (p) => p.source_detail_id != null && diffDelivered[Number(p.source_detail_id)] != null,
-    )
-    if (!selected.length) {
-      setGateErr("Seleccione al menos un producto con diferencia")
-      return
-    }
-    const diffs: Array<{
-      source_detail_id: number
-      delivered_units: number
-      undelivered_reason: string
-      undelivered_note: string
-    }> = []
-    for (const p of selected) {
-      const sid = Number(p.source_detail_id)
-      const planned = typeof p.unidades === "number" ? p.unidades : 0
-      const raw = String(diffDelivered[sid] ?? "").trim()
-      if (raw === "") {
-        setGateErr(
-          `Indique unidades entregadas de «${commercialProductLabel(p)}» (menos de ${planned}). Si desconoce la cantidad, use Incidencia.`,
-        )
-        return
-      }
-      const delivered = Number(raw.replace(",", "."))
-      if (!Number.isFinite(delivered) || delivered < 0 || delivered > planned) {
-        setGateErr(
-          `Cantidad inválida en «${commercialProductLabel(p)}» (0…${planned})`,
-        )
-        return
-      }
-      if (delivered >= planned) {
-        setGateErr(
-          `«${commercialProductLabel(p)}» sin diferencia real: quítelo de la lista o use entrega completa`,
-        )
-        return
-      }
-      diffs.push({
-        source_detail_id: sid,
-        delivered_units: delivered,
-        undelivered_reason: "physical_shortage",
-        undelivered_note: partialNote.trim() || "Diferencia en modo simple",
-      })
-    }
-    const summary = diffs
-      .map((d) => {
-        const p = selected.find((x) => Number(x.source_detail_id) === d.source_detail_id)
-        const planned = typeof p?.unidades === "number" ? p.unidades : "?"
-        return `${commercialProductLabel(p || {})}: ${d.delivered_units}/${planned}`
-      })
-      .join("\n")
-    if (
-      !window.confirm(
-        `¿Registrar entrega PARCIAL de ${salesDocumentLabel(doc)}?\n${summary}\n\nEl resto se registrará como entregado completo.`,
-      )
-    ) {
-      return
-    }
-    await saveDocument(doc, {
-      mode: "partial",
-      difference_lines: diffs,
-      rest_delivered_confirmed: true,
-      notes: partialNote.trim() || null,
-    })
-  }
-
-  async function confirmNone(doc: DriverDocument) {
-    if (saving.current || busy) return
-    if (!window.confirm(
-      `¿Marcar ${salesDocumentLabel(doc)} como NO ENTREGADO?\nPara rechazo con foto usa Incidencia.`,
-    )) return
-    await saveDocument(doc, { mode: "none", notes: "No entregado (modo simple)" })
   }
 
   if (session.loading) return <div className="empty">Cargando documentos…</div>
@@ -215,11 +131,13 @@ export default function EntregaDocumentosPage() {
     )
   }
 
-  if (!documentsReady || (!busy && needsRefresh)) {
+  const inconsistent = perDoc.some(({ prog }) => !prog.registrable) ||
+    (doneCount === perDoc.length && !allSaved)
+  if (!documentsReady || inconsistent || (!busy && needsRefresh)) {
     return (
       <div className="stack-gap">
         <div className="banner banner-info" role="status">
-          {!documentsReady
+          {!documentsReady || inconsistent
             ? "Solo consulta. Falta comprobar documentos, montos o productos. Pide a despacho que revise los documentos."
             : "No pudimos verificar el último registro. Actualiza antes de volver a confirmar."}
         </div>
@@ -227,9 +145,6 @@ export default function EntregaDocumentosPage() {
           type="button"
           className="btn btn-primary"
           onClick={() => {
-            setPartialKey(null)
-            setPartialNote("")
-            setDiffDelivered({})
             setGateErr(null)
             setReloadRequired(false)
             session.reload()
@@ -262,15 +177,11 @@ export default function EntregaDocumentosPage() {
                   : `${doneCount} de ${perDoc.length} confirmados${nextDoc ? " · Falta " + salesDocumentLabel(nextDoc) : ""}`}
           </div>
           {gateErr ? <div className="banner banner-error" role="alert">{gateErr}</div> : null}
-          <div className="btn-row">
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={busy}
-              onClick={() => router.push(buildEntregaHref(planId, customerKey, "incidencia"))}
-            >
-              Incidencia
-            </button>
+          {allSaved && !canPay ? (
+            <Link href={buildEntregaHref(planId, customerKey, "incidencia")} className="btn btn-secondary">
+              Registrar incidencia
+            </Link>
+          ) : (
             <button
               type="button"
               className="btn btn-primary"
@@ -279,47 +190,18 @@ export default function EntregaDocumentosPage() {
             >
               Continuar a forma de pago
             </button>
-          </div>
+          )}
         </>
       }
     >
-      <div className="filter-chips" role="group" aria-label="Modo de captura">
-        <button
-          type="button"
-          className={`filter-chip${mode === "simple" ? " active" : ""}`}
-          disabled={busy || partialKey !== null}
-          onClick={() => setMode("simple")}
-        >
-          Guía rápida
-        </button>
-        <button
-          type="button"
-          className={`filter-chip${mode === "detailed" ? " active" : ""}`}
-          disabled={busy || partialKey !== null}
-          onClick={() => setMode("detailed")}
-        >
-          Modo detallado
-        </button>
-      </div>
-
-      {mode === "simple" ? (
-        <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
-          Revisa cada folio. Si entregaste todo, elige «Entrega completa».
-          Si faltaron productos, elige «Entrega parcial».
-        </p>
-      ) : (
-        <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
-          Abre el documento para registrar cantidades y motivos por producto.
-        </p>
-      )}
+      <p className="muted" style={{ margin: 0, fontSize: "0.9rem" }}>
+        Si entregaste solo una parte, llama a tu encargado antes de cobrar.
+      </p>
 
       <div className="stack-gap">
         {perDoc.map(({ doc, prog }, index) => {
           const key = docKeyFromDocument(doc)
-          const href = buildEntregaHref(planId, customerKey, "documentos", {
-            docKey: key,
-          })
-          const expanded = expandedKey === key || (expandedKey === null && perDoc.length === 1)
+          const expanded = expandedKey === key
           const q = productQ.trim().toLowerCase()
           const products = (doc.products || []).filter((p) => {
             if (!q) return true
@@ -337,265 +219,91 @@ export default function EntregaDocumentosPage() {
                 <span className={`pill${prog.ok ? " pill-ok" : ""}`}>{prog.label}</span>
               </div>
               <div className="muted" style={{ fontSize: "0.85rem", marginTop: 6 }}>
-                Total final <strong>{moneyCLP(salesDocumentTotal(doc))}</strong> · {(doc.products || []).length} producto(s)
+                Total del documento <strong>{moneyCLP(salesDocumentTotal(doc))}</strong>
               </div>
 
-              {mode === "simple" && prog.registrable ? (
-                <>
+              {!prog.complete && (prog.registered > 0 || (prog.resultStatus && prog.resultStatus !== "pending")) ? (
+                <p className="banner banner-info" role="status">
+                  Este folio ya tiene un registro incompleto. Llama a tu encargado para revisarlo.
+                </p>
+              ) : !prog.complete ? (
+                <div className="doc-result-actions" role="group" aria-label={salesDocumentLabel(doc)}>
                   <button
                     type="button"
-                    className="btn btn-ghost btn-compact"
-                    style={{ marginTop: 8 }}
-                    aria-expanded={expanded}
-                    onClick={() => {
-                      setProductQ("")
-                      setExpandedKey(expanded ? "" : key)
-                    }}
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={() => void confirmDocument(doc, "full")}
                   >
-                    {expanded ? "Ocultar pedido" : "Ver pedido"}
+                    Entrega completa
                   </button>
-
-                  {expanded ? (
-                    <div className="stack-gap" style={{ marginTop: 10 }}>
-                      {(doc.products || []).length > 8 ? (
-                        <input
-                          value={productQ}
-                          onChange={(e) => setProductQ(e.target.value)}
-                          placeholder="Buscar producto o código"
-                          aria-label="Buscar productos"
-                        />
-                      ) : null}
-                      {q && products.length === 0 ? (
-                        <p className="muted" role="status">Sin coincidencias. Borra la búsqueda para ver todo el pedido.</p>
-                      ) : null}
-                      {products.map((p, idx) => {
-                        const units = typeof p.unidades === "number" ? p.unidades : 0
-                        const box = breakdownBoxUnits(units, p.units_per_box ?? null)
-                        return (
-                          <div
-                            key={`${key}-p-${p.source_detail_id ?? idx}`}
-                            className="card guide-product-card"
-                          >
-                            <div className="muted" style={{ fontSize: "0.72rem" }}>
-                              {productCategoryLabel(p) || "Producto"}
-                              {productBarcodeLabel(p)
-                                ? ` · ${productBarcodeLabel(p)}`
-                                : ""}
-                            </div>
-                            <div className="product-name">{commercialProductLabel(p)}</div>
-                            <div className="guide-product-qty">
-                              <span className="pill pill-ok">
-                                {units} u
-                              </span>
-                              {box.pillLabel ? (
-                                <span className="pill">{box.pillLabel}</span>
-                              ) : null}
-                              {p.units_per_box ? (
-                                <span className="pill">x{p.units_per_box}/caja</span>
-                              ) : null}
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ) : null}
-
-                  {!prog.complete && partialKey === null ? (
-                    <div className="doc-result-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={busy}
-                        onClick={() => void confirmFull(doc)}
-                      >
-                        {busyKey === key ? "Guardando…" : "Entrega completa"}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        disabled={busy}
-                        onClick={() => {
-                          setPartialKey(key)
-                          setDiffDelivered({})
-                          setGateErr(null)
-                          setPartialNote("")
-                        }}
-                      >
-                        Entrega parcial
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        disabled={busy}
-                        onClick={() => void confirmNone(doc)}
-                      >
-                        No entregado
-                      </button>
-                      {!busy ? (
-                        <Link href={href} className="btn btn-ghost btn-compact">
-                          Abrir modo detallado
-                        </Link>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  {partialKey === key ? (
-                    <div className="card" style={{ marginTop: 10 }}>
-                      <strong>Entrega parcial · {salesDocumentLabel(doc)}</strong>
-                      <p style={{ marginTop: 6, fontSize: "0.85rem" }}>
-                        Marca solo los faltantes físicos e indica cuántas unidades
-                        entregaste. El resto se registra completo. Si el cliente
-                        rechazó productos, cancela y usa «Modo detallado».
-                      </p>
-                      <div className="stack-gap">
-                        {(doc.products || [])
-                          .filter((p) => p.source_detail_id != null)
-                          .map((p) => {
-                            const sid = Number(p.source_detail_id)
-                            const planned =
-                              typeof p.unidades === "number" ? p.unidades : 0
-                            const selected = diffDelivered[sid] != null
-                            return (
-                              <div
-                                key={`diff-${sid}`}
-                                className="card guide-product-card"
-                                style={{
-                                  borderColor: selected
-                                    ? "var(--accent)"
-                                    : undefined,
-                                }}
-                              >
-                                <label
-                                  style={{
-                                    display: "flex",
-                                    gap: 8,
-                                    alignItems: "flex-start",
-                                    fontSize: "0.85rem",
-                                  }}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    disabled={busy}
-                                    checked={selected}
-                                    onChange={(e) => {
-                                      setDiffDelivered((prev) => {
-                                        const next = { ...prev }
-                                        if (e.target.checked) {
-                                          next[sid] = ""
-                                        } else {
-                                          delete next[sid]
-                                        }
-                                        return next
-                                      })
-                                    }}
-                                  />
-                                  <span>
-                                    {commercialProductLabel(p)}
-                                    <span className="muted">
-                                      {" "}
-                                      · pedido {planned} u
-                                    </span>
-                                  </span>
-                                </label>
-                                {selected ? (
-                                  <div
-                                    className="field"
-                                    style={{ marginTop: 8, marginBottom: 0 }}
-                                  >
-                                    <label htmlFor={`deliv-${key}-${sid}`}>
-                                      Unidades entregadas (menos de {planned})
-                                    </label>
-                                    <input
-                                      id={`deliv-${key}-${sid}`}
-                                      disabled={busy}
-                                      inputMode="decimal"
-                                      value={diffDelivered[sid] ?? ""}
-                                      placeholder="Ej. 35"
-                                      onChange={(e) =>
-                                        setDiffDelivered((prev) => ({
-                                          ...prev,
-                                          [sid]: e.target.value,
-                                        }))
-                                      }
-                                    />
-                                    <button
-                                      type="button"
-                                      className="btn btn-ghost btn-compact"
-                                      disabled={busy}
-                                      style={{ marginTop: 6 }}
-                                      onClick={() =>
-                                        setDiffDelivered((prev) => ({
-                                          ...prev,
-                                          [sid]: "0",
-                                        }))
-                                      }
-                                    >
-                                      Nada entregado (0)
-                                    </button>
-                                  </div>
-                                ) : null}
-                              </div>
-                            )
-                          })}
-                      </div>
-                      <div className="field" style={{ marginTop: 10 }}>
-                        <label htmlFor={`partial-note-${key}`}>Motivo / nota</label>
-                        <input
-                          id={`partial-note-${key}`}
-                          disabled={busy}
-                          value={partialNote}
-                          onChange={(e) => setPartialNote(e.target.value)}
-                          placeholder="Ej. faltaron dos cajas"
-                        />
-                      </div>
-                      <p className="muted" style={{ fontSize: "0.78rem" }}>
-                        Si desconoces la cantidad, elige «Incidencia».
-                      </p>
-                      <div className="btn-row" style={{ marginTop: 10 }}>
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          disabled={busy}
-                          onClick={() => {
-                            setGateErr(null)
-                            setPartialNote("")
-                            setPartialKey(null)
-                            setDiffDelivered({})
-                          }}
-                        >
-                          Cancelar
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={busy}
-                          onClick={() => void confirmPartial(doc)}
-                        >
-                          {busy ? "Guardando…" : "Confirmar parcial"}
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                </>
-              ) : null}
-
-              {mode === "detailed" && prog.registrable ? (
-                <div className="doc-card-actions">
-                  <div className="line-progress" role="status">
-                    Registrados {prog.registered} de {prog.expected} · Pendientes{" "}
-                    {prog.pending}
-                  </div>
-                  <Link href={href} className="btn btn-secondary btn-block">
-                    Abrir documento
-                  </Link>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={busy}
+                    onClick={() => void confirmDocument(doc, "partial_review")}
+                  >
+                    Entrega parcial
+                  </button>
                 </div>
+              ) : prog.quantityReviewPending ? (
+                <p className="muted" style={{ marginBottom: 0 }}>Despacho revisará la diferencia.</p>
               ) : null}
+              <button
+                type="button"
+                className="btn btn-ghost btn-compact"
+                style={{ marginTop: 8 }}
+                aria-expanded={expanded}
+                onClick={() => {
+                  setProductQ("")
+                  setExpandedKey(expanded ? "" : key)
+                }}
+              >
+                {expanded ? "Ocultar pedido" : "Ver pedido"}
+              </button>
 
-              {!prog.registrable ? (
-                <p className="muted" style={{ fontSize: "0.82rem", marginTop: 8 }} role="status">
-                  Sin detalle confiable: solo lectura. No se registra entrega
-                  verificada de este documento.
-                </p>
+              {expanded ? (
+                <div className="stack-gap" style={{ marginTop: 10 }}>
+                  {(doc.products || []).length > 8 ? (
+                    <input
+                      value={productQ}
+                      onChange={(e) => setProductQ(e.target.value)}
+                      placeholder="Buscar producto o código"
+                      aria-label="Buscar productos"
+                    />
+                  ) : null}
+                  {q && products.length === 0 ? (
+                    <p className="muted" role="status">Sin coincidencias. Borra la búsqueda para ver todo el pedido.</p>
+                  ) : null}
+                  {products.map((p, idx) => {
+                    const units = typeof p.unidades === "number" ? p.unidades : 0
+                    const box = breakdownBoxUnits(units, p.units_per_box ?? null)
+                    return (
+                      <div
+                        key={`${key}-p-${p.source_detail_id ?? idx}`}
+                        className="card guide-product-card"
+                      >
+                        <div className="muted" style={{ fontSize: "0.72rem" }}>
+                          {productCategoryLabel(p) || "Producto"}
+                          {productBarcodeLabel(p)
+                            ? ` · ${productBarcodeLabel(p)}`
+                            : ""}
+                        </div>
+                        <div className="product-name">{commercialProductLabel(p)}</div>
+                        <div className="guide-product-qty">
+                          <span className="pill pill-ok">
+                            {units} u
+                          </span>
+                          {box.pillLabel ? (
+                            <span className="pill">{box.pillLabel}</span>
+                          ) : null}
+                          {p.units_per_box ? (
+                            <span className="pill">x{p.units_per_box}/caja</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
               ) : null}
             </div>
           )

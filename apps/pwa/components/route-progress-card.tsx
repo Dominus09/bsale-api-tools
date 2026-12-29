@@ -128,7 +128,7 @@ export function RouteProgressCard({
           <li>
             <span className="sem-dot sem-dot-neutral" aria-hidden />
             {by.pending_review} pendiente{by.pending_review === 1 ? "" : "s"} de
-            revisión GPS
+            revisión
           </li>
         ) : null}
         {(by.in_progress || 0) > 0 ? (
@@ -142,7 +142,7 @@ export function RouteProgressCard({
         <div className="route-progress-next">
           <div>
             <span className="muted" style={{ fontSize: "0.72rem" }}>
-              Siguiente · {next.suggestion_reason_es || "Siguiente en ruta"}
+              {next.suggestion_reason_es || "Siguiente en ruta"}
             </span>
             <div style={{ fontWeight: 650, marginTop: 2 }}>
               {next.client_name || next.customer_key}

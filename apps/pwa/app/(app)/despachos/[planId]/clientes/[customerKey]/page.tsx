@@ -426,22 +426,25 @@ export default function ClienteFichaPage() {
           (data.active_visit?.status === "in_progress" ||
             (hasDocuments && (data.capabilities?.start_delivery_visit ||
               data.capabilities?.create_new_visit_after_close))) ? (
-            <div className="btn-row">
-              <AppLink
-                href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=closed_store`}
-                className="btn btn-danger"
-                style={{ textAlign: "center" }}
-              >
-                Local cerrado
-              </AppLink>
-              <AppLink
-                href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=rejected_order`}
-                className="btn btn-secondary"
-                style={{ textAlign: "center" }}
-              >
-                Pedido rechazado
-              </AppLink>
-            </div>
+            <details className="card">
+              <summary style={{ cursor: "pointer", padding: "12px 0", fontWeight: 650 }}>No pude entregar</summary>
+              <div className="btn-row">
+                <AppLink
+                  href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=closed_store`}
+                  className="btn btn-danger"
+                  style={{ textAlign: "center" }}
+                >
+                  Local cerrado
+                </AppLink>
+                <AppLink
+                  href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=rejected_order`}
+                  className="btn btn-secondary"
+                  style={{ textAlign: "center" }}
+                >
+                  Pedido rechazado
+                </AppLink>
+              </div>
+            </details>
           ) : null}
 
           {offlineSource && !hasDocuments ? (
@@ -453,7 +456,7 @@ export default function ClienteFichaPage() {
               <div className="banner banner-info">
                 <strong>Entrega sin conexión</strong>
                 <div style={{ fontSize: "0.78rem", marginTop: 4 }}>
-                  Tus registros quedan en el teléfono hasta que el servidor confirme el envío.
+                  Si entregaste solo una parte, llama a tu encargado y espera a tener señal para marcar «Entrega parcial».
                 </div>
               </div>
               <div className="btn-row">
@@ -473,7 +476,7 @@ export default function ClienteFichaPage() {
                 </AppLink>
               </div>
               <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>
-                WhatsApp manual solo después de confirmación del servidor.
+                Lo guardado queda en el teléfono hasta que el servidor lo confirme. Después podrás compartir el reporte.
               </p>
             </div>
           ) : offlineSource ? (

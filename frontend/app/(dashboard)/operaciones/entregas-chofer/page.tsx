@@ -40,6 +40,10 @@ const CONFORMITY_ES: Record<string, string> = {
   invalidated: "Firma invalidada",
 }
 
+function needsQuantityReview(item: DeliveryVisitErpItem) {
+  return "quantity_review_pending" in item && item.quantity_review_pending === true
+}
+
 function MediaBlock({
   title,
   item,
@@ -239,14 +243,18 @@ export default function EntregasChoferPage() {
                   </td>
                   <td className="p-2">{it.document_count ?? "—"}</td>
                   <td className="p-2">
-                    {it.delivered_units ?? 0}/{it.pending_units ?? 0}
+                    {needsQuantityReview(it) ? "Por confirmar" : `${it.delivered_units ?? 0}/${it.pending_units ?? 0}`}
                   </td>
                   <td className="p-2">
-                    {new Intl.NumberFormat("es-CL").format(it.declared_collected || 0)}
-                    <div className="text-xs text-muted-foreground">
-                      pend.{" "}
-                      {new Intl.NumberFormat("es-CL").format(it.pending_balance_sum || 0)}
-                    </div>
+                    {needsQuantityReview(it) ? "Por revisar" : (
+                      <>
+                        {new Intl.NumberFormat("es-CL").format(it.declared_collected || 0)}
+                        <div className="text-xs text-muted-foreground">
+                          pend.{" "}
+                          {new Intl.NumberFormat("es-CL").format(it.pending_balance_sum || 0)}
+                        </div>
+                      </>
+                    )}
                   </td>
                   <td className="p-2">
                     {CONFORMITY_ES[it.conformity_status || ""] ||

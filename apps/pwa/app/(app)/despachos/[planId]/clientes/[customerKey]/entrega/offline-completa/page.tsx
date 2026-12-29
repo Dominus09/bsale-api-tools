@@ -203,8 +203,8 @@ export default function OfflineCompletaPage() {
       <div className="banner banner-info">
         <strong>Entrega completa local</strong>
         <div style={{ fontSize: "0.8rem", marginTop: 4 }}>
-          No es confirmación del servidor. Cantidades = snapshot del picking
-          descargado. Sin firma ni receptor.
+          Guarda solo si entregaste todo. Si hay diferencias, llama a tu encargado
+          y registra la entrega parcial cuando recuperes la señal.
         </div>
       </div>
 

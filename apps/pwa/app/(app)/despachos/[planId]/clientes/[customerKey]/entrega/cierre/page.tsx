@@ -12,7 +12,7 @@ import {
 import { withoutDelivery } from "@/lib/delivery-collection"
 import { docStatusLabel, paymentMethodLabel } from "@/lib/delivery-labels"
 import { resolveSemaphore } from "@/lib/semaphore"
-import { buildEntregaHref, isSalesDocument, moneyCLP, salesDocumentLabel, salesDocumentTotal } from "@/lib/delivery-flow"
+import { buildEntregaHref, deliveryProgress, isSalesDocument, moneyCLP, salesDocumentLabel, salesDocumentTotal } from "@/lib/delivery-flow"
 import {
   isClosedVisitStatus,
   navigateToResultado,
@@ -49,15 +49,9 @@ export default function EntregaCierrePage() {
     [allCols, docResIds],
   )
 
-  const hasPartial = useMemo(
-    () =>
-      lines.some(
-        (ln) => Number(ln.delivered_units || 0) < Number(ln.planned_units || 0),
-      ),
-    [lines],
+  const { closureStatus: status, quantityReviewPending, observationsRequired: obsRequired } = deliveryProgress(
+    session.documents, session.documentCount, docs, lines,
   )
-  const status = hasPartial ? "partial" : "completed"
-  const obsRequired = hasPartial
   const obsTrim = obs.trim()
 
   const { blockReason, sem } = useMemo(() => {
@@ -94,8 +88,8 @@ export default function EntregaCierrePage() {
       (!withoutDelivery(d.result_status) && salesDocumentTotal(d) == null))) {
       block = "Falta verificar una boleta o factura y su total. Consulta a despacho antes de cerrar."
     }
-    if (!docs.length || !lines.length) {
-      block = "Vuelve a documentos y verifica los productos antes de cerrar."
+    if (!status || detail?.visit.id !== session.activeVisit?.id) {
+      block = "Vuelve a los documentos y confirma la entrega de cada boleta o factura."
     }
 
     const semaphore = resolveSemaphore({
@@ -103,12 +97,12 @@ export default function EntregaCierrePage() {
       resultReason: null,
     })
     return { blockReason: block, sem: semaphore }
-  }, [docs, cols, allCols, lines.length, status])
+  }, [docs, cols, allCols, detail?.visit.id, session.activeVisit?.id, status])
 
   async function onFinalize() {
     if (finalizeLock.current || busy) return
-    const visit = session.activeVisit
-    if (!visit) return
+    const visit = detail?.visit
+    if (!visit || !status || blockReason) return
     if (obsRequired && obsTrim.length < 3) {
       setErr("La entrega parcial requiere observaciones de entrega.")
       return
@@ -254,7 +248,7 @@ export default function EntregaCierrePage() {
           return <div key={String(doc.id)} style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
             <strong>{salesDocumentLabel(doc)}</strong>
             <p className="muted" style={{ margin: "4px 0", fontSize: ".84rem" }}>
-              {docStatusLabel(String(doc.result_status || ""))} · Total final {moneyCLP(salesDocumentTotal(doc))}
+              {docStatusLabel(String(doc.result_status || ""))} · Total del documento {moneyCLP(salesDocumentTotal(doc))}
             </p>
             <strong style={{ fontSize: ".91rem" }}>
               {methods.join(" · ") || (withoutDelivery(doc.result_status) ? "No requiere pago" : "Pago sin registrar")}
@@ -266,6 +260,11 @@ export default function EntregaCierrePage() {
         </Link>
       </div>
 
+      {quantityReviewPending && (
+        <div className="banner banner-info">
+          Despacho revisará la diferencia. Si aún no hablaste con tu encargado, llámalo antes de finalizar.
+        </div>
+      )}
       <DeliveryShortages docs={docs} lines={lines} />
 
       <div className="card">
@@ -279,14 +278,10 @@ export default function EntregaCierrePage() {
           rows={5}
           value={obs}
           onChange={(e) => setObs(e.target.value)}
-          placeholder="El cliente recibió parte del pedido. Quedaron 2 cajas pendientes."
+          placeholder="Agrega una nota para despacho si hace falta."
           disabled={busy}
           maxLength={1000}
         />
-        <p className="muted" style={{ margin: "6px 0 0", fontSize: "0.75rem" }}>
-          Distinto de las observaciones comerciales del cliente en la ficha. No
-          reemplaza cantidades ni formas de pago registradas.
-        </p>
       </div>
 
       {blockReason ? <div className="banner banner-error">{blockReason}</div> : null}

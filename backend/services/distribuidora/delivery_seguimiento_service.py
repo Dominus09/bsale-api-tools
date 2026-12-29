@@ -1092,6 +1092,7 @@ def get_plan_clients(
                     "document_type": d.get("document_type"),
                     "document_number": d.get("document_number"),
                     "result_status": d.get("result_status"),
+                    "quantity_review_pending": bool(d.get("quantity_review_pending")),
                     "document_total": d.get("document_total"),
                 }
                 for d in docs
@@ -1111,6 +1112,10 @@ def get_plan_clients(
         closure = str(timing.get("closure_review_status") or "")
         if not visit:
             gps_status_es = "Sin gestión"
+        elif any(d.get("quantity_review_pending") for d in documents_out):
+            gps_status_es = "Cantidades por revisar"
+            if visit.get("end_lat") is None or visit.get("end_lng") is None:
+                gps_status_es += " · GPS por revisar"
         elif review or closure == "pending_review":
             gps_status_es = "GPS pendiente de revisión"
         elif closure == "verified":

@@ -13,6 +13,8 @@ from typing import Any
 
 from psycopg2.extras import RealDictCursor
 
+from backend.services.distribuidora import driver_stop_order
+
 from backend.db import get_connection
 from backend.repositories.distribuidora import dispatch_plan_load_batch_repo as batch_repo
 from backend.repositories.distribuidora import dispatch_plan_repo
@@ -339,8 +341,10 @@ def get_delivery_map(plan_id: int) -> dict[str, Any]:
         stops = list(grouped.values())
         stops.sort(key=lambda s: (s["min_route_order"], s["customer_name"] or ""))
 
-        for s in stops:
+        sequence = driver_stop_order.apply_latest(cur, plan_id, stops)
+        for position, s in enumerate(stops, 1):
             s.pop("min_route_order", None)
+            s["stop_position"] = position
             # Mantener la clave de entrega histórica. Un mismo ID puede tener varios locales.
             addresses, cities = s.pop("_addresses"), s.pop("_cities")
             s["multiple_addresses"] = len(addresses) > 1 or len(cities) > 1
@@ -386,6 +390,7 @@ def get_delivery_map(plan_id: int) -> dict[str, Any]:
                 "coordinates_primary_source": "distribuidora.dispatch_plan_orders.lat/lng",
             },
             "stops": stops,
+            "driver_sequence": sequence,
         }
     finally:
         conn.close()

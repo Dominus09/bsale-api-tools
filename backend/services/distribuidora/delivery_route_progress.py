@@ -110,7 +110,7 @@ def _pick_next(
         return {
             "customer_key": key,
             "client_id": c.get("client_id"),
-            "client_name": c.get("client_name"),
+            "client_name": c.get("fantasy_name") or c.get("client_name"),
             "address": c.get("address") or "",
             "city": c.get("city") or "",
             "route_order": c.get("route_order"),
@@ -176,8 +176,8 @@ def get_plan_progress_for_driver(
     progress = compute_route_progress(
         clients=clients,
         attention_by_key=attention,
-        origin_lat=origin_lat,
-        origin_lng=origin_lng,
+        origin_lat=None if bundle.get("manual_sequence") else origin_lat,
+        origin_lng=None if bundle.get("manual_sequence") else origin_lng,
     )
     return {
         "dispatch_plan_id": int(plan_id),

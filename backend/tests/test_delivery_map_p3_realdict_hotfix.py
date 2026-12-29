@@ -305,3 +305,77 @@ def test_driver_geometry_requires_valid_plan(db, monkeypatch):
             cur.execute(f"UPDATE distribuidora.dispatch_plan SET {change} WHERE id=82")
         db.commit()
         assert read._planned_route(82) is None
+
+
+def test_publish_stop_order_without_mutating_source(db, monkeypatch):
+    from fastapi import HTTPException
+    from backend.auth.multiapp import MultiAppScope
+    from backend.services.distribuidora import driver_stop_order as seq
+    from backend.repositories.distribuidora import dispatch_plan_repo as repo
+
+    monkeypatch.setattr(seq, "get_connection", _connect)
+    monkeypatch.setattr(repo, "_EXCLUDE_COLS_READY", None)
+    actor = {"id": 5, "role": "gerencia", "_multiapp_scope": MultiAppScope(company_ids=(3,))}
+    with db.cursor() as cur:
+        cur.execute("""
+            UPDATE distribuidora.dispatch_plan SET status='picking_generated';
+            ALTER TABLE distribuidora.dispatch_plan_orders ADD COLUMN excluded_at timestamptz;
+            INSERT INTO distribuidora.dispatch_plan_orders
+                (dispatch_plan_id,oc_document_id,client_id,route_order,excluded_at)
+                VALUES (82,1003,2244,3,NULL), (82,1004,2246,4,NOW());
+            CREATE SCHEMA test_driver_sequence;
+            ALTER TABLE IF EXISTS distribuidora.documents SET SCHEMA test_driver_sequence;
+            ALTER TABLE IF EXISTS distribuidora.delivery_visits SET SCHEMA test_driver_sequence;
+            CREATE TABLE distribuidora.documents (
+                document_id bigint PRIMARY KEY, company_id int, office_id int
+            );
+        """)
+        cur.execute("""
+            INSERT INTO distribuidora.documents(document_id,company_id,office_id)
+            VALUES (1001,3,1),(1002,3,1),(1003,3,1);
+            CREATE TABLE distribuidora.delivery_visits (
+                id bigserial primary key, dispatch_plan_id bigint, company_id int,
+                driver_user_id int, customer_key text, status text, admin_classification text,
+                void_reason text, voided_at timestamptz, voided_by_user_id int
+            );
+            INSERT INTO distribuidora.delivery_visits(dispatch_plan_id,company_id,driver_user_id,
+                customer_key,status,admin_classification,void_reason,voided_at,voided_by_user_id)
+                VALUES (82,3,123,'id:2244','completed','voided_admin','test',NOW(),5)
+        """)
+    db.commit()
+    keys = ["id:2245", "id:2244"]
+    try:
+        for bad in [keys[:1], [keys[0]]*2, keys + ["id:2246"], [keys[0], "id:98765"]]:
+            with pytest.raises(HTTPException) as err:
+                seq.save_order(82, bad, 0, actor)
+            assert err.value.status_code == 409
+        with pytest.raises(HTTPException) as err:
+            seq.save_order(82, keys, 0, {**actor, "_multiapp_scope": MultiAppScope(company_ids=(1,))})
+        assert err.value.status_code == 403
+        result = seq.save_order(82, keys, 0, actor)
+        got = map_svc.get_delivery_map(82)
+        assert got["driver_sequence"] == {"revision": result["revision"], "manual": True, "stale": False}
+        assert [s["customer_key"] for s in got["stops"]] == keys
+        assert [s["stop_position"] for s in got["stops"]] == [1, 2]
+        assert [o["route_order"] for o in got["stops"][1]["orders"]] == [1, 3]
+        with pytest.raises(HTTPException, match="Otra persona"):
+            seq.save_order(82, keys[::-1], 0, actor)
+        with db.cursor() as cur:
+            cur.execute("""INSERT INTO distribuidora.delivery_visits(dispatch_plan_id,company_id,driver_user_id,
+                customer_key,status,admin_classification) VALUES(82,3,123,'id:2244','in_progress','operational')""")
+            db.commit()
+            with pytest.raises(HTTPException, match="visitas"):
+                seq.save_order(82, keys[::-1], result["revision"], actor)
+            cur.execute("UPDATE distribuidora.dispatch_plan_orders SET excluded_at=NULL WHERE oc_document_id=1004")
+            db.commit()
+            stale = map_svc.get_delivery_map(82)
+            assert stale["driver_sequence"]["stale"] and len(stale["stops"]) == 3
+    finally:
+        with db.cursor() as cur:
+            cur.execute("""
+                DROP TABLE distribuidora.delivery_visits, distribuidora.documents;
+                ALTER TABLE IF EXISTS test_driver_sequence.documents SET SCHEMA distribuidora;
+                ALTER TABLE IF EXISTS test_driver_sequence.delivery_visits SET SCHEMA distribuidora;
+                DROP SCHEMA test_driver_sequence;
+            """)
+        db.commit()

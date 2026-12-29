@@ -397,3 +397,20 @@ def test_discrepancy_in_settlement_or_document_forces_individual_review(cur):
 def test_completed_route_remains_in_monthly_report(cur, status):
     cur.execute("UPDATE distribuidora.dispatch_plan SET status=%s", (status,))
     assert _one(cur)["status"] == "met"
+
+
+def test_unquantified_partial_defers_box_bonus_for_entire_crew(cur):
+    cur.execute("""
+        UPDATE distribuidora.delivery_visits SET status='partial',closure_review_status='pending_review';
+        UPDATE distribuidora.delivery_document_results SET result_status='partial';
+        DELETE FROM distribuidora.delivery_line_results;
+    """)
+    route = _one(cur)
+    assert route["partial"] == 1 and route["status"] == "pending"
+    assert route["boxes_pending"] and route["stops"][0]["boxes"] is None
+    assert "Posible reentrega" not in route["flags"]
+    route["crew"] = [{"key": str(i), "name": name, "status": route["status"]}
+                     for i, name in enumerate(("Chofer QA", "Peoneta QA"))]
+    crew = simulation.summarize([route], {"routes": [], "boxes": [{"min": 0, "amount": 1}]})
+    assert len(crew) == 2
+    assert all(p["boxes_pending"] and p["box_bonus"] is None and p["total"] is None for p in crew)

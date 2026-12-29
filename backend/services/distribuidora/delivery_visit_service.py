@@ -7,6 +7,8 @@ Online-first: no afirma soporte offline.
 from __future__ import annotations
 
 import hashlib
+import math
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -630,7 +632,7 @@ def finalize_visit(
         if not visit_repo.tables_ready(cur):
             raise HTTPException(status_code=503, detail="Migración 056 pendiente")
 
-        current = visit_repo.get_visit(cur, int(visit_id))
+        current = visit_repo.get_visit_for_update(cur, int(visit_id))
         if not current:
             raise HTTPException(status_code=404, detail="Visita no encontrada")
         if int(current["dispatch_plan_id"]) != int(plan_id):
@@ -638,6 +640,8 @@ def finalize_visit(
         if int(current["driver_user_id"]) != uid:
             raise HTTPException(status_code=403, detail="Visita de otro chofer")
 
+        if visit_repo.is_admin_voided_row(current):
+            raise HTTPException(status_code=409, detail="Visita anulada administrativamente")
         if current.get("status") != "in_progress":
             if (
                 current.get("status") == st
@@ -721,6 +725,9 @@ def finalize_visit(
             client_lng=client_lng,
             proximity_exception=proximity_exception,
         )
+
+        if gate.get("quantity_review_pending") and not (result_note or "").strip():
+            result_note = PARTIAL_REVIEW_NOTE
 
         # Incidencia total: marcar documentos esperados como no entregados.
         if st == "not_delivered" and expected_ids:
@@ -847,10 +854,11 @@ DRIVER_PAYMENT_METHODS = frozenset(
 
 
 def _require_own_open_visit(
-    cur, *, user: dict[str, Any], plan_id: int, visit_id: int
+    cur, *, user: dict[str, Any], plan_id: int, visit_id: int, lock: bool = False,
 ) -> dict[str, Any]:
     uid = read_svc.enforce_driver_plan_read_access(user, int(plan_id))
-    row = visit_repo.get_visit(cur, int(visit_id))
+    fetch_visit = visit_repo.get_visit_for_update if lock else visit_repo.get_visit
+    row = fetch_visit(cur, int(visit_id))
     if not row:
         raise HTTPException(status_code=404, detail="Visita no encontrada")
     if int(row["dispatch_plan_id"]) != int(plan_id):
@@ -1077,6 +1085,13 @@ def save_document_lines(
                     + ", ".join(str(x) for x in missing)
                 ),
             )
+        # Un reintento de la PWA anterior (incluido offline) no puede convertir
+        # una parcial notificada en una entrega completa.
+        if any(
+            d.get("quantity_review_pending") and d["related_document_id"] == related_document_id
+            for d in visit_repo.list_document_results(cur, visit_id)
+        ):
+            raise HTTPException(status_code=409, detail="Parcial ya informada al encargado")
         # Estado inicial: pending si aún no se completan todas las líneas del doc.
         initial_status = result_status if result_status == "pending" else result_status
         doc = visit_repo.upsert_document_result(
@@ -1175,6 +1190,88 @@ def save_document_lines(
     )
 
 
+PARTIAL_REVIEW_NOTE = "Entrega parcial. Diferencias pendientes de revisión."
+
+
+def _report_partial_for_review(
+    *, user: dict[str, Any], plan_id: int, visit_id: int, related_document_id: int,
+    expected_version: int,
+) -> dict[str, Any]:
+    """Registra solo el resultado. El evento distingue la declaración de un borrador."""
+    with closing(get_connection()) as conn, conn, conn.cursor() as cur:
+        if not visit_repo.tables_ready(cur):
+            raise HTTPException(status_code=503, detail="Migración 056 pendiente")
+        visit = _require_own_open_visit(cur, user=user, plan_id=plan_id, visit_id=visit_id, lock=True)
+        current_version = int(visit["version"])
+        previous = next((
+            d for d in visit_repo.list_document_results(cur, visit_id)
+            if d.get("related_document_id") == related_document_id
+        ), None)
+        replay = bool(previous and previous["quantity_review_pending"])
+        if expected_version != current_version and not (replay and expected_version < current_version):
+            raise HTTPException(status_code=409, detail="Visita modificada. Actualiza la ficha.")
+        if replay:
+            doc = previous
+        else:
+            related_collections = any(
+                c["document_result_id"] is None or (previous and c["document_result_id"] == previous["id"])
+                for c in visit_repo.list_collections(cur, visit_id)
+            )
+            if related_collections or (previous and (
+                previous["result_status"] != "pending"
+                or visit_repo.list_line_results_for_document(cur, previous["id"])
+            )):
+                raise HTTPException(status_code=409, detail="Ya hay un registro para este documento")
+
+            # El móvil elige el documento. Identidad, tipo, folio y monto los aporta
+            # la ficha de este cliente y despacho, nunca el cuerpo enviado.
+            ficha = read_svc.get_client_ficha_for_driver(plan_id, visit["customer_key"])
+            source = next((
+                d for d in ficha.get("documents") or []
+                if d.get("related_document_id") == related_document_id
+            ), None)
+            kind = str((source or {}).get("document_type") or "").strip().lower().split(maxsplit=1)
+            if (
+                not source or not source.get("quantities_registrable")
+                or source.get("oc_document_id") == related_document_id
+                or source.get("relation_source") == "probable_match"
+                or source.get("is_probable_included")
+                or not kind or kind[0] not in ("boleta", "factura")
+                or int(source.get("document_number") or 0) <= 0
+                or source.get("document_total") is None
+                or not math.isfinite(source["document_total"]) or source["document_total"] < 0
+            ):
+                raise HTTPException(status_code=422, detail="Revisa el documento con tu encargado")
+            doc = visit_repo.upsert_document_result(
+                cur, visit_id=visit_id, related_document_id=related_document_id,
+                oc_document_id=source.get("oc_document_id"),
+                document_number=source["document_number"], document_type=source["document_type"],
+                document_total=source["document_total"], result_status="partial",
+                notes=PARTIAL_REVIEW_NOTE,
+            )
+            invalidated = visit_repo.invalidate_conformity(cur, visit_id, reason=PARTIAL_REVIEW_NOTE)
+            bumped = visit_repo.bump_visit_version(cur, visit_id)
+            if not bumped:
+                raise HTTPException(status_code=409, detail="Visita modificada. Actualiza la ficha.")
+            current_version = int(bumped["version"])
+            visit_repo.insert_event(
+                cur, visit_id=visit_id, action="document_partial_reported",
+                actor_user_id=int(visit["driver_user_id"]),
+                payload={
+                    "document_result_id": int(doc["id"]), "related_document_id": related_document_id,
+                    "expected_version": expected_version, "new_version": current_version,
+                    "conformity_invalidated": bool(invalidated),
+                },
+            )
+    return serialize_value({
+        "document_result": {**doc, "quantity_review_pending": True},
+        "lines": [], "lines_registered": 0, "document_complete": True,
+        "quantity_review_pending": True, "persisted": True, "visit_version": current_version,
+        "idempotent_replay": replay, "confirm_mode": "partial_review", "simple_mode": True,
+        "note_es": PARTIAL_REVIEW_NOTE,
+    })
+
+
 def confirm_document_delivery(
     *,
     user: dict[str, Any],
@@ -1195,13 +1292,21 @@ def confirm_document_delivery(
 
     - full: todas las líneas con delivered = planned (confirmación explícita).
     - none: todas las líneas en 0 con motivo (rechazo/no entregado).
+    - partial_review: parcial declarada, sin cantidades hasta conciliación.
     - partial: solo diferencias informadas; el resto requiere
       rest_delivered_confirmed=True para marcar planned como entregado.
       No inventa cantidades desconocidas.
     """
     mode_n = (mode or "").strip().lower()
+    if mode_n == "partial_review":
+        if expected_version is None or difference_lines or rest_delivered_confirmed:
+            raise HTTPException(status_code=400, detail="La parcial simple requiere versión y no admite cantidades")
+        return _report_partial_for_review(
+            user=user, plan_id=plan_id, visit_id=visit_id,
+            related_document_id=related_document_id, expected_version=expected_version,
+        )
     if mode_n not in {"full", "partial", "none"}:
-        raise HTTPException(status_code=400, detail="mode inválido (full|partial|none)")
+        raise HTTPException(status_code=400, detail="mode inválido (full|partial|partial_review|none)")
 
     detail_rows = read_svc._document_detail_lines(int(related_document_id))  # noqa: SLF001
     if not detail_rows:
@@ -1389,7 +1494,7 @@ def declare_payment_method(
         if not visit_repo.tables_ready(cur):
             raise HTTPException(status_code=503, detail="Migración 056 pendiente")
         visit = _require_own_open_visit(
-            cur, user=user, plan_id=int(plan_id), visit_id=int(visit_id)
+            cur, user=user, plan_id=int(plan_id), visit_id=int(visit_id), lock=True
         )
         uid = int(visit["driver_user_id"])
         docs = visit_repo.list_document_results(cur, int(visit_id))
@@ -1399,6 +1504,8 @@ def declare_payment_method(
                 status_code=422,
                 detail="document_result_id no pertenece a esta visita",
             )
+        if any(d["id"] == document_result_id and d.get("quantity_review_pending") for d in docs):
+            doc_amt = None  # El total facturado no equivale al monto recibido en una parcial.
         visit_repo.delete_collections_for_document(
             cur, visit_id=int(visit_id), document_result_id=int(document_result_id)
         )
@@ -1563,14 +1670,19 @@ def declare_collection(
         if not visit_repo.tables_ready(cur):
             raise HTTPException(status_code=503, detail="Migración 056 pendiente")
         visit = _require_own_open_visit(
-            cur, user=user, plan_id=int(plan_id), visit_id=int(visit_id)
+            cur, user=user, plan_id=int(plan_id), visit_id=int(visit_id), lock=True
         )
         uid = int(visit["driver_user_id"])
         doc_res_id = (
             int(document_result_id) if document_result_id is not None else None
         )
+        docs = visit_repo.list_document_results(cur, int(visit_id))
+        if any(
+            d.get("quantity_review_pending") and doc_res_id in (None, d["id"])
+            for d in docs
+        ):
+            raise HTTPException(status_code=422, detail="En esta parcial solo declara la forma de pago")
         if doc_res_id is not None:
-            docs = visit_repo.list_document_results(cur, int(visit_id))
             owned = {int(d["id"]) for d in docs}
             if doc_res_id not in owned:
                 raise HTTPException(
@@ -1717,7 +1829,7 @@ def declare_collections_mixed(
         if not visit_repo.tables_ready(cur):
             raise HTTPException(status_code=503, detail="Migración 056 pendiente")
         visit = _require_own_open_visit(
-            cur, user=user, plan_id=int(plan_id), visit_id=int(visit_id)
+            cur, user=user, plan_id=int(plan_id), visit_id=int(visit_id), lock=True
         )
         uid = int(visit["driver_user_id"])
         docs = visit_repo.list_document_results(cur, int(visit_id))
@@ -1727,6 +1839,8 @@ def declare_collections_mixed(
                 status_code=422,
                 detail="document_result_id no pertenece a esta visita",
             )
+        if any(d["id"] == document_result_id and d.get("quantity_review_pending") for d in docs):
+            raise HTTPException(status_code=422, detail="En esta parcial solo declara la forma de pago")
         deleted_n = visit_repo.delete_collections_for_document(
             cur, visit_id=int(visit_id), document_result_id=int(document_result_id)
         )
@@ -1820,22 +1934,51 @@ def build_whatsapp_report(
         cur = conn.cursor()
         if not visit_repo.tables_ready(cur):
             raise HTTPException(status_code=503, detail="Migración 056 pendiente")
-        visit = visit_repo.get_visit(cur, int(visit_id))
+        # Serializar la lectura e inserción del snapshot para esta visita.
+        visit = visit_repo.get_visit_for_update(cur, int(visit_id))
         if not visit:
             raise HTTPException(status_code=404, detail="Visita no encontrada")
         if int(visit["dispatch_plan_id"]) != int(plan_id):
             raise HTTPException(status_code=404, detail="Visita no pertenece al despacho")
         if int(visit["driver_user_id"]) != uid:
             raise HTTPException(status_code=403, detail="Visita de otro chofer")
+        if visit_repo.is_admin_voided_row(visit):
+            raise HTTPException(status_code=409, detail="Esta visita fue anulada")
         if visit.get("status") == "in_progress":
             raise HTTPException(
                 status_code=409,
                 detail="Finalize la visita antes de generar el reporte compartible",
             )
 
-        docs = visit_repo.list_document_results(cur, int(visit_id))
-        lines = visit_repo.list_line_results(cur, int(visit_id))
-        cols = visit_repo.list_active_collections(cur, int(visit_id))
+        # El teléfono puede estar cargando la ficha o enviar un nombre desactualizado.
+        # Resolver la identidad desde la parada del despacho, nunca desde el body.
+        key = str(visit["customer_key"])
+        client = loc_svc._resolve_client(int(plan_id), key)
+        if client.get("customer_key") != key or (
+            visit.get("client_id") is not None
+            and loc_svc._parse_client_id(key, client) != int(visit["client_id"])
+        ):
+            raise HTTPException(status_code=409, detail="El cliente no corresponde a la visita")
+        resolved_client = wa_report.report_client_name(client)
+        if not resolved_client:
+            raise HTTPException(status_code=409, detail="Revisa el nombre del cliente antes de compartir")
+        results = visit_repo.list_document_results(cur, int(visit_id))
+        by_id = {
+            d["related_document_id"]: d for d in client.get("documents") or []
+            if d.get("related_document_id")
+        }
+        docs = []
+        document_ids = set()
+        for result in results:
+            # Solo folios fiscales vinculados a esta parada y a este cierre.
+            document = by_id.get(result.get("related_document_id"))
+            if document and wa_report.report_document_label(document):
+                docs.append({**document, "result_status": result.get("result_status")})
+                document_ids.add(result["id"])
+        cols = [
+            c for c in visit_repo.list_active_collections(cur, int(visit_id))
+            if c.get("document_result_id") in document_ids
+        ]
         try:
             evid_n = visit_repo.count_evidence(cur, int(visit_id))
         except Exception:
@@ -1850,14 +1993,12 @@ def build_whatsapp_report(
         try:
             summary = driver_svc.get_plan_summary_for_driver(uid, int(plan_id))
             if summary:
-                resolved_plan_code = resolved_plan_code or summary.get("planning_code")
-                resolved_driver = resolved_driver or summary.get("driver_name")
+                resolved_plan_code = summary.get("planning_code") or resolved_plan_code
+                resolved_driver = summary.get("driver_name") or resolved_driver
         except Exception:
             pass
         if not resolved_driver:
-            resolved_driver = (
-                str(user.get("name") or user.get("email") or f"Chofer {uid}").strip()
-            )
+            resolved_driver = str(user.get("name") or "Chofer").strip()
 
         has_sig = None
         refused = None
@@ -1870,69 +2011,12 @@ def build_whatsapp_report(
             else:
                 has_sig = False
 
-        # Anti-duplicado: reintentos reutilizan el snapshot ya confirmado (sin reinsertar).
-        existing = visit_repo.get_latest_report_snapshot(cur, int(visit_id))
-        if existing and existing.get("report_text"):
-            existing_payload = existing.get("payload") or {}
-            if not isinstance(existing_payload, dict):
-                existing_payload = {}
-            report_text = str(existing["report_text"])
-            cur.close()
-            return serialize_value(
-                {
-                    "report_text": report_text,
-                    "template_key": existing_payload.get("template_key")
-                    or wa_report.resolve_template_key(
-                        status=visit.get("status"),
-                        result_reason=visit.get("result_reason"),
-                    ),
-                    "header": None,
-                    "demo": False,
-                    "share": {
-                        "whatsapp_url": wa_report.whatsapp_share_url(report_text),
-                        "supports_native_share": True,
-                        "delivery_claimed": False,
-                        "auto_send": False,
-                        "states": {
-                            "report_generated": True,
-                            "share_requested": False,
-                            "delivery_verified": False,
-                        },
-                        "note_es": (
-                            "Reporte ya generado para esta visita. Abrir WhatsApp no "
-                            "implica envío confirmado."
-                        ),
-                    },
-                    "omitted": existing_payload.get("omitted")
-                    or [
-                        "signature_image",
-                        "photos",
-                        "precise_gps",
-                        "full_rut",
-                        "phone",
-                        "group_invite_link",
-                    ],
-                    "snapshot_id": int(existing["id"]),
-                    "persisted": True,
-                    "idempotent_replay": True,
-                    "mode": "online_only",
-                    "adapter": {
-                        "kind": "manual_share_v1",
-                        "official_api_ready": False,
-                        "note_es": (
-                            "Adaptador futuro para API oficial; hoy solo compartir manual."
-                        ),
-                    },
-                }
-            )
-
         report_data = wa_report.visit_row_to_report_data(
             visit,
             docs=docs,
-            lines=lines,
             cols=cols,
             planning_code=resolved_plan_code or str(plan_id),
-            client_name=client_name,
+            client_name=resolved_client,
             driver_name=resolved_driver,
             has_evidence=True if evid_n > 0 else False,
             has_signature=has_sig,
@@ -1940,27 +2024,33 @@ def build_whatsapp_report(
         )
         bundle = wa_report.build_report_bundle(report_data, demo=False)
         report_text = bundle["report_text"]
-        payload = {
-            "visit_id": int(visit_id),
-            "template_key": bundle["template_key"],
-            "demo": False,
-            "omitted": bundle["omitted"],
-            "report_data_keys": sorted(report_data.keys()),
-        }
-        snap = visit_repo.insert_report_snapshot(
-            cur,
-            visit_id=int(visit_id),
-            report_text=report_text,
-            payload=payload,
-            generated_by_user_id=uid,
-        )
-        visit_repo.insert_event(
-            cur,
-            visit_id=int(visit_id),
-            action="report_snapshot_generated",
-            actor_user_id=uid,
-            payload={"snapshot_id": int(snap["id"]), "template_key": bundle["template_key"]},
-        )
+        # Conservar el historial. Una copia antigua con «Cliente» no es reutilizable.
+        existing = visit_repo.get_latest_report_snapshot(cur, int(visit_id))
+        replay = bool(existing and existing.get("report_text") == report_text)
+        if replay:
+            snap = existing
+        else:
+            payload = {
+                "visit_id": int(visit_id),
+                "template_key": bundle["template_key"],
+                "demo": False,
+                "omitted": bundle["omitted"],
+                "report_data_keys": sorted(report_data.keys()),
+            }
+            snap = visit_repo.insert_report_snapshot(
+                cur,
+                visit_id=int(visit_id),
+                report_text=report_text,
+                payload=payload,
+                generated_by_user_id=uid,
+            )
+            visit_repo.insert_event(
+                cur,
+                visit_id=int(visit_id),
+                action="report_snapshot_generated",
+                actor_user_id=uid,
+                payload={"snapshot_id": int(snap["id"]), "template_key": bundle["template_key"]},
+            )
         conn.commit()
         cur.close()
     except HTTPException:
@@ -1985,6 +2075,7 @@ def build_whatsapp_report(
             **bundle,
             "snapshot_id": int(snap["id"]),
             "persisted": True,
+            "idempotent_replay": replay,
             "mode": "online_only",
             "adapter": {
                 "kind": "manual_share_v1",
@@ -2085,16 +2176,18 @@ def list_visits_for_erp(
             else:
                 conf_status = "pending"
             review = r.get("closure_review_status")
+            quantity_review = any(d.get("quantity_review_pending") for d in docs)
             items.append(
                 {
                     **_visit_public(r),
-                    "declared_collected": float(r.get("declared_collected") or 0),
-                    "pending_balance_sum": float(r.get("pending_balance_sum") or 0),
+                    "quantity_review_pending": quantity_review,
+                    "declared_collected": None if quantity_review else float(r.get("declared_collected") or 0),
+                    "pending_balance_sum": None if quantity_review else float(r.get("pending_balance_sum") or 0),
                     "closure_review_status": review,
                     "evidence_count": evid_ok,
                     "conformity_status": conf_status,
-                    "delivered_units": delivered,
-                    "pending_units": pending_u,
+                    "delivered_units": None if quantity_review else delivered,
+                    "pending_units": None if quantity_review else pending_u,
                     "document_count": len(docs),
                     "review_label_es": (
                         "Pendiente de revisión"

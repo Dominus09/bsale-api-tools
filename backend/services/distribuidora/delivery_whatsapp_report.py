@@ -6,6 +6,7 @@ No inserta enlaces de invitación a grupos.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
@@ -92,19 +93,43 @@ def _fmt_money(n: float | int | None) -> str:
         v = float(n)
     except (TypeError, ValueError):
         return "—"
+    if not math.isfinite(v) or v < 0:
+        return "—"
     return f"${v:,.0f}".replace(",", ".")
 
 
-def _fmt_qty(n: float | int | None) -> str:
-    if n is None:
-        return "—"
-    try:
-        v = float(n)
-    except (TypeError, ValueError):
-        return "—"
-    if abs(v - round(v)) < 1e-9:
-        return str(int(round(v)))
-    return f"{v:.2f}".rstrip("0").rstrip(".")
+def report_client_name(client: dict[str, Any]) -> str | None:
+    """Mismo local de la parada de ruta. Nunca usar la clave interna como nombre."""
+    for field in ("fantasy_name", "client_name"):
+        name = " ".join(str(client.get(field) or "").split())
+        if name.casefold() not in {
+            "", "—", "-", "0", "cliente", "sin nombre", "sin datos", "sin dato",
+            "no informado", "no informa", "s/n", "n/a", "na",
+        }:
+            return name
+    return None
+
+
+def report_document_label(document: dict[str, Any]) -> str | None:
+    kind = str(document.get("document_type") or "").strip().casefold().split()
+    folio = document.get("document_number")
+    if not kind or kind[0] not in ("boleta", "factura"):
+        return None
+    if not isinstance(folio, int) or isinstance(folio, bool) or folio <= 0:
+        return None
+    if document.get("relation_source") == "probable_match" or document.get("is_probable_included"):
+        return None
+    if document.get("related_document_id") is not None and (
+        document["related_document_id"] == document.get("oc_document_id")
+    ):
+        return None
+    label = f"{kind[0].capitalize()} {folio}"
+    amount = _fmt_money(document.get("document_total"))
+    if amount != "—":
+        label += f" {amount}"
+    if document.get("result_status") == "partial":
+        label += " (parcial)"
+    return label
 
 
 def resolve_template_key(
@@ -134,58 +159,15 @@ def whatsapp_share_url(text: str) -> str:
     return "https://wa.me/?text=" + quote(text)
 
 
-def _collection_compact(cols: list[dict[str, Any]]) -> tuple[str, str]:
-    """Forma de pago declarada (sin montos). Sin afirmar verificación falsa."""
-    methods: list[str] = []
-    seen: set[str] = set()
-    has_amounts = False
-    for c in cols or []:
-        method = str(c.get("method") or "")
-        if not method or method in seen:
-            continue
-        seen.add(method)
-        methods.append(PAYMENT_METHOD_ES.get(method, method))
-        if c.get("declared_amount") is not None:
-            has_amounts = True
+def _collection_compact(cols: list[dict[str, Any]]) -> str:
+    """Métodos declarados, separados de los totales fiscales y sin inferir cobros."""
+    methods = dict.fromkeys(c.get("method") for c in cols if c.get("method") in PAYMENT_METHOD_ES)
     if not methods:
-        pay_line = "💵 Forma de pago: sin declarar"
-    else:
-        pay_line = "💵 " + " · ".join(methods)
-    # Segunda línea: aviso operativo (no montos).
-    if "transfer_declared" in seen or "cash_and_transfer" in seen:
-        note_line = "ℹ️ Transf. informada (no verificada)"
-    elif "pending" in seen:
-        note_line = "ℹ️ Cobro pendiente de gestión"
-    elif has_amounts:
-        note_line = "ℹ️ Declaración con montos (legado)"
-    else:
-        note_line = "ℹ️ Solo forma de pago (sin montos)"
-    return pay_line, note_line
-
-
-def _line_counts(products: list[dict[str, Any]]) -> tuple[int, int, int]:
-    full = partial = none = 0
-    for p in products or []:
-        try:
-            planned = float(p.get("planned_units") or 0)
-            delivered = float(p.get("delivered_units") or 0)
-        except (TypeError, ValueError):
-            planned = delivered = 0.0
-        if "undelivered_units" in p and p.get("planned_units") is None:
-            try:
-                undel = float(p.get("undelivered_units") or 0)
-                delivered = float(p.get("delivered_units") or 0)
-                planned = delivered + undel
-            except (TypeError, ValueError):
-                undel = 0.0
-        undel = max(0.0, planned - delivered)
-        if undel <= 0 and delivered > 0:
-            full += 1
-        elif delivered <= 0:
-            none += 1
-        else:
-            partial += 1
-    return full, partial, none
+        return "💵 Forma de pago sin declarar"
+    label = " · ".join(PAYMENT_METHOD_ES[m] for m in methods)
+    if "transfer_declared" in methods or "cash_and_transfer" in methods:
+        label += " · no verificada"
+    return f"💵 Forma de pago · {label}"
 
 
 def build_report_text(data: dict[str, Any], *, demo: bool = False) -> str:
@@ -201,32 +183,16 @@ def build_report_text(data: dict[str, Any], *, demo: bool = False) -> str:
             header = "🧪 " + header
 
     docs = data.get("documents") or []
-    doc_bits: list[str] = []
-    for d in docs[:2]:
-        dtype = d.get("document_type") or "Doc"
-        folio = d.get("document_number")
-        folio_s = str(folio) if folio is not None else "—"
-        doc_bits.append(f"{dtype} {folio_s}")
-    docs_s = " · ".join(doc_bits) if doc_bits else "Sin documento"
-    client = data.get("client_name") or "—"
+    doc_bits = [label for d in docs if (label := report_document_label(d))]
+    docs_s = " · ".join(doc_bits) if doc_bits else "Sin boleta o factura confirmada"
+    client = report_client_name(data) or "Nombre no disponible"
     sem = resolve_semaphore(
         status=data.get("status"), result_reason=data.get("result_reason")
     )
 
-    products = data.get("products") or []
-    full_n, partial_n, none_n = _line_counts(products)
     # Semáforo (resultado) ≠ validación (closure_review_status).
     pending_review = str(data.get("closure_review_status") or "") == "pending_review"
     gps_ok = bool(data.get("gps_within_radius")) and not pending_review
-    if gps_ok:
-        gps_line = "📍 GPS validado (≤300 m)"
-    elif pending_review:
-        gps_line = "⚠️ GPS pendiente de validación"
-    else:
-        gps_line = (
-            f"📍 GPS: {'registrado' if data.get('gps_registered') else 'no'} "
-            "(sin coords en mensaje)"
-        )
     evid = data.get("evidence_status") or "pendiente"
     driver = (data.get("driver_name") or "—").strip() or "—"
     plan_code = (data.get("planning_code") or "—").strip() or "—"
@@ -271,15 +237,9 @@ def build_report_text(data: dict[str, Any], *, demo: bool = False) -> str:
             ),
         ]
     else:
-        pay_line, pend_line = _collection_compact(list(data.get("collections") or []))
-        # Compactar forma de pago + aviso de no verificación en 1 línea (máx. 6).
-        pay_compact = pay_line
-        if pend_line and "no verificada" in pend_line.lower():
-            pay_compact = f"{pay_line} · no verificada"
-        elif pend_line and "pendiente" in pend_line.lower():
-            pay_compact = f"{pay_line} · pendiente"
-        # Entrega completa/parcial: incluir chofer, despacho y hora de gestión.
-        if pending_review:
+        if template == "partial" and pending_review:
+            tail = "⚠️ Diferencias pendientes de revisión"
+        elif pending_review:
             tail = "⚠️ Validación pendiente"
         elif demo:
             tail = "🚛 Gestión registrada · Datos ficticios"
@@ -289,15 +249,15 @@ def build_report_text(data: dict[str, Any], *, demo: bool = False) -> str:
             tail = "🚛 Gestión confirmada en servidor"
         lines = [
             header,
-            f"🏪 {client} · {docs_s}",
+            f"🏪 {client}",
+            f"🧾 {docs_s}",
             f"🚚 {driver} · {plan_code} · {ended}",
-            f"📦 {full_n} completas · {partial_n} parciales · {none_n} no entregadas",
-            pay_compact if not pending_review else (pend_line or pay_compact),
+            _collection_compact(data.get("collections") or []),
             tail,
         ]
 
     # Garantizar máximo 6 líneas visibles.
-    lines = [ln for ln in lines if ln is not None][:MAX_REPORT_LINES]
+    lines = [" ".join(ln.split()) for ln in lines if ln is not None][:MAX_REPORT_LINES]
     return "\n".join(lines)
 
 
@@ -322,8 +282,7 @@ def build_report_bundle(data: dict[str, Any], *, demo: bool = False) -> dict[str
                 "delivery_verified": False,
             },
             "note_es": (
-                "Reporte generado. Abrir compartir no implica envío confirmado. "
-                "Elija el grupo y confirme en WhatsApp."
+                "Elige el grupo y toca Enviar en WhatsApp. La app no envía sola."
             ),
         },
         "omitted": [
@@ -341,7 +300,6 @@ def visit_row_to_report_data(
     visit: dict[str, Any],
     *,
     docs: list[dict[str, Any]],
-    lines: list[dict[str, Any]],
     cols: list[dict[str, Any]],
     planning_code: str | None,
     client_name: str | None,
@@ -378,41 +336,6 @@ def visit_row_to_report_data(
     else:
         evid = "pendiente"
 
-    products = []
-    for ln in lines:
-        products.append(
-            {
-                "product_name": ln.get("product_name"),
-                "planned_units": ln.get("planned_units"),
-                "delivered_units": ln.get("delivered_units"),
-                "undelivered_units": ln.get("undelivered_units"),
-                "undelivered_reason": ln.get("undelivered_reason"),
-                "undelivered_note": ln.get("undelivered_note"),
-            }
-        )
-
-    documents = []
-    for d in docs:
-        documents.append(
-            {
-                "document_type": d.get("document_type"),
-                "document_number": d.get("document_number"),
-                "document_total": d.get("document_total"),
-            }
-        )
-
-    collections = []
-    for c in cols:
-        collections.append(
-            {
-                "method": c.get("method"),
-                "document_amount": c.get("document_amount"),
-                "declared_amount": c.get("declared_amount"),
-                "verified_amount": c.get("verified_amount"),
-                "pending_balance": c.get("pending_balance"),
-            }
-        )
-
     return {
         "status": status,
         "status_label": status_label,
@@ -420,15 +343,14 @@ def visit_row_to_report_data(
         "result_note": visit.get("result_note"),
         "planning_code": planning_code,
         "plan_id": visit.get("dispatch_plan_id"),
-        "client_name": client_name or visit.get("customer_key"),
+        "client_name": client_name,
         "driver_name": driver_name,
         "visit_date": _fmt_date(pub_start),
         "started_at_local": _fmt_time(pub_start),
         "ended_at_local": _fmt_time(pub_end),
         "duration_label": _fmt_duration(pub_start, pub_end),
-        "documents": documents,
-        "products": products,
-        "collections": collections,
+        "documents": docs,
+        "collections": [{"method": c.get("method")} for c in cols],
         "gps_registered": bool(gps_ok),
         # Solo afirmamos radio OK si el cierre quedó verified (excepción → pending_review).
         "gps_within_radius": (

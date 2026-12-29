@@ -229,3 +229,17 @@ def test_ors_maps_driver_eligibility_errors(client, monkeypatch, code, status):
     res = client.post(CONFIRM, headers=_auth(), json={**ORS, "driver_user_id": 9})
     assert res.status_code == status
     assert res.json()["detail"] == {"message": "Chofer no habilitado", "code": code}
+
+
+def test_stop_order_management_scope_and_version(client, monkeypatch):
+    def publish(plan_id, keys, revision, actor):
+        assert keys == ["id:2", "id:1"] and revision == 0 and plan_id == 5
+        assert int(actor["id"]) == 10
+        return {"revision": 1, "customers": 2}
+
+    monkeypatch.setattr("backend.services.distribuidora.driver_stop_order.save_order", publish)
+    url = "/distribuidora/dispatch-plans/5/driver-stop-order"
+    data = {"customer_keys": ["id:2", "id:1"], "revision": 0, "actor": {"id": 999}}
+    assert client.post(url, headers=_auth("vendedor"), json=data).status_code == 403
+    assert client.post(url, headers=_auth(), json={**data, "revision": -1}).status_code == 422
+    assert client.post(url, headers=_auth(), json=data).json() == {"revision": 1, "customers": 2}

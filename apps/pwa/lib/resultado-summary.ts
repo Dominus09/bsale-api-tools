@@ -1,9 +1,30 @@
 /** Resumen seguro para pantalla /entrega/resultado (sin PII extra). */
 
-import { docStatusLabel } from "./delivery-labels.ts"
+import { docStatusLabel, paymentMethodLabel } from "./delivery-labels.ts"
+import { moneyCLP, salesDocumentLabel, salesDocumentTotal } from "./delivery-flow.ts"
+import { stopNames } from "./driver-route.ts"
+
+export function reportClientName(
+  customerKey: string,
+  client: { customer_key?: string; client_name?: string | null; fantasy_name?: string | null },
+): string | null {
+  if (!customerKey || client.customer_key !== customerKey) return null
+  const { title, subtitle } = stopNames(client)
+  return [title, subtitle].find(name => name && !/^(cliente|sin nombre|—)$/i.test(name)) ?? null
+}
+
+
+/** Evita compartir una copia anterior sin nombre o que corresponde a otra parada. */
+export function reportMatchesClient(text: string | null | undefined, clientName: string | null) {
+  if (!text || !clientName) return false
+  const line = text.split("\n").find(row => row.startsWith("🏪 "))?.trim()
+  const expected = "🏪 " + clientName
+  return line === expected || Boolean(line?.startsWith(expected + " · "))
+}
 
 export type ResultadoDoc = {
   id?: number | null
+  related_document_id?: number | null
   document_type?: string | null
   document_number?: number | string | null
   document_total?: number | null
@@ -57,25 +78,15 @@ export function buildResultadoSummary(input: {
   const compact: string[] = []
 
   for (const d of docs) {
-    compact.push(
-      `${d.document_type || "Doc"} ${d.document_number ?? "—"} · ${docStatusLabel(d.result_status)}`,
-    )
-  }
-  let full = 0
-  let partial = 0
-  let none = 0
-  for (const ln of lines) {
-    const planned = Number(ln.planned_units || 0)
-    const delivered = Number(ln.delivered_units || 0)
-    if (delivered >= planned && planned > 0) full += 1
-    else if (delivered <= 0) none += 1
-    else partial += 1
-  }
-  if (lines.length) {
-    compact.push(`Líneas: ${full} completas · ${partial} parciales · ${none} no entregadas`)
-  }
-  if (cols.length) {
-    compact.push(`Cobranza: ${cols.length} declaración(es) vigente(s)`)
+    const amount = salesDocumentTotal(d)
+    const methods = cols.filter(c => c.document_result_id === d.id && c.method)
+      .map(c => paymentMethodLabel(c.method))
+    compact.push([
+      salesDocumentLabel(d),
+      amount == null ? null : (d.result_status === "partial" ? "Total del documento " : "") + moneyCLP(amount),
+      docStatusLabel(d.result_status),
+      ...new Set(methods),
+    ].filter(Boolean).join(" · "))
   }
   if (obs) {
     compact.push(`Observaciones de entrega: ${obs}`)

@@ -12,7 +12,7 @@ import {
   withoutDelivery,
   type PaymentMethod,
 } from "@/lib/delivery-collection"
-import { buildEntregaHref, moneyCLP } from "@/lib/delivery-flow"
+import { buildEntregaHref, deliveryProgress, moneyCLP } from "@/lib/delivery-flow"
 import { useDeliveryParams } from "@/lib/use-delivery-params"
 import { paymentMethodLabel } from "@/lib/delivery-labels"
 import styles from "./payment.module.css"
@@ -82,14 +82,15 @@ function PaymentEditor({ session, visit, planId, customerKey }: {
   const cards = paymentCards(session.documents, visit.documents, visit.collections, confirmed)
   const reviewed = cards.filter((card) => card.done).length
   const current = editing ?? cards.findIndex((card) => !card.done)
-  const incomplete = cards.length === 0 || cards.some((card) => !card.resultId)
+  const { allSaved } = deliveryProgress(session.documents, session.documentCount, visit.documents, visit.lines)
+  const incomplete = !allSaved || cards.some((card) => !card.resultId)
   const nothingDelivered = !incomplete && cards.every((card) => withoutDelivery(card.status))
   const ready = !incomplete && !nothingDelivered && reviewed === cards.length && !saving && !err && editing == null
 
   async function saveDoc(index: number, method: PaymentMethod) {
     const card = cards[index]
     const resultId = card.resultId
-    if (busy.current || saving || err || !resultId || card.locked || index !== current || card.methods.includes(method)) return
+    if (busy.current || saving || incomplete || err || !resultId || card.locked || index !== current || card.methods.includes(method)) return
     if (withoutDelivery(card.status) && method !== "not_applicable") return
     // Evitar que el segundo toque termine en la tarjeta siguiente al plegar el folio.
     const now = Date.now()
@@ -129,7 +130,7 @@ function PaymentEditor({ session, visit, planId, customerKey }: {
         err ? <>
           <div role="alert" className="banner banner-error">{err}</div>
           <button type="button" className="btn btn-primary" onClick={session.reload}>Revisar lo guardado</button>
-        </> : incomplete ? <Link href={docsHref} className="btn btn-primary">Revisar productos</Link> :
+        </> : incomplete ? <Link href={docsHref} className="btn btn-primary">Revisar entrega</Link> :
         nothingDelivered ? <Link href={buildEntregaHref(planId, customerKey, "incidencia")} className="btn btn-primary">Registrar incidencia</Link> :
         <button type="button" className="btn btn-primary" disabled={!ready}
           onClick={() => router.push(buildEntregaHref(planId, customerKey, "cierre"))}>
@@ -141,7 +142,7 @@ function PaymentEditor({ session, visit, planId, customerKey }: {
         <strong>{nothingDelivered ? "Sin entrega" : ready ? "Revisa antes de seguir" : "¿Cómo pagó el cliente?"}</strong>
         <span role="status">{reviewed} de {cards.length} listos</span>
       </div>
-      {incomplete && <p className="banner banner-info">Confirma los productos y el total final de cada boleta o factura antes de registrar el pago.</p>}
+      {incomplete && <p className="banner banner-info">Confirma la entrega de cada boleta o factura antes de registrar el pago.</p>}
       {cards.map((card, index) => {
         const open = index === current && !incomplete && !card.locked && !nothingDelivered
         const recorded = card.methods.length > 0
@@ -150,10 +151,10 @@ function PaymentEditor({ session, visit, planId, customerKey }: {
           aria-label={card.label} aria-busy={open && !!saving}>
           <div className={styles.row}>
             <h3>{card.label}</h3>
-            {card.total != null && <span>Total final <strong>{moneyCLP(card.total)}</strong></span>}
+            {card.total != null && <span>{card.status === "partial" ? "Total del documento" : "Total final"} <strong>{moneyCLP(card.total)}</strong></span>}
           </div>
           {card.status === "partial" && <p className={styles.caution}>
-            Entrega parcial. Verifica el saldo con despacho antes de cobrar.
+            Entrega parcial. Llama a tu encargado para confirmar cuánto cobrar. Aquí solo registras la forma de pago.
           </p>}
           {withoutDelivery(card.status) && <p className={styles.caution}>
             {card.mismatch
@@ -170,7 +171,7 @@ function PaymentEditor({ session, visit, planId, customerKey }: {
                 {open ? "Cancelar" : "Cambiar"}
               </button>}
           </div>}
-          {!recorded && !open && !card.done && <p className={styles.note}>{card.resultId ? "Sin registrar" : "Revisar productos"}</p>}
+          {!recorded && !open && !card.done && <p className={styles.note}>{card.resultId ? "Sin registrar" : "Revisar entrega"}</p>}
           {open && <>
             <p className={styles.note} role="status">
               {saving ? "Guardando…" : recorded

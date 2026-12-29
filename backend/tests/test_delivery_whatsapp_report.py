@@ -244,3 +244,34 @@ def test_incident_and_delivery_include_ops_context():
     assert "Pedro" in text and "PLAN-00099" in text and "14:02" in text
     assert "precio" in text.lower()
     assert len([ln for ln in text.splitlines() if ln.strip()]) <= 6
+
+
+def test_report_client_name_uses_stop_identity_only():
+    assert wa.report_client_name({"client_name": "A", "fantasy_name": " Tienda\nDemo "}) == "Tienda Demo"
+    assert wa.report_client_name({"client_name": "Empresa", "fantasy_name": "SIN NOMBRE"}) == "Empresa"
+    assert wa.report_client_name({"client_name": " Cliente ", "customer_key": "id:12"}) is None
+
+
+def test_partial_report_only_confirmed_folios_document_totals_and_declared_method():
+    message = wa.build_report_text({
+        "client_name": "Tienda de prueba",
+        "status": "partial",
+        "closure_review_status": "pending_review",
+        "documents": [
+            {"document_type": "OC", "document_number": 90, "document_total": 999},
+            {"document_type": "Factura", "document_number": 91, "document_total": 5500, "result_status": "partial"},
+            {"document_type": "Boleta electrónica", "document_number": 92, "document_total": 1600},
+            {"document_type": "Factura", "document_number": 93, "relation_source": "probable_match"},
+            {"document_type": "Factura", "document_number": 94, "oc_document_id": 1, "related_document_id": 1},
+            {"document_type": "Boleta", "document_number": 95, "document_total": None},
+        ],
+        "collections": [{"method": "transfer_declared", "declared_amount": 777}],
+    })
+    assert "🏪 Tienda de prueba" in message
+    assert "Factura 91 $5.500 (parcial)" in message
+    assert "Boleta 92 $1.600" in message
+    assert "Boleta 95" in message
+    assert "no verificada" in message
+    assert "Diferencias pendientes de revisión" in message
+    for invalid in ("GPS", "compra", "OC ", "Factura 93", "Factura 94", "$777", "$999", "0 completas", "$0"):
+        assert invalid not in message

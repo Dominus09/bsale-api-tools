@@ -89,7 +89,7 @@ export function validationLabelEs(
 ): string | null {
   const s = (closureReviewStatus || "").trim()
   if (s === "verified") return "Validación: verificada"
-  if (s === "pending_review") return "⚠️ GPS pendiente de validación"
+  if (s === "pending_review") return "Pendiente de validación"
   if (!s) return null
   return `Validación: ${s}`
 }

@@ -27,7 +27,7 @@ describe("semaphore", () => {
   it("validación independiente no cambia semáforo", () => {
     const s = resolveSemaphore({ status: "not_delivered", resultReason: "closed_store" })
     assert.equal(s.color, "red")
-    assert.match(validationLabelEs("pending_review") || "", /pendiente de validación/i)
+    assert.equal(validationLabelEs("pending_review"), "Pendiente de validación")
     assert.match(validationLabelEs("verified") || "", /verificada/i)
   })
 })

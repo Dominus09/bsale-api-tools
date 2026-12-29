@@ -117,6 +117,46 @@ describe("confirmación por factura", () => {
     assert.equal(deliveryProgress([doc, doc2], 2, [saved, saved2], [line, line2]).canPay, true)
   })
 
+  it("cierra una parcial sin inventar cantidades y solo si el servidor marcó el folio para revisión", () => {
+    const review = { ...saved2, quantity_review_pending: true }
+    const partial = deliveryProgress([doc2], 1, [review], [])
+    assert.equal(partial.canPay, true)
+    assert.equal(partial.closureStatus, "partial")
+    assert.equal(partial.quantityReviewPending, true)
+    assert.equal(partial.observationsRequired, false)
+    assert.equal(partial.perDoc[0].prog.registered, 0)
+    assert.equal(partial.perDoc[0].prog.label, "Parcial")
+    for (const row of [
+      saved2,
+      { ...review, id: null },
+      { ...review, result_status: "full" },
+      { ...review, result_status: "pending" },
+      { ...review, quantity_review_pending: "true" },
+    ]) {
+      const incomplete = deliveryProgress([doc2], 1, [row], [])
+      assert.equal(incomplete.canPay, false)
+      assert.equal(incomplete.closureStatus, null)
+    }
+    assert.equal(deliveryProgress([doc2], 1, [review], [line2]).canPay, false)
+    assert.equal(deliveryProgress([doc2], 1, [review], [line]).canPay, false)
+    assert.equal(deliveryProgress([doc2], 1, [review, review], []).canPay, false)
+  })
+
+  it("mantiene la parcial en una visita con otro folio completo y bloquea datos incompletos", () => {
+    const review = { ...saved2, quantity_review_pending: true }
+    const docs = [doc, doc2]
+    const both = [saved, review]
+    assert.equal(deliveryProgress(docs, 2, both, [line]).closureStatus, "partial")
+    assert.equal(deliveryProgress(docs, 2, both, [line]).observationsRequired, false)
+    const former = { ...saved, result_status: "partial" }
+    assert.equal(deliveryProgress(docs, 2, [former, review], [{ ...line, undelivered_units: 3 }]).observationsRequired, true)
+    assert.equal(deliveryProgress(docs, 2, [review], []).closureStatus, null)
+    assert.equal(deliveryProgress(docs, 2, both, []).closureStatus, null)
+    assert.equal(deliveryProgress(docs, 2, [saved, { ...review, id: saved.id }], [line]).canPay, false)
+    assert.equal(deliveryProgress([doc], 1, [saved], [line]).closureStatus, "completed")
+    assert.equal(deliveryProgress([doc2], 1, [saved2], [line2]).closureStatus, "partial")
+  })
+
   it("permite seguir al pago con entrega parcial y deriva sin entrega a incidencia", () => {
     const rejected = { ...saved, result_status: "none" }
     const noDelivery = deliveryProgress([doc], 1, [rejected], [line])

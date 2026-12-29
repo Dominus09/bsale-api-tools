@@ -571,7 +571,7 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
             "longitude": stop.get("longitude"),
             "has_coordinates": bool(stop.get("has_coordinates")),
             "coordinates_source": stop.get("coordinates_source"),
-            "route_order": min(positions, default=None),
+            "route_order": stop.get("stop_position", min(positions, default=None)),
             "oc_numbers": list(dict.fromkeys(
                 str(o["oc_number"]) for o in active_orders if o.get("oc_number") is not None
             )),
@@ -743,6 +743,7 @@ def _build_client_index(plan_id: int) -> dict[str, Any]:
     )
     return {
         "dispatch_plan_id": int(plan_id),
+        "manual_sequence": bool((delivery.get("driver_sequence") or {}).get("manual")),
         "picking_ready": bool(picking.get("ready")),
         "picking_reason": picking.get("reason"),
         "picking_id": picking.get("picking_id"),
@@ -1444,7 +1445,7 @@ def get_map_for_driver(
         {
             "dispatch_plan_id": int(plan_id),
             "markers": markers,
-            "route_geometry": _planned_route(int(plan_id)) if markers else None,
+            "route_geometry": _planned_route(int(plan_id)) if markers and not bundle.get("manual_sequence") else None,
             "without_gps": without_gps,
             "count": len(markers),
             "summary": {

@@ -474,7 +474,9 @@ export default function SeguimientoPlanClientesPage() {
                                     </p>
                                     {docProducts.length === 0 ? (
                                       <p className="mt-1.5 text-lq-on-graphite-muted">
-                                        Sin líneas de producto en este documento
+                                        {"quantity_review_pending" in d && d.quantity_review_pending
+                                          ? "Parcial informada. Confirma las diferencias con el chofer."
+                                          : "Sin líneas de producto en este documento"}
                                       </p>
                                     ) : (
                                       <ul className="mt-2 space-y-2 border-t border-white/10 pt-2">

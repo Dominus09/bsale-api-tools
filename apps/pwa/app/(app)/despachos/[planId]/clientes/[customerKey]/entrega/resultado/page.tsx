@@ -16,13 +16,13 @@ import { DeliveryShortages } from "@/components/delivery-shortages"
 import { useRouteRecords } from "@/lib/use-route-records"
 import { RouteProgressCard } from "@/components/route-progress-card"
 import { WhatsappSharePanel } from "@/components/whatsapp-share-panel"
-import { buildEntregaHref, isSalesDocument, moneyCLP, salesDocumentLabel, salesDocumentTotal } from "@/lib/delivery-flow"
+import { buildEntregaHref, isSalesDocument } from "@/lib/delivery-flow"
 import { isClosedVisitStatus } from "@/lib/finalize-visit-nav"
-import { buildResultadoSummary } from "@/lib/resultado-summary"
+import { buildResultadoSummary, reportClientName, reportMatchesClient } from "@/lib/resultado-summary"
 import { resolveVisitRecovery } from "@/lib/visit-recovery"
 import { useDeliveryParams } from "@/lib/use-delivery-params"
 import { useVisitSession } from "@/lib/use-visit-session"
-import { resolveSemaphore } from "@/lib/semaphore"
+import { resolveSemaphore, validationLabelEs } from "@/lib/semaphore"
 
 type VisitDetailPayload = Awaited<ReturnType<typeof getVisitDetail>>
 
@@ -32,6 +32,7 @@ function ResultadoInner() {
   const search = useSearchParams()
   const visitIdParam = Number(search.get("visitId") || 0)
   const session = useVisitSession(planId, customerKey)
+  const clientName = reportClientName(customerKey, session.client)
   const [detail, setDetail] = useState<VisitDetailPayload | null>(null)
   const [report, setReport] = useState<WhatsappReportResponse | null>(null)
   const [progress, setProgress] = useState<RouteProgress | null>(null)
@@ -55,41 +56,49 @@ function ResultadoInner() {
     0
 
   useEffect(() => {
+    if (session.loading) return
+    setReport(null)
+    setProgress(null)
+    setDetail(null)
     if (!visitId) {
       setLoadingVisit(false)
-      setDetail(null)
       return
     }
     let cancelled = false
     async function load() {
       setLoadingVisit(true)
       try {
-        const d = await getVisitDetail(planId, visitId)
+        const d = session.visitDetail?.visit.id === visitId
+          ? session.visitDetail
+          : await getVisitDetail(planId, visitId)
         if (cancelled) return
-        if (d.visit.customer_key !== customerKey || d.visit.dispatch_plan_id !== planId) {
+        if (d.visit.id !== visitId || d.visit.customer_key !== customerKey || d.visit.dispatch_plan_id !== planId) {
           setDetail(null)
           setReport(null)
           setProgress(null)
           setErr("La visita no corresponde a este cliente y despacho.")
           return
         }
+        if ("admin_voided" in d.visit && d.visit.admin_voided === true) {
+          setErr("Visita anulada. Vuelve a clientes para consultar la ruta vigente.")
+          return
+        }
         setDetail(d)
         setErr(null)
-        if (isClosedVisitStatus(d.visit?.status)) {
-          try {
-            const wa = await generateVisitWhatsappReport(planId, visitId, {
-              client_name: session.clientName,
-            })
-            if (!cancelled) setReport(wa)
-          } catch {
-            /* reporte opcional */
-          }
-        }
-        try {
-          const prog = await getMyDespachoProgress(planId)
+        setLoadingVisit(false)
+        if (!isClosedVisitStatus(d.visit.status)) return
+        void getMyDespachoProgress(planId).then(prog => {
           if (!cancelled) setProgress(prog.progress || null)
+        }).catch(() => { /* progreso opcional */ })
+        if (!clientName) return
+        setBusy(true)
+        try {
+          const wa = await generateVisitWhatsappReport(planId, visitId, { client_name: clientName })
+          if (!cancelled) setReport(wa)
         } catch {
-          /* progreso opcional */
+          /* La visita ya se cerró. Permitir reintentar solo el reporte. */
+        } finally {
+          if (!cancelled) setBusy(false)
         }
       } catch (e) {
         if (cancelled) return
@@ -106,8 +115,9 @@ function ResultadoInner() {
     return () => {
       cancelled = true
     }
-  }, [planId, visitId, customerKey, session.clientName])
+  }, [planId, visitId, customerKey, session.loading, session.visitDetail, clientName])
 
+  const reportMismatch = report && !reportMatchesClient(report.report_text, clientName)
   const visit: DeliveryVisit | null = detail?.visit || null
   const sales = useMemo(() => (detail?.documents || []).filter(isSalesDocument), [detail])
   const summary = useMemo(() => {
@@ -168,6 +178,15 @@ function ResultadoInner() {
     )
   }
 
+  if (!visit) {
+    return (
+      <div className="stack-gap">
+        <div className="banner banner-error">{err || "No se pudo consultar esta visita."}</div>
+        <Link href={clientsHref} className="btn btn-secondary">Volver a clientes</Link>
+      </div>
+    )
+  }
+
   return (
     <div className="stack-gap">
       <div className="card" style={{ textAlign: "center", paddingTop: 22 }}>
@@ -180,35 +199,27 @@ function ResultadoInner() {
         <h2 style={{ margin: "12px 0 4px", fontSize: "1.25rem" }}>
           {closed ? "Visita registrada" : "Estado de visita"}
         </h2>
-        <p style={{ margin: "0 0 10px", fontWeight: 650 }}>{session.clientName}</p>
+        <p style={{ margin: "0 0 10px", fontWeight: 650 }}>{clientName || "Nombre no disponible"}</p>
         <div className="ficha-summary" style={{ justifyContent: "center" }}>
           <span className={`sem-pill ${sem.cssClass}`}>{sem.labelEs}</span>
           <span className="pill">Visita #{visitId}</span>
           {review === "verified" ? (
             <span className="pill pill-ok">Validación: verificada</span>
           ) : review === "pending_review" ? (
-            <span className="pill pill-warn">⚠️ GPS pendiente de validación</span>
+            <span className="pill pill-warn">{status === "partial" ? "Diferencias pendientes de revisión" : validationLabelEs(review)}</span>
           ) : review ? (
             <span className="pill">{String(review)}</span>
           ) : null}
         </div>
       </div>
 
-      {closed ? (
+      {closed && summary.compactLines.length > 0 ? (
         <div className="card">
           <ul className="result-summary-list">
             {summary.compactLines.map((line, i) => (
               <li key={`sum-${i}`}>{line}</li>
             ))}
           </ul>
-          {sales.map((d, i) => (
-            <div key={`doc-${i}`} className="meta-row" style={{ marginTop: 6 }}>
-              <span className="muted">
-                {salesDocumentLabel(d)}
-              </span>
-              <span>{moneyCLP(salesDocumentTotal(d))}</span>
-            </div>
-          ))}
         </div>
       ) : null}
 
@@ -230,20 +241,30 @@ function ResultadoInner() {
         )
       ) : null}
 
-      {closed ? (
+      {closed && reportMismatch && (
+        <div className="banner banner-info">
+          La visita quedó registrada. El nombre del reporte no coincide con la ficha. Vuelve a generar el reporte.
+        </div>
+      )}
+      {closed && !clientName ? (
+        <div className="banner banner-info">
+          Falta confirmar el nombre del cliente para compartir el reporte.
+          <button type="button" className="btn btn-secondary" onClick={session.reload}>Volver a consultar</button>
+        </div>
+      ) : closed ? (
         <WhatsappSharePanel
-          reportText={report?.report_text || null}
+          reportText={reportMismatch ? null : report?.report_text || null}
           share={report?.share}
           header={report?.header}
           busy={busy}
-          generateLabel="Generar reporte"
+          generateLabel={busy ? "Preparando reporte…" : "Generar reporte"}
           onGenerate={async () => {
-            if (!visitId) return
+            if (!visitId || !clientName) return
             setBusy(true)
             setErr(null)
             try {
               const res = await generateVisitWhatsappReport(planId, visitId, {
-                client_name: session.clientName,
+                client_name: clientName,
               })
               setReport(res)
             } catch (e) {
@@ -292,10 +313,17 @@ function ResultadoInner() {
   )
 }
 
+function ResultadoVisita() {
+  const { planId, customerKey } = useDeliveryParams()
+  const visitId = useSearchParams().get("visitId")
+  // Aislar respuestas tardías de otra parada al cambiar de visita sin recargar.
+  return <ResultadoInner key={JSON.stringify([planId, customerKey, visitId])} />
+}
+
 export default function EntregaResultadoPage() {
   return (
     <Suspense fallback={<div className="empty">Cargando resultado…</div>}>
-      <ResultadoInner />
+      <ResultadoVisita />
     </Suspense>
   )
 }

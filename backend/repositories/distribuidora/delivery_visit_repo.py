@@ -121,13 +121,15 @@ def get_active_visit(
 def get_latest_visit(
     cur, *, plan_id: int, customer_key: str
 ) -> dict[str, Any] | None:
-    """Última visita del cliente en el plan (cualquier estado). Solo lectura."""
+    """Última visita operativa. La recuperación móvil también usa este campo."""
+    void_sql = _not_admin_voided_sql(cur)
     cur.execute(
-        """
+        f"""
         SELECT *
         FROM distribuidora.delivery_visits
         WHERE dispatch_plan_id = %s
           AND customer_key = %s
+          {void_sql}
         ORDER BY id DESC
         LIMIT 1
         """,
@@ -486,9 +488,21 @@ def update_document_result_status(
 def list_document_results(cur, visit_id: int) -> list[dict[str, Any]]:
     cur.execute(
         """
-        SELECT * FROM distribuidora.delivery_document_results
-        WHERE visit_id = %s
-        ORDER BY id
+        SELECT d.*, (
+            d.result_status = 'partial'
+            AND EXISTS (
+                SELECT 1 FROM distribuidora.delivery_visit_events e
+                WHERE e.visit_id = d.visit_id AND e.action = 'document_partial_reported'
+                  AND e.payload->>'document_result_id' = d.id::text
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM distribuidora.delivery_line_results l
+                WHERE l.document_result_id = d.id
+            )
+        ) AS quantity_review_pending
+        FROM distribuidora.delivery_document_results d
+        WHERE d.visit_id = %s
+        ORDER BY d.id
         """,
         (int(visit_id),),
     )
@@ -646,47 +660,24 @@ def get_conformity(cur, visit_id: int) -> dict[str, Any] | None:
 def list_recent_visits(
     cur, *, limit: int = 100, company_id: int | None = None
 ) -> list[dict[str, Any]]:
-    if company_id is not None:
-        cur.execute(
-            """
-            SELECT v.*,
-                   (
-                     SELECT COALESCE(SUM(c.declared_amount), 0)
-                     FROM distribuidora.delivery_collections c
-                     WHERE c.visit_id = v.id
-                   ) AS declared_collected,
-                   (
-                     SELECT COALESCE(SUM(c.pending_balance), 0)
-                     FROM distribuidora.delivery_collections c
-                     WHERE c.visit_id = v.id
-                   ) AS pending_balance_sum
-            FROM distribuidora.delivery_visits v
-            WHERE v.company_id = %s
-            ORDER BY v.started_at DESC, v.id DESC
-            LIMIT %s
-            """,
-            (int(company_id), int(limit)),
-        )
-    else:
-        cur.execute(
-            """
-            SELECT v.*,
-                   (
-                     SELECT COALESCE(SUM(c.declared_amount), 0)
-                     FROM distribuidora.delivery_collections c
-                     WHERE c.visit_id = v.id
-                   ) AS declared_collected,
-                   (
-                     SELECT COALESCE(SUM(c.pending_balance), 0)
-                     FROM distribuidora.delivery_collections c
-                     WHERE c.visit_id = v.id
-                   ) AS pending_balance_sum
-            FROM distribuidora.delivery_visits v
-            ORDER BY v.started_at DESC, v.id DESC
-            LIMIT %s
-            """,
-            (int(limit),),
-        )
+    void_sql = _not_admin_voided_sql(cur)
+    cur.execute(
+        f"""
+        SELECT v.*,
+               (SELECT COALESCE(SUM(c.declared_amount), 0)
+                  FROM distribuidora.delivery_collections c
+                 WHERE c.visit_id = v.id) AS declared_collected,
+               (SELECT COALESCE(SUM(c.pending_balance), 0)
+                  FROM distribuidora.delivery_collections c
+                 WHERE c.visit_id = v.id) AS pending_balance_sum
+        FROM distribuidora.delivery_visits v
+        WHERE (%s::integer IS NULL OR v.company_id = %s)
+          {void_sql}
+        ORDER BY v.started_at DESC, v.id DESC
+        LIMIT %s
+        """,
+        (company_id, company_id, int(limit)),
+    )
     rows = cur.fetchall() or []
     return [_row(cur, r) for r in rows]
 
