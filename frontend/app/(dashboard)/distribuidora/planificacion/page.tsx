@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { dispatchMetrics, dispatchOrders, OrsUnavailableError, orsConfirmationMode } from "@/lib/ors-confirmation"
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import { Loader2, RefreshCw, Trash2 } from "lucide-react"
@@ -138,7 +139,10 @@ export default function PlanificacionDespachoPage() {
     null,
   )
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{
+    camion: string; sessionId: string | null; message: string; unavailable: boolean
+  } | null>(null)
+  const error = failure?.message
   const [selectedVisitId, setSelectedVisitId] = useState<number | null>(null)
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null)
   const [planSessionId, setPlanSessionId] = useState<string | null>(null)
@@ -207,22 +211,14 @@ export default function PlanificacionDespachoPage() {
       crewMap: Map<string, CrewCounts>,
       dieselPricePerLiter?: number | null,
     ) => {
-      if (!camion || list.length === 0) {
-        setOrsPayload(null)
-        setLoading(false)
-        return
-      }
       const truckOrders = list.filter((o) => o.camion === camion)
-      if (truckOrders.length === 0) {
-        setOrsPayload(null)
-        setLoading(false)
-        return
-      }
       const { routable: routableOrders } = splitOrdersByGeo(truckOrders)
-      if (routableOrders.length === 0) {
+      if (!camion || routableOrders.length === 0) {
+        orsAbortRef.current?.abort()
+        orsInFlightKeyRef.current = null
         setOrsPayload(null)
         setLoading(false)
-        setError(null)
+        setFailure(null)
         return
       }
 
@@ -249,7 +245,7 @@ export default function PlanificacionDespachoPage() {
       orsInFlightKeyRef.current = routeKey
 
       setLoading(true)
-      setError(null)
+      setFailure(null)
       if (orsSuccessKeyRef.current !== routeKey) setOrsPayload(null)
       logFrontendPlanDebug("ors-routes", {
         camion,
@@ -288,7 +284,7 @@ export default function PlanificacionDespachoPage() {
           calculated.duration_min <= 0 ||
           !calculated.geometry?.coordinates?.length
         ) {
-          throw new Error("La ruta calculada no contiene kilómetros, tiempo o geometría válidos.")
+          throw new OrsUnavailableError("La ruta calculada no contiene kilómetros, tiempo o geometría válidos.")
         }
         orsSuccessKeyRef.current = routeKey
         setOrsPayload(res)
@@ -299,12 +295,13 @@ export default function PlanificacionDespachoPage() {
         setCrewByCamion(crewMapFromOrders(list, crewMap))
       } catch (e: unknown) {
         if (ac.signal.aborted) return
-        setError(e instanceof Error ? e.message : "Error ORS")
-        // Solo conservar un cálculo anterior si los inputs son idénticos.
-        // Aun así, bloquear confirmación hasta un cálculo sin error.
-        if (orsSuccessKeyRef.current !== routeKey) setOrsPayload(null)
+        setFailure({
+          camion, sessionId, unavailable: e instanceof OrsUnavailableError,
+          message: e instanceof Error ? e.message : "Error ORS",
+        })
+        setOrsPayload(null)
       } finally {
-        if (orsInFlightKeyRef.current === routeKey) {
+        if (orsAbortRef.current === ac) {
           orsInFlightKeyRef.current = null
         }
         if (!ac.signal.aborted) setLoading(false)
@@ -653,6 +650,11 @@ export default function PlanificacionDespachoPage() {
   const draft = activeTruckId ? dispatchByTruck[activeTruckId] ?? blankDispatch : blankDispatch
   const driverId = confirmedDriverId(draft, driverList.drivers)
 
+  const confirmationMode = orsConfirmationMode({
+    loading, hasStops: routableForTruck.length > 0, hasRoute: !!activeRoute,
+    failure, camion: selectedCamion, sessionId: planSessionId,
+  })
+
   function changeDispatch(value: DispatchDraft) {
     if (!activeTruckId || activePlan || confirming) return
     const next = { ...dispatchByTruck, [activeTruckId]: value }
@@ -735,45 +737,12 @@ export default function PlanificacionDespachoPage() {
     if (!truckId || truckOrders.some((o) => o.truck_id !== truckId)) {
       throw new Error("Revisa los camiones en Pre-despacho. Hay datos del vehículo que no coinciden.")
     }
-    const { routable, pendingGeoref } = splitOrdersByGeo(truckOrders)
-    if (routable.length > 0 && (loading || error || !activeRoute)) {
-      throw new Error("Primero debe calcular correctamente la ruta ORS antes de confirmar.")
+    if (confirmationMode === "blocked") {
+      throw new Error("Revisa el cálculo de la ruta antes de confirmar.")
     }
+    const manual = confirmationMode === "manual"
     const crew = crewByCamion.get(selectedCamion) ?? { driverCount: 1, assistantCount: 0 }
-    const bd = activeRoute?.cost_breakdown
-    const maxRoutedStop = routable.reduce(
-      (m, o) => Math.max(m, o.stop_index ?? 0),
-      0,
-    )
-    const planOrders = [
-      ...routable.map((o) => ({
-        oc_document_id: o.document_id,
-        oc_number: o.oc ?? null,
-        route_order: o.stop_index,
-        client_id: o.client_id ?? null,
-        client_name: o.nombre_fantasia ?? null,
-        city: o.municipality ?? null,
-        address: o.direccion ?? null,
-        oc_total_amount: o.total_amount ?? null,
-        lat: o.lat ?? null,
-        lng: o.lng ?? null,
-      })),
-      ...pendingGeoref.map((o, i) => ({
-        oc_document_id: o.document_id,
-        oc_number: o.oc ?? null,
-        route_order: maxRoutedStop + i + 1,
-        client_id: o.client_id ?? null,
-        client_name: o.nombre_fantasia ?? null,
-        city: o.municipality ?? null,
-        address: o.direccion ?? null,
-        oc_total_amount: o.total_amount ?? null,
-        lat: null,
-        lng: null,
-      })),
-    ]
     const extrasClp = operationalCosts.per_diem_clp + operationalCosts.other_clp
-    const fuelClp = activeRoute?.fuel_cost_clp ?? 0
-    const crewClp = activeRoute?.crew_cost_clp ?? 0
     const body = {
       plan_session_id: planSessionId,
       driver_user_id: driverId,
@@ -783,27 +752,24 @@ export default function PlanificacionDespachoPage() {
       planning_name: planningName.trim() || selectedCamion,
       driver_count: crew.driverCount,
       assistant_count: crew.assistantCount,
-      driver_cost_clp: activeRoute?.driver_cost_clp ?? 0,
-      assistant_cost_clp: activeRoute?.assistant_cost_clp ?? 0,
       diesel_price_per_liter:
         operationalCosts.diesel_clp_per_liter ??
         orsPayload?.diesel_price_per_liter ??
         1500,
-      km_total: activeRoute?.distance_km ?? 0,
-      duration_min: activeRoute?.duration_min ?? 0,
-      liters_estimated: activeRoute?.liters_estimated ?? 0,
-      fuel_cost_clp: fuelClp,
       ferry_cost_clp: operationalCosts.ferry_clp,
-      toll_cost_clp: bd?.toll_clp ?? 0,
       extras_cost_clp: extrasClp,
-      crew_cost_clp: crewClp,
-      total_route_cost_clp:
-        fuelClp +
-        crewClp +
-        operationalCosts.ferry_clp +
-        extrasClp,
-      route_geometry: activeRoute?.geometry ?? null,
-      orders: planOrders,
+      ...dispatchMetrics(manual ? null : activeRoute, operationalCosts.ferry_clp + extrasClp),
+      orders: dispatchOrders(truckOrders, manual),
+    }
+    if (manual) {
+      const driver = driverList.drivers.find((d) => d.user_id === driverId)?.display_name
+      const date = draft.planningDate.split("-").reverse().join("/")
+      const accepted = window.confirm(
+        `¿Confirmar ${selectedCamion} sin ORS?\n` +
+        `${driver} · ${date} · ${truckOrders.length} OC (${pendingGeorefForTruck.length} sin GPS).\n` +
+        "Se conservará el orden de carga, sin optimizar el recorrido ni calcular kilómetros, tiempo o costo total.",
+      )
+      if (!accepted) return ""
     }
     setConfirming(true)
     try {
@@ -953,8 +919,13 @@ export default function PlanificacionDespachoPage() {
 
       {error ? (
         <Alert variant="destructive" className="mx-4 mt-2 shrink-0 md:mx-5">
-          <AlertTitle>Error ORS</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
+          <AlertTitle>Ruta sin calcular</AlertTitle>
+          <AlertDescription>
+            {error}
+            {confirmationMode === "manual" && !activePlan
+              ? " Puedes reintentar o usar «Confirmar sin ORS» en Cierre del camión."
+              : null}
+          </AlertDescription>
         </Alert>
       ) : null}
 
@@ -970,6 +941,7 @@ export default function PlanificacionDespachoPage() {
           trucks={truckSidebarRows}
           selectedCamion={selectedCamion}
           onSelect={(c) => {
+            if (crewDebounceRef.current) clearTimeout(crewDebounceRef.current)
             setSelectedCamion(c)
             setSelectedClientId(null)
             void fetchRoutes(
@@ -1064,12 +1036,9 @@ export default function PlanificacionDespachoPage() {
             canConfirm={
               !!driverId && validDispatchDate(draft.planningDate) &&
               plansState === "ready" && !confirming &&
-              !loading &&
-              !error &&
-              !activePlan &&
-              ordersForTruck.length > 0 &&
-              (routableForTruck.length === 0 || !!activeRoute)
+              !activePlan && ordersForTruck.length > 0 && confirmationMode !== "blocked"
             }
+            withoutOrs={confirmationMode === "manual"}
             defaultPlanningName={selectedCamion ?? ""}
             onConfirm={handleConfirmPlan}
             onPlanUpdated={() => {

@@ -205,9 +205,11 @@ export function DispatchPlanLoadSummaryBlock({ dashboard, className }: Props) {
           {costs.ors_metrics_calculated === false ||
           ls.ors_metrics_calculated === false ||
           costs.route_total_clp == null ? (
-            <p className="text-xs text-muted-foreground">
-              {costs.note || "Métricas ORS no disponibles (no son costos reales en 0)."}
-            </p>
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <p>{costs.note || "Ruta sin calcular. Costo total no disponible."}</p>
+              {!!costs.ferry_clp && <p>Ferry registrado: {formatClp(costs.ferry_clp)}</p>}
+              {!!costs.extras_clp && <p>Viáticos y otros gastos: {formatClp(costs.extras_clp)}</p>}
+            </div>
           ) : (
             <ul className="space-y-1 text-xs tabular-nums">
               <li>Combustible: {formatClp(costs.fuel_clp ?? 0)}</li>

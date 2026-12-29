@@ -157,6 +157,60 @@ def test_ors_visible_to_selected_driver_before_picking(db, monkeypatch):
     assert [p["id"] for p in second["same_day_conflicts"]] == [plan["id"]]
 
 
+def test_ors_without_route_keeps_all_orders_driver_and_manual_costs(db, monkeypatch):
+    picking_attempts = []
+    monkeypatch.setattr(plans, "_try_auto_generate_picking_snapshot", picking_attempts.append)
+    with closing(db()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO distribuidora.documents
+            SELECT n, 4100+n, 0, 3, 1, 33 FROM generate_series(903, 923) AS n
+        """)
+    orders = [
+        {
+            "oc_document_id": 924 - i, "route_order": i, "client_id": 200 + i,
+            "lat": -42.1 if i <= 19 else None, "lng": -73.5 if i <= 19 else None,
+        }
+        for i in range(1, 24)
+    ]
+    body = api.ConfirmDispatchPlanBody(
+        plan_session_id="sesion-sin-ors", truck_id=2, route_name="Sur",
+        planning_date=date(2026, 12, 23), driver_user_id=10, assistant_count=2,
+        diesel_price_per_liter=1600, ferry_cost_clp=4000, extras_cost_clp=1500,
+        ors_metrics_calculated=False, km_total=None, duration_min=None,
+        liters_estimated=None, route_geometry=None, orders=orders,
+    )
+    actor = {"id": 5, "role": "gerencia"}
+    plan = api.confirm_plan(body, _ops=actor)["plan"]
+    assert plan["planning_origin"] == "ors"
+    assert plan["ors_metrics_calculated"] is False
+    assert picking_attempts == [plan["id"]]
+    visible, = drivers.list_plans_for_driver_user(10)
+    assert visible["id"] == plan["id"] and visible["order_count"] == 23
+    assert visible["planning_date"] == date(2026, 12, 23)
+    with closing(db()) as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT km_total, duration_min, liters_estimated, route_geometry,
+                   fuel_cost_clp, total_route_cost_clp, ferry_cost_clp, extras_cost_clp,
+                   assistant_count, peonetas_recorded
+            FROM distribuidora.dispatch_plan WHERE id = %s
+        """, (plan["id"],))
+        assert cur.fetchone() == (None, None, None, None, 0, 0, 4000, 1500, 2, True)
+        cur.execute("""
+            SELECT oc_document_id, route_order, lat, lng FROM distribuidora.dispatch_plan_orders
+            WHERE dispatch_plan_id = %s ORDER BY route_order
+        """, (plan["id"],))
+        assert cur.fetchall() == [
+            (o["oc_document_id"], o["route_order"], o["lat"], o["lng"]) for o in orders
+        ]
+    with pytest.raises(HTTPException) as duplicate:
+        api.confirm_plan(body, _ops=actor)
+    assert duplicate.value.status_code == 409
+    restored, = plans.list_session_plans("sesion-sin-ors")
+    assert restored["id"] == plan["id"] and restored["order_count"] == 23
+    assert restored["planning_origin"] == "ors" and restored["ors_metrics_calculated"] is False
+    assert picking_attempts == [plan["id"]]
+
+
 @pytest.mark.parametrize("reported, expected", [(None, (0, False)), (0, (0, True)), (2, (2, True))])
 def test_ors_distinguishes_explicit_zero_from_missing_before_picking(db, monkeypatch, reported, expected):
     visible = []
