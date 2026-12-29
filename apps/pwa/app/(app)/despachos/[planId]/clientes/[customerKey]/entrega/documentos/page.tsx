@@ -14,6 +14,8 @@ import {
   deliveryProgress,
   docKeyFromDocument,
   moneyCLP,
+  salesDocumentLabel,
+  salesDocumentTotal,
 } from "@/lib/delivery-flow"
 import {
   commercialProductLabel,
@@ -106,7 +108,7 @@ export default function EntregaDocumentosPage() {
   async function confirmFull(doc: DriverDocument) {
     if (saving.current || busy) return
     if (!window.confirm(
-      `¿Confirma entrega COMPLETA de ${doc.document_type || "Doc"} ${doc.document_number}?\nSe registrarán todas las cantidades del pedido.`,
+      `¿Confirma entrega COMPLETA de ${salesDocumentLabel(doc)}?\nSe registrarán todas las cantidades del pedido.`,
     )) return
     await saveDocument(doc, { mode: "full", notes: "Confirmación masiva modo simple" })
   }
@@ -165,7 +167,7 @@ export default function EntregaDocumentosPage() {
       .join("\n")
     if (
       !window.confirm(
-        `¿Registrar entrega PARCIAL de ${doc.document_type || "Doc"} ${doc.document_number}?\n${summary}\n\nEl resto se registrará como entregado completo.`,
+        `¿Registrar entrega PARCIAL de ${salesDocumentLabel(doc)}?\n${summary}\n\nEl resto se registrará como entregado completo.`,
       )
     ) {
       return
@@ -181,7 +183,7 @@ export default function EntregaDocumentosPage() {
   async function confirmNone(doc: DriverDocument) {
     if (saving.current || busy) return
     if (!window.confirm(
-      `¿Marcar ${doc.document_type || "Doc"} ${doc.document_number} como NO ENTREGADO?\nPara rechazo con foto usa Incidencia.`,
+      `¿Marcar ${salesDocumentLabel(doc)} como NO ENTREGADO?\nPara rechazo con foto usa Incidencia.`,
     )) return
     await saveDocument(doc, { mode: "none", notes: "No entregado (modo simple)" })
   }
@@ -218,7 +220,7 @@ export default function EntregaDocumentosPage() {
       <div className="stack-gap">
         <div className="banner banner-info" role="status">
           {!documentsReady
-            ? "Solo consulta. Faltan facturas o productos por verificar. Pide a despacho que revise los documentos."
+            ? "Solo consulta. Falta comprobar documentos, montos o productos. Pide a despacho que revise los documentos."
             : "No pudimos verificar el último registro. Actualiza antes de volver a confirmar."}
         </div>
         <button
@@ -256,8 +258,8 @@ export default function EntregaDocumentosPage() {
               : allSaved && !canPay
                 ? "Sin entrega. Elige Incidencia para indicar el motivo."
                 : perDoc.length === 1
-                  ? (nextDoc ? `Confirma el folio ${nextDoc.document_number} para continuar` : "Documento confirmado")
-                  : `${doneCount} de ${perDoc.length} confirmados${nextDoc ? " · Falta folio " + nextDoc.document_number : ""}`}
+                  ? (nextDoc ? `Confirma ${salesDocumentLabel(nextDoc)} para continuar` : "Documento confirmado")
+                  : `${doneCount} de ${perDoc.length} confirmados${nextDoc ? " · Falta " + salesDocumentLabel(nextDoc) : ""}`}
           </div>
           {gateErr ? <div className="banner banner-error" role="alert">{gateErr}</div> : null}
           <div className="btn-row">
@@ -330,12 +332,12 @@ export default function EntregaDocumentosPage() {
               <div className="doc-card-top">
                 <h3 style={{ fontSize: "1rem", margin: 0 }}>
                   {perDoc.length > 1 ? `${index + 1}/${perDoc.length} · ` : ""}
-                  {doc.document_type || "Documento"} {doc.document_number ?? "—"}
+                  {salesDocumentLabel(doc)}
                 </h3>
                 <span className={`pill${prog.ok ? " pill-ok" : ""}`}>{prog.label}</span>
               </div>
               <div className="muted" style={{ fontSize: "0.85rem", marginTop: 6 }}>
-                {moneyCLP(doc.document_total)} · {(doc.products || []).length} producto(s)
+                Total final <strong>{moneyCLP(salesDocumentTotal(doc))}</strong> · {(doc.products || []).length} producto(s)
               </div>
 
               {mode === "simple" && prog.registrable ? (
@@ -439,7 +441,7 @@ export default function EntregaDocumentosPage() {
 
                   {partialKey === key ? (
                     <div className="card" style={{ marginTop: 10 }}>
-                      <strong>Entrega parcial · Folio {doc.document_number}</strong>
+                      <strong>Entrega parcial · {salesDocumentLabel(doc)}</strong>
                       <p style={{ marginTop: 6, fontSize: "0.85rem" }}>
                         Marca solo los faltantes físicos e indica cuántas unidades
                         entregaste. El resto se registra completo. Si el cliente

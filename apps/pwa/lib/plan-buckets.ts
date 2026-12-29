@@ -1,3 +1,5 @@
+import { asAmount } from "./money-display.ts"
+
 /** Agrupa planes por fecha operativa en America/Santiago (sin inventar fechas). */
 
 export type PlanDateBucket = "today" | "upcoming" | "history" | "unknown"
@@ -72,4 +74,23 @@ export function planLoadLabel(plan: {
   if (plan.departure || plan.amounts_basis === "document_total_with_tax" ||
       (plan.document_count ?? 0) < 1) return "Picking pendiente"
   return plan.amounts_basis === "picking_document_total_with_tax" ? "Monto del picking" : "Documentos"
+}
+
+type DocumentSummary = {
+  document_count?: number | null
+  amount_total?: number | string | null
+}
+
+/** El mapa recibe montos agrupados de documentos del picking. */
+export function mapDocumentAmount(summary: DocumentSummary) {
+  if (!Number.isSafeInteger(summary.document_count) || (summary.document_count ?? 0) <= 0) return null
+  const final = asAmount(summary.amount_total)
+  return final != null && final >= 0 ? final : null
+}
+
+/** Una copia antigua puede incluir montos comerciales sin señalar su origen. */
+export function planDocumentAmount(plan: DocumentSummary & Parameters<typeof planLoadLabel>[0]) {
+  if (plan.amounts_basis !== "picking_document_total_with_tax" ||
+      (plan.departure != null && !plan.departure.version)) return null
+  return mapDocumentAmount(plan)
 }

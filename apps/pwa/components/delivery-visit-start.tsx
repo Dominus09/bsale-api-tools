@@ -175,7 +175,7 @@ export function DeliveryVisitStart(props: Props) {
 
       {!documentsReady && !recovery.canViewClosedResult ? (
         <div className="banner banner-info" role="status">
-          Solo consulta. Faltan facturas o productos por verificar. Puedes ver la
+          Solo consulta. Falta comprobar documentos, montos o productos. Puedes ver la
           ubicación. Pide a despacho que revise los documentos y actualiza la ficha.
         </div>
       ) : null}

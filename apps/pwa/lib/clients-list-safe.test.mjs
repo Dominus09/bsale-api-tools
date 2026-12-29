@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
-  extractNextStaticAssets,
+  clientSalesSummary, driverObservations, extractNextStaticAssets,
   normalizeClientCards,
 } from "./clients-list-safe.ts"
 
@@ -94,11 +94,12 @@ describe("recorrido del chofer", () => {
     assert.equal(routeRecords([ack, operation], "x", 4, "2026-01-01").get("a").status, "pending")
   })
 
-  it("busca sin red por OC, folio y texto sin tildes, incluso con descargas antiguas", () => {
-    const { items } = normalizeClientCards([{...a, city: "Chiloé", document_numbers:[111,"111", null],
+  it("busca sin red solo por folio de venta y texto sin tildes, incluso con descargas antiguas", () => {
+    const { items } = normalizeClientCards([{...a, city: "Chiloé", document_count:1, document_numbers:[111,"111", null],
       oc_numbers:["0021", null, {}]}, b])
     assert.deepEqual(items[0].document_numbers, ["111"])
-    for (const q of ["111", "0021", " CHILOE "]) assert.equal(matchesStop(items[0], q), true)
+    for (const q of ["111", " CHILOE "]) assert.equal(matchesStop(items[0], q), true)
+    assert.equal(matchesStop(items[0], "0021"), false)
     assert.equal(matchesStop(items[1], "0021"), false)
   })
 
@@ -115,7 +116,7 @@ import { destinationLink, stopNames } from "./driver-route.ts"
 
 describe("ubicar al cliente", () => {
   const local = { client_name: "Empresa de prueba", fantasy_name: "Café del Sur", city: "Quellón",
-    address: "Calle de prueba 87", document_numbers: ["874"], oc_numbers: ["986"], customer_key: "demo" }
+    address: "Calle de prueba 87", document_count: 1, document_numbers: ["874"], oc_numbers: ["986"], customer_key: "demo" }
 
   it("distingue el nombre del local de la razón social y evita duplicarla", () => {
     assert.deepEqual(stopNames(local), { title: "Café del Sur", subtitle: "Empresa de prueba" })
@@ -123,10 +124,10 @@ describe("ubicar al cliente", () => {
     assert.equal(stopNames({ ...local, fantasy_name: "0" }).title, local.client_name)
   })
 
-  it("combina palabras en distintos campos y separa la búsqueda de OC y folio", () => {
+  it("combina palabras de local y dirección, sin consultar números de órdenes", () => {
     const [card] = normalizeClientCards([local]).items
-    for (const q of ["cafe  quellon", "87 sur", "folio 874", "OC N° 986"]) assert.ok(matchesStop(card, q))
-    for (const q of ["OC 874", "folio 986", "quellon norte"]) assert.ok(!matchesStop(card, q))
+    for (const q of ["cafe  quellon", "87 sur", "folio 874", "factura 874", "boleta N° 874"]) assert.ok(matchesStop(card, q))
+    for (const q of ["OC 874", "OC N° 986", "986", "folio 986", "quellon norte"]) assert.ok(!matchesStop(card, q))
   })
 
   it("navega por coordenadas del local y solo muestra el punto para Melinka", () => {
@@ -156,5 +157,52 @@ describe("ubicar al cliente", () => {
     for (const raw of ["912345678", "56 9 1234 5678", "+56 (9) 1234-5678"]) {
       assert.equal(callablePhone(raw), "+56912345678")
     }
+  })
+})
+
+describe("documentos de venta del cliente", () => {
+  const item = { customer_key: "local", document_count: 1, document_numbers: [120], amount_total: "3900", oc_numbers: ["990"] }
+  const invoice = { related_document_id: 25, document_type: "Factura", document_number: 120, document_total: 3900, products: [], product_count: 0 }
+  const receipt = { ...invoice, related_document_id: 26, document_type: "Boleta", document_total: 1800 }
+
+  it("sin picking oculta importes y folios internos aunque haya números en la copia", () => {
+    const [row] = normalizeClientCards([item], false).items
+    assert.equal(row.amount_total, null)
+    assert.deepEqual(row.document_numbers, [])
+    assert.equal(matchesStop(row, "120"), false)
+    assert.equal(matchesStop(row, "990"), false)
+    assert.equal(normalizeClientCards([item], true).items[0].amount_total, 3900)
+  })
+
+  it("sin folios válidos o si faltan documentos evita presentar un total parcial", () => {
+    for (const change of [{document_count: 0}, {document_numbers: [null, 0, "OC 990", -1]}, {document_count:2}, {amount_total:-100}]) {
+      assert.equal(normalizeClientCards([{...item, ...change}], true).items[0].amount_total, null)
+    }
+    assert.equal(normalizeClientCards([{...item, amount_total:0}], true).items[0].amount_total, 0)
+  })
+
+  it("muestra dos documentos distintos aun si tienen igual folio y no llegaron las líneas", () => {
+    const { sales, amount } = clientSalesSummary([invoice, receipt], 2)
+    assert.equal(sales.length, 2)
+    assert.deepEqual(sales.map(s => s.amount), [3900,1800])
+    assert.equal(amount, 5700)
+  })
+
+  it("omite la orden, no suma duplicados ni toma un subtotal por el total definitivo", () => {
+    const oc = { ...invoice, related_document_id: null, document_type: "OC", document_number: 990, document_total: 99000 }
+    for (const docs of [[invoice, oc], [invoice, invoice], [invoice], [invoice, {...receipt, document_total: null}]]) {
+      const result = clientSalesSummary(docs, 2)
+      assert.equal(result.amount, null)
+      assert.deepEqual(result.sales.filter(s => s.amount != null), [{doc:invoice, amount:3900}])
+    }
+    assert.deepEqual(clientSalesSummary([oc], 1), { sales: [], amount: null })
+  })
+
+  it("mantiene los avisos de dirección y de cliente junto a las indicaciones de entrega", () => {
+    const msg = driverObservations("El cliente del documento no coincide con la OC. Consulta a despacho. Hay varias direcciones en las OC. Confirma el destino antes de entregar. Portón azul.")
+    assert.match(msg, /otro cliente/)
+    assert.match(msg, /varias direcciones/)
+    assert.match(msg, /Portón azul/)
+    assert.doesNotMatch(msg, /\bOC\b/)
   })
 })

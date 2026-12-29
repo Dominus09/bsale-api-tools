@@ -10,7 +10,7 @@ import {
   saveVisitDocumentLines,
 } from "@/lib/api"
 import { DeliveryStepChrome } from "@/components/delivery-step-chrome"
-import { buildEntregaHref, docKeyFromDocument, moneyCLP } from "@/lib/delivery-flow"
+import { buildEntregaHref, deliveryDocumentReady, docKeyFromDocument, moneyCLP, salesDocumentLabel, salesDocumentTotal } from "@/lib/delivery-flow"
 import {
   commercialProductLabel,
   lineOutcomeEs,
@@ -260,7 +260,7 @@ export default function EntregaDocumentoDetallePage() {
     }
   }
 
-  if (session.loading || !hydrated) return <div className="empty">Cargando…</div>
+  if (session.loading) return <div className="empty">Cargando…</div>
   if (session.error) {
     return <div className="banner banner-error">{session.error}</div>
   }
@@ -278,10 +278,10 @@ export default function EntregaDocumentoDetallePage() {
       </div>
     )
   }
-  if (!doc) {
+  if (!doc || !deliveryDocumentReady(doc)) {
     return (
       <div className="stack-gap">
-        <div className="banner banner-error">Documento no encontrado en la ficha.</div>
+        <div className="banner banner-error">Revisa la boleta o factura y sus productos antes de continuar.</div>
         <Link href={listHref} className="btn btn-ghost">
           Volver a documentos
         </Link>
@@ -289,6 +289,7 @@ export default function EntregaDocumentoDetallePage() {
     )
   }
 
+  if (!hydrated) return <div className="empty">Cargando…</div>
   const registrable = lines.length > 0
   const allDone = progress.pending === 0 && progress.total > 0
 
@@ -296,7 +297,7 @@ export default function EntregaDocumentoDetallePage() {
     <DeliveryStepChrome
       clientName={session.clientName}
       step={1}
-      title={`${doc.document_type || "Doc"} ${doc.document_number ?? ""}`}
+      title={salesDocumentLabel(doc)}
       backHref={listHref}
       footer={
         registrable ? (
@@ -320,10 +321,10 @@ export default function EntregaDocumentoDetallePage() {
     >
       <div className="card" style={{ padding: 12 }}>
         <strong>
-          {doc.document_type || "Documento"} {doc.document_number ?? "—"}
+          {salesDocumentLabel(doc)}
         </strong>
         <div className="muted" style={{ fontSize: "0.85rem", marginTop: 4 }}>
-          {moneyCLP(doc.document_total)} · {progress.total} línea(s)
+          Total final <strong>{moneyCLP(salesDocumentTotal(doc))}</strong> · {progress.total} línea(s)
         </div>
         <div className="line-progress" role="status">
           Registrados {progress.registered} de {progress.total} · Pendientes{" "}

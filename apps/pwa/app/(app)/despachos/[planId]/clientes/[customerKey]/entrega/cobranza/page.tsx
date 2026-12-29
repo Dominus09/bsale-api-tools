@@ -141,7 +141,7 @@ function PaymentEditor({ session, visit, planId, customerKey }: {
         <strong>{nothingDelivered ? "Sin entrega" : ready ? "Revisa antes de seguir" : "¿Cómo pagó el cliente?"}</strong>
         <span role="status">{reviewed} de {cards.length} listos</span>
       </div>
-      {incomplete && <p className="banner banner-info">Confirma los productos de cada folio antes de registrar el pago.</p>}
+      {incomplete && <p className="banner banner-info">Confirma los productos y el total final de cada boleta o factura antes de registrar el pago.</p>}
       {cards.map((card, index) => {
         const open = index === current && !incomplete && !card.locked && !nothingDelivered
         const recorded = card.methods.length > 0
@@ -150,11 +150,10 @@ function PaymentEditor({ session, visit, planId, customerKey }: {
           aria-label={card.label} aria-busy={open && !!saving}>
           <div className={styles.row}>
             <h3>{card.label}</h3>
-            {card.total != null && <span>Total del folio <strong>{moneyCLP(card.total)}</strong></span>}
+            {card.total != null && <span>Total final <strong>{moneyCLP(card.total)}</strong></span>}
           </div>
-          {card.expected && <p className={styles.note}>Previsto en el pedido · {card.expected}</p>}
           {card.status === "partial" && <p className={styles.caution}>
-            Entrega parcial. El total del folio es solo una referencia.
+            Entrega parcial. Verifica el saldo con despacho antes de cobrar.
           </p>}
           {withoutDelivery(card.status) && <p className={styles.caution}>
             {card.mismatch
@@ -197,7 +196,7 @@ function PaymentEditor({ session, visit, planId, customerKey }: {
       {cards.some((card) => card.locked && card.mismatch) &&
         <p role="alert" className="banner banner-error">Consulta con administración por el pago anterior antes de cerrar.</p>}
       {ready && <p className={styles.note} role="status">
-        Formas de pago guardadas. Los montos son de referencia. Administración verifica transferencias y cheques.
+        Formas de pago guardadas. Administración verifica transferencias y cheques.
       </p>}
     </DeliveryStepChrome>
   )

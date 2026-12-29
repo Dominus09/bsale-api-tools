@@ -13,7 +13,6 @@ import {
 import { getSessionUserId } from "@/lib/auth"
 import { moneyCLP } from "@/lib/delivery-flow"
 import { formatDate, statusLabel } from "@/lib/format"
-import { asAmount } from "@/lib/money-display"
 import { isDeviceOffline, readOfflineDespachos } from "@/lib/offline-load"
 import {
   formatSyncedAt,
@@ -27,7 +26,7 @@ import { isOfflineUiReady, loadOfflineBuildInfo } from "@/lib/offline-build"
 import { offlineSyncRuntime } from "@/lib/offline-sync-runtime"
 import { selectProgressProbeCandidates } from "@/lib/offline-priority"
 import styles from "./departure.module.css"
-import { partitionPlansByDate, santiagoTodayYmd, planLoadLabel } from "@/lib/plan-buckets"
+import { partitionPlansByDate, santiagoTodayYmd, planLoadLabel, planDocumentAmount } from "@/lib/plan-buckets"
 import { getActivePlanId, setActivePlanId } from "@/lib/active-plan"
 
 function PlanCard(props: {
@@ -41,7 +40,7 @@ function PlanCard(props: {
   preparing?: boolean
 }) {
   const p = props.plan
-  const amount = asAmount(p.amount_total)
+  const amount = planDocumentAmount(p)
   const loadLabel = planLoadLabel(p)
   const waiting = loadLabel === "Picking pendiente"
   const docs =
@@ -151,9 +150,9 @@ function PlanCard(props: {
         {waiting ? <p className={styles.notes} style={{ paddingLeft: 12 }}>
           <strong>Picking pendiente.</strong> Puedes consultar los clientes. Confirma la carga con bodega antes de registrar entregas.
         </p> : <div className="despacho-amount">
-          <span className="despacho-amount-label">{loadLabel}</span>
+          <span className="despacho-amount-label">Total boletas y facturas</span>
           <div className="despacho-amount-value">
-            {amount != null ? moneyCLP(amount) : "Monto no disponible"}
+            {amount != null ? moneyCLP(amount) : "Total por verificar"}
           </div>
         </div>}
 

@@ -52,12 +52,51 @@ export function visitStatusLabel(status: string | null | undefined): string {
   return VISIT_STATUS_LABELS[status] || status
 }
 
-/** Una OC sola o un detalle ambiguo se pueden consultar, pero no confirmar. */
-export function deliveryDocumentReady(doc: DriverDocument): boolean {
-  const lines = doc.products ?? []
+// Las visitas pueden conservar registros históricos sin datos fiscales.
+// Nunca inferir tipo, folio o importe desde los campos de la orden original.
+type SalesDocument = {
+  related_document_id?: unknown
+  oc_document_id?: unknown
+  document_type?: unknown
+  document_number?: unknown
+  document_total?: unknown
+  relation_source?: unknown
+  is_probable_included?: unknown
+}
+
+function salesDocumentKind(doc: SalesDocument) {
+  const type = String(doc.document_type ?? "").trim().toLowerCase()
+  if (/^boleta(?:\s|$)/.test(type)) return "Boleta"
+  if (/^factura(?:\s|$)/.test(type)) return "Factura"
+  return null
+}
+
+export function isSalesDocument(doc: SalesDocument): boolean {
   return (
     Number.isSafeInteger(doc.related_document_id) && Number(doc.related_document_id) > 0 &&
     Number.isSafeInteger(doc.document_number) && Number(doc.document_number) > 0 &&
+    Number(doc.oc_document_id) !== doc.related_document_id &&
+    doc.relation_source !== "probable_match" && doc.is_probable_included !== true &&
+    salesDocumentKind(doc) != null
+  )
+}
+
+export function salesDocumentLabel(doc: SalesDocument): string {
+  return isSalesDocument(doc)
+    ? `${salesDocumentKind(doc)} ${doc.document_number}` : "Documento por verificar"
+}
+
+export function salesDocumentTotal(doc: SalesDocument): number | null {
+  const n = doc.document_total
+  return isSalesDocument(doc) && typeof n === "number" && Number.isFinite(n) && n >= 0
+    ? n : null
+}
+
+/** Una venta sin líneas inequívocas no se puede confirmar. */
+export function deliveryDocumentReady(doc: DriverDocument): boolean {
+  const lines = doc.products ?? []
+  return (
+    salesDocumentTotal(doc) != null &&
     doc.quantities_registrable !== false &&
     doc.line_identity !== "ambiguous_display_only" && doc.line_identity !== "empty" &&
     lines.length > 0 &&

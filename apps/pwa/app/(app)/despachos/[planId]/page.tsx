@@ -3,7 +3,7 @@
 import { useParams } from "next/navigation"
 import { useEffect, useState } from "react"
 import styles from "../departure.module.css"
-import { planLoadLabel } from "@/lib/plan-buckets"
+import { planLoadLabel, planDocumentAmount } from "@/lib/plan-buckets"
 import { AppLink } from "@/components/app-link"
 import { RouteProgressCard } from "@/components/route-progress-card"
 import {
@@ -17,7 +17,6 @@ import { useRouteRecords } from "@/lib/use-route-records"
 import { getSessionUserId } from "@/lib/auth"
 import { moneyCLP } from "@/lib/delivery-flow"
 import { formatDate, statusLabel } from "@/lib/format"
-import { asAmount } from "@/lib/money-display"
 import { isDeviceOffline, readOfflinePlanFromList } from "@/lib/offline-load"
 import { isLikelyOfflineError } from "@/lib/offline-store"
 
@@ -105,7 +104,7 @@ export default function DespachoDetailPage() {
     return <div className="empty">Cargando resumen…</div>
   }
 
-  const amount = asAmount(plan.amount_total)
+  const amount = planDocumentAmount(plan)
   const docs =
     typeof plan.document_count === "number" ? plan.document_count : null
   const clients =
@@ -134,7 +133,7 @@ export default function DespachoDetailPage() {
         <p className={styles.quick}>
           <strong>{plan.truck_name || "Vehículo por confirmar"}</strong>{plan.truck_plate ? " · " + plan.truck_plate : ""}
           <br />{clients ?? "—"} clientes · {docs ?? "—"} documentos
-          {amount != null && planLoadLabel(plan) !== "Picking pendiente" && " · " + moneyCLP(amount)}
+          {amount != null && <><br />Total boletas y facturas · {moneyCLP(amount)}</>}
         </p>
         <div className={styles.pair}>
           <AppLink href={`/despachos/${planId}/clientes`} className="btn btn-primary">
@@ -146,7 +145,7 @@ export default function DespachoDetailPage() {
             Ver mapa
           </AppLink>
         </div>
-        <p className={styles.tip}>Busca por local, calle, OC o folio. La lista también incluye clientes sin GPS.</p>
+        <p className={styles.tip}>Busca por local, dirección o folio de boleta o factura. La lista incluye clientes sin GPS.</p>
       </div>
 
       {plan.departure && (
@@ -173,7 +172,7 @@ export default function DespachoDetailPage() {
         <ol>
           <li>En <strong>Ver clientes</strong>, abre la ficha y confirma el local y la dirección.</li>
           <li>Cuando llegues, toca <strong>Comenzar entrega</strong>. Revisa cada folio y registra lo recibido.</li>
-          <li>Marca cómo pagaron cada documento. Si quedó por cobrar, elige <strong>Pago pendiente</strong>.</li>
+          <li>Registra cómo pagaron cada boleta o factura. Si quedó por cobrar, elige <strong>Pago pendiente</strong>.</li>
           <li>Revisa el resumen, finaliza y espera la confirmación. Si no hay señal, comprueba los envíos pendientes antes de repetir.</li>
         </ol>
       </details>

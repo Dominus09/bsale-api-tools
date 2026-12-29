@@ -7,6 +7,9 @@ import {
   deliveryProgress,
   docKeyFromDocument,
   moneyCLP,
+  isSalesDocument,
+  salesDocumentLabel,
+  salesDocumentTotal,
 } from "./delivery-flow.ts"
 
 describe("delivery-flow helpers", () => {
@@ -37,6 +40,8 @@ describe("confirmación por factura", () => {
   const doc = {
     related_document_id: 800,
     document_number: 123,
+    document_type: "Factura",
+    document_total: 4200,
     products: [product],
     product_count: 1,
     quantities_registrable: true,
@@ -47,6 +52,31 @@ describe("confirmación por factura", () => {
   const saved2 = { id: 92, related_document_id: 801, result_status: "partial" }
   const line = { document_result_id: 91, source_detail_id: 41 }
   const line2 = { document_result_id: 92, source_detail_id: 41 }
+
+  it("identifica boletas y facturas asociadas sin usar el monto de la orden", () => {
+    const boleta = { ...doc, document_type: "BOLETA ELECTRÓNICA", oc_number: 211, oc_total: 8000 }
+    assert.equal(salesDocumentLabel(boleta), "Boleta 123")
+    assert.equal(salesDocumentTotal(boleta), 4200)
+    assert.equal(salesDocumentLabel({ ...doc, document_type: "factura exenta" }), "Factura 123")
+    assert.equal(salesDocumentTotal({ ...boleta, document_total: 0 }), 0)
+    for (const value of [null, undefined, -2, NaN, Infinity]) {
+      const missing = { ...boleta, document_total: value }
+      assert.equal(salesDocumentTotal(missing), null)
+      assert.equal(deliveryDocumentsReady([missing], 1), false)
+    }
+    for (const change of [
+      { document_type: "OC" }, { document_type: "Orden de compra" }, { document_type: null },
+      { document_type: "Nota de crédito por factura" }, { related_document_id: null },
+      { oc_document_id: doc.related_document_id }, { document_number: 0 },
+      { relation_source: "probable_match" }, { is_probable_included: true },
+    ]) {
+      const row = { ...boleta, ...change }
+      assert.equal(isSalesDocument(row), false)
+      assert.equal(salesDocumentLabel(row), "Documento por verificar")
+      assert.equal(salesDocumentTotal(row), null)
+      assert.equal(deliveryDocumentsReady([row], 1), false)
+    }
+  })
 
   it("rechaza clientes sin documentos, con documentos faltantes o repetidos", () => {
     assert.equal(deliveryDocumentsReady([], 0), false)

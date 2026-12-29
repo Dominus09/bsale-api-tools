@@ -12,7 +12,7 @@ import {
 import { withoutDelivery } from "@/lib/delivery-collection"
 import { docStatusLabel, paymentMethodLabel } from "@/lib/delivery-labels"
 import { resolveSemaphore } from "@/lib/semaphore"
-import { buildEntregaHref, moneyCLP } from "@/lib/delivery-flow"
+import { buildEntregaHref, isSalesDocument, moneyCLP, salesDocumentLabel, salesDocumentTotal } from "@/lib/delivery-flow"
 import {
   isClosedVisitStatus,
   navigateToResultado,
@@ -63,7 +63,7 @@ export default function EntregaCierrePage() {
   const { blockReason, sem } = useMemo(() => {
     let totalAmt = 0
     for (const d of docs) {
-      const tot = typeof d.document_total === "number" ? d.document_total : 0
+      const tot = salesDocumentTotal(d) ?? 0
       totalAmt += tot
     }
     const summary = summarizeCollections(cols, totalAmt)
@@ -90,6 +90,10 @@ export default function EntregaCierrePage() {
       block = "Si no entregaste ningún producto, vuelve a Pago y registra la incidencia."
     }
 
+    if (docs.some(d => !isSalesDocument(d) ||
+      (!withoutDelivery(d.result_status) && salesDocumentTotal(d) == null))) {
+      block = "Falta verificar una boleta o factura y su total. Consulta a despacho antes de cerrar."
+    }
     if (!docs.length || !lines.length) {
       block = "Vuelve a documentos y verifica los productos antes de cerrar."
     }
@@ -99,7 +103,7 @@ export default function EntregaCierrePage() {
       resultReason: null,
     })
     return { blockReason: block, sem: semaphore }
-  }, [docs, cols, allCols, status])
+  }, [docs, cols, allCols, lines.length, status])
 
   async function onFinalize() {
     if (finalizeLock.current || busy) return
@@ -248,9 +252,9 @@ export default function EntregaCierrePage() {
           const methods = cols.filter((col) => Number(col.document_result_id) === Number(doc.id) && col.method)
             .map((col) => paymentMethodLabel(col.method))
           return <div key={String(doc.id)} style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
-            <strong>{String(doc.document_type || "Folio")} {String(doc.document_number ?? "—")}</strong>
+            <strong>{salesDocumentLabel(doc)}</strong>
             <p className="muted" style={{ margin: "4px 0", fontSize: ".84rem" }}>
-              {docStatusLabel(String(doc.result_status || ""))} · Total del folio {moneyCLP(typeof doc.document_total === "number" ? doc.document_total : null)}
+              {docStatusLabel(String(doc.result_status || ""))} · Total final {moneyCLP(salesDocumentTotal(doc))}
             </p>
             <strong style={{ fontSize: ".91rem" }}>
               {methods.join(" · ") || (withoutDelivery(doc.result_status) ? "No requiere pago" : "Pago sin registrar")}
