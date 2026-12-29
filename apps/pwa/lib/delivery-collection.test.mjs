@@ -57,23 +57,36 @@ describe("delivery-collection mixed payments (legado)", () => {
 
 describe("Cobranza por folio", () => {
   const docs = [
-    { related_document_id: 42, document_number: 15, document_total: 3, payment_method: "Cheque" },
-    { related_document_id: 43, document_number: 16, document_total: 4 },
+    { related_document_id: 42, document_type: "Factura", document_number: 15, document_total: 3, payment_method: "Cheque" },
+    { related_document_id: 43, document_type: "Boleta", document_number: 16, document_total: 4 },
   ]
   const results = [
     { id: 16, related_document_id: 43, result_status: "partial" },
     { id: 15, related_document_id: 42, result_status: "full" },
   ]
 
-  it("el medio previsto no se considera un pago ni se copia al segundo folio", () => {
+  it("identifica los dos tipos de folio sin sugerir ni copiar un pago desde la orden", () => {
     const [first, next] = paymentCards(docs, results, [], new Map())
-    assert.equal(first.expected, "Cheque")
+    assert.equal("expected" in first, false)
+    assert.equal(first.label, "Factura 15")
+    assert.equal(next.label, "Boleta 16")
     assert.equal(first.done, false)
     assert.equal(next.done, false)
     const saved = paymentCards(docs, results, [{ document_result_id: 15, method: "check_declared" }], new Map([[16, "pending"]]))
     assert.deepEqual(saved.map((d) => d.methods), [["check_declared"], ["pending"]])
     assert.deepEqual(saved.map((d) => d.done), [true, true])
     assert.deepEqual(saved.map((d) => d.total), [3, 4])
+  })
+
+  it("no autoriza cobros sobre una orden o una venta sin monto final", () => {
+    for (const invalid of [
+      { document_type: "OC" }, { document_total: null, oc_total: 5000 }, { relation_source: "probable_match" },
+    ]) {
+      const [card] = paymentCards([{ ...docs[0], ...invalid }], [results[1]], [], new Map())
+      assert.equal(card.total, null)
+      assert.equal(card.done, false)
+      assert.equal(card.resultId, null)
+    }
   })
 
   it("no exige pago por folios sin entrega ni omite un pago anterior contradictorio", () => {

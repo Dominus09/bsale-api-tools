@@ -16,7 +16,7 @@ import { DeliveryShortages } from "@/components/delivery-shortages"
 import { useRouteRecords } from "@/lib/use-route-records"
 import { RouteProgressCard } from "@/components/route-progress-card"
 import { WhatsappSharePanel } from "@/components/whatsapp-share-panel"
-import { buildEntregaHref, moneyCLP } from "@/lib/delivery-flow"
+import { buildEntregaHref, isSalesDocument, moneyCLP, salesDocumentLabel, salesDocumentTotal } from "@/lib/delivery-flow"
 import { isClosedVisitStatus } from "@/lib/finalize-visit-nav"
 import { buildResultadoSummary } from "@/lib/resultado-summary"
 import { resolveVisitRecovery } from "@/lib/visit-recovery"
@@ -109,16 +109,17 @@ function ResultadoInner() {
   }, [planId, visitId, customerKey, session.clientName])
 
   const visit: DeliveryVisit | null = detail?.visit || null
+  const sales = useMemo(() => (detail?.documents || []).filter(isSalesDocument), [detail])
   const summary = useMemo(() => {
     const v = detail?.visit
     return buildResultadoSummary({
-      docs: detail?.documents || [],
+      docs: sales,
       lines: detail?.lines || [],
       collections: detail?.collections || [],
       conformity: detail?.conformity || null,
       deliveryObservations: v?.delivery_observations || v?.result_note || null,
     })
-  }, [detail])
+  }, [detail, sales])
 
   const clientsHref = `/despachos/${planId}/clientes`
   const fichaHref = buildEntregaHref(planId, customerKey, "ficha")
@@ -200,18 +201,18 @@ function ResultadoInner() {
               <li key={`sum-${i}`}>{line}</li>
             ))}
           </ul>
-          {(detail?.documents || []).map((d, i) => (
+          {sales.map((d, i) => (
             <div key={`doc-${i}`} className="meta-row" style={{ marginTop: 6 }}>
               <span className="muted">
-                {String(d.document_type || "Doc")} {String(d.document_number ?? "—")}
+                {salesDocumentLabel(d)}
               </span>
-              <span>{moneyCLP(d.document_total as number | null | undefined)}</span>
+              <span>{moneyCLP(salesDocumentTotal(d))}</span>
             </div>
           ))}
         </div>
       ) : null}
 
-      {closed && detail && <DeliveryShortages docs={detail.documents} lines={detail.lines} />}
+      {closed && detail && <DeliveryShortages docs={sales} lines={detail.lines} />}
 
       {closed && progress ? (
         routeDone ? (

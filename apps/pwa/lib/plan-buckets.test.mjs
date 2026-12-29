@@ -43,11 +43,23 @@ describe("plan-buckets America/Santiago", () => {
   })
 })
 
-import { planLoadLabel } from "./plan-buckets.ts"
+import { planLoadLabel, planDocumentAmount, mapDocumentAmount } from "./plan-buckets.ts"
 it("distingue facturación previa y picking sin depender del estado del plan", () => {
   assert.equal(planLoadLabel({ amounts_basis: "document_total_with_tax", document_count: 2 }), "Picking pendiente")
   assert.equal(planLoadLabel({ amounts_basis: "picking_document_total_with_tax", document_count: 0 }), "Picking pendiente")
   assert.equal(planLoadLabel({ departure: { version: null }, document_count: 2 }), "Picking pendiente")
   assert.equal(planLoadLabel({ amounts_basis: "picking_document_total_with_tax", document_count: 2 }), "Monto del picking")
   assert.equal(planLoadLabel({ departure: { version: 3 }, document_count: 2 }), "Picking v3")
+})
+
+it("el resumen del chofer usa solo el total con impuestos de documentos del picking", () => {
+  const plan = { document_count: 2, amount_total: "12600", amounts_basis: "picking_document_total_with_tax" }
+  assert.equal(planDocumentAmount(plan), 12600)
+  assert.equal(planDocumentAmount({ ...plan, amounts_basis: "order_total" }), null)
+  assert.equal(planDocumentAmount({ ...plan, amounts_basis: "document_total_with_tax" }), null)
+  assert.equal(planDocumentAmount({ ...plan, departure: { version: null } }), null)
+  assert.equal(planDocumentAmount({ ...plan, document_count: 0 }), null)
+  assert.equal(mapDocumentAmount({ document_count: 0, amount_total: 5600 }), null)
+  assert.equal(mapDocumentAmount({ document_count: 1, amount_total: 0 }), 0)
+  assert.equal(mapDocumentAmount({ document_count: 1, amount_total: -20 }), null)
 })

@@ -16,7 +16,8 @@ import {
 import { getSessionUserId } from "@/lib/auth"
 import { moneyCLP } from "@/lib/delivery-flow"
 import { formatDistanceM } from "@/lib/geo"
-import { asAmount } from "@/lib/money-display"
+import { driverObservations } from "@/lib/clients-list-safe"
+import { mapDocumentAmount } from "@/lib/plan-buckets"
 import { buildAddressSearchUrl } from "@/lib/navigation"
 import { resolveSemaphore, validationLabelEs } from "@/lib/semaphore"
 
@@ -155,7 +156,8 @@ export default function MapaPage() {
   const fichaHref = selected
     ? `/despachos/${planId}/clientes/${encodeURIComponent(selected.customer_key)}`
     : null
-  const amount = asAmount(selected?.amount_total)
+  const amount = selected ? mapDocumentAmount(selected) : null
+  const selectedNotes = driverObservations(selected?.observations)
   const distLabel = formatDistanceM(selected ? distanceTo(selected, userLoc) : null)
 
   const next = nextStop(rows, local)
@@ -342,12 +344,12 @@ export default function MapaPage() {
                   {selected.document_count} doc{selected.document_count === 1 ? "" : "s"}
                 </span>
                 <span className="pill">
-                  {amount != null ? moneyCLP(amount) : "Monto —"}
+                  {amount != null ? "Total documentos " + moneyCLP(amount) : "Revisar ficha"}
                 </span>
                 <span className="pill pill-ok">GPS disponible</span>
               </div>
-              {(selected.observations || "").trim() ? (
-                <div className="obs-block">Obs: {(selected.observations || "").trim()}</div>
+              {selectedNotes ? (
+                <div className="obs-block">{selectedNotes}</div>
               ) : null}
               <div className="btn-row" style={{ marginTop: 12 }}>
                 {fichaHref ? (
@@ -439,8 +441,8 @@ export default function MapaPage() {
                 city: c.city,
                 clientName: c.client_name,
               })
-              const amt = asAmount(c.amount_total)
-              const obs = (c.observations || "").trim()
+              const amt = mapDocumentAmount(c)
+              const obs = driverObservations(c.observations)
               return (
                 <div key={c.customer_key} id={"no-gps-" + encodeURIComponent(c.customer_key)}
                   className="card no-gps-card" data-next={next?.customer_key === c.customer_key}>
@@ -471,9 +473,9 @@ export default function MapaPage() {
                     <span className="pill">
                       {c.document_count} doc{c.document_count === 1 ? "" : "s"}
                     </span>
-                    <span className="pill">{amt != null ? moneyCLP(amt) : "Monto —"}</span>
+                    <span className="pill">{amt != null ? "Total documentos " + moneyCLP(amt) : "Revisar ficha"}</span>
                   </div>
-                  {obs ? <div className="obs-block">Obs: {obs}</div> : null}
+                  {obs ? <div className="obs-block">{obs}</div> : null}
                   <p className="muted" style={{ margin: "8px 0 0", fontSize: "0.72rem" }}>
                     {c.location_note_es ||
                       "Ubicación no verificada. Buscar dirección es estimado."}

@@ -95,7 +95,7 @@ async function seedOfflineSnapshots(page: Page) {
             {
               related_document_id: c.doc,
               document_number: 1000 + c.cid,
-              document_type: "GD",
+              document_type: "Factura",
               document_total: 1000,
               product_count: 2,
               products: [

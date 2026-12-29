@@ -8,7 +8,7 @@ import { ApiError, listMyClientes } from "@/lib/api"
 import { getSessionUserId } from "@/lib/auth"
 import { moneyCLP } from "@/lib/delivery-flow"
 import { formatDistanceM } from "@/lib/geo"
-import { asAmount } from "@/lib/money-display"
+import { hasReliablePickingIdentity } from "@/lib/offline-fingerprint"
 import { normalizeClientCards, type SafeClientCard } from "@/lib/clients-list-safe"
 import { attention, destinationLink, stopNames, isIncident, isManaged, localLabel, matchesStop, nextStop, numberStops, orderedStops, stopLabel, type Origin } from "@/lib/driver-route"
 import { useRouteRecords } from "@/lib/use-route-records"
@@ -76,8 +76,8 @@ export default function ClientesPage() {
     const uid = getSessionUserId()
     let cancelled = false
     const current = () => !cancelled && uid === getSessionUserId()
-    function apply(raw: unknown, incomplete = false) {
-      const { items: cards, skipped } = normalizeClientCards(raw)
+    function apply(raw: unknown, pickingReady: boolean, incomplete = false) {
+      const { items: cards, skipped } = normalizeClientCards(raw, pickingReady)
       setItems(numberStops(cards))
       setWarning(incomplete || skipped ? "Listado incompleto. Actualiza antes de cerrar el recorrido." : null)
       setError(null)
@@ -89,7 +89,7 @@ export default function ClientesPage() {
       if (!current()) return
       const hasLocal = cached.status === "success"
       if (hasLocal) {
-        apply(cached.items, cached.incomplete)
+        apply(cached.items, hasReliablePickingIdentity(cached.ready?.fingerprint), cached.incomplete)
         setSnapshot(cached.syncedAt || "local")
       }
       if (isDeviceOffline()) {
@@ -99,7 +99,7 @@ export default function ClientesPage() {
       try {
         const data = await listMyClientes(planId)
         if (!current()) return
-        apply(data.items, data.summary?.clients != null && data.summary.clients !== data.items.length)
+        apply(data.items, data.picking_ready === true, data.summary?.clients != null && data.summary.clients !== data.items.length)
         setSnapshot(null)
         if (uid) {
           setActivePlanId(uid, planId)
@@ -161,23 +161,9 @@ export default function ClientesPage() {
   const notDelivered = items.filter(c => attention(c) === "not_delivered" ||
     (local.get(c.customer_key)?.server_confirmed && local.get(c.customer_key)?.op_type === "closed_store")).length
 
-  // Conservar búsquedas ampliadas (vendedor, teléfono, RUT) sin guardar ese índice en el teléfono.
-  const [expanded, setExpanded] = useState<{ query: string; keys: Set<string> } | null>(null)
-  useEffect(() => {
-    const query = q.trim()
-    setExpanded(null)
-    if (!query || snapshot || isDeviceOffline() || !items.length) return
-    let cancelled = false
-    const timer = window.setTimeout(() => {
-      void listMyClientes(planId, query).then(data => {
-        if (!cancelled) setExpanded({ query, keys: new Set(data.items.map(c => c.customer_key)) })
-      }).catch(() => undefined)
-    }, 450)
-    return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [q, snapshot, planId, items])
+  // El mismo índice local al buscar con y sin conexión.
   const searching = Boolean(q.trim())
-  const visible = rows.filter(({ c }) => (searching || filters[filter](c)) && (matchesStop(c, q) ||
-    (expanded?.query === q.trim() && expanded.keys.has(c.customer_key))))
+  const visible = rows.filter(({ c }) => searching ? matchesStop(c, q) : filters[filter](c))
   if (sortMode === "name") visible.sort((a, b) => stopNames(a.c).title.localeCompare(stopNames(b.c).title, "es"))
 
   return (
@@ -209,8 +195,8 @@ export default function ClientesPage() {
         <svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="2" aria-hidden>
           <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
         </svg>
-        <input id="client-search" type="search" aria-label="Buscar cliente, dirección, folio u OC"
-          value={q} onChange={e => setQ(e.target.value)} placeholder="Cliente, dirección, folio u OC"
+        <input id="client-search" type="search" aria-label="Buscar cliente, dirección o folio"
+          value={q} onChange={e => setQ(e.target.value)} placeholder="Cliente, dirección o folio"
           autoComplete="off" enterKeyHint="search" spellCheck={false} />
         {q && <button type="button" aria-label="Borrar búsqueda" onClick={() => setQ("")}>×</button>}
       </form>
@@ -249,7 +235,6 @@ export default function ClientesPage() {
       {visible.map(({ c, distance_m }) => {
         const status = attention(c)
         const op = local.get(c.customer_key)
-        const amount = asAmount(c.amount_total)
         const dist = formatDistanceM(distance_m)
         const nav = destinationLink(c)
         const { title, subtitle } = stopNames(c)
@@ -270,9 +255,10 @@ export default function ClientesPage() {
               {[c.city, c.address].filter(Boolean).join(" · ") || "Sin dirección"}
             </p>
             <div className="client-card-meta">
-              <span>{c.document_numbers.length ? "Folio " + c.document_numbers.join(", ") : c.document_count + " doc."}</span>
-              {c.oc_numbers.length > 0 && <span>OC {c.oc_numbers.join(", ")}</span>}
-              <span>{amount != null ? moneyCLP(amount) : "Monto —"}</span>
+              {c.document_numbers.length > 0 ? <>
+                <span>{c.document_numbers.length === 1 ? "Folio" : "Folios"} {c.document_numbers.join(", ")}</span>
+                <strong>{c.amount_total != null ? "Total " + moneyCLP(c.amount_total) : "Total por verificar"}</strong>
+              </> : <span>Boleta o factura por confirmar</span>}
             </div>
             <div className="group-row">
               {(!op || isManaged(c)) && <span className={`sem-pill ${sem.cssClass}`}>{sem.labelEs}</span>}

@@ -1,13 +1,13 @@
 "use client"
 
 import { useParams } from "next/navigation"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import { AppLink } from "@/components/app-link"
 import { ApiError, getMyCliente } from "@/lib/api"
 import { getSessionUserId } from "@/lib/auth"
 import { breakdownBoxUnits } from "@/lib/box-units"
 import { formatRutDisplay } from "@/lib/format-rut"
-import { deliveryDocumentsReady, moneyCLP } from "@/lib/delivery-flow"
+import { deliveryDocumentsReady, moneyCLP, salesDocumentLabel } from "@/lib/delivery-flow"
 import {
   commercialProductLabel,
   productBarcodeLabel,
@@ -26,7 +26,7 @@ import { callablePhone, destinationLink, stopNames, localLabel } from "@/lib/dri
 import { useRouteRecords } from "@/lib/use-route-records"
 import { OfflineOutboxPanel } from "@/components/offline-outbox-panel"
 import { DeliveryVisitStart } from "@/components/delivery-visit-start"
-import { asAmount } from "@/lib/money-display"
+import { clientSalesSummary, driverObservations } from "@/lib/clients-list-safe"
 
 export default function ClienteFichaPage() {
   const params = useParams()
@@ -166,17 +166,6 @@ export default function ClienteFichaPage() {
     }
   }, [planId, customerKey, reloadToken, revision])
 
-  const totals = useMemo(() => {
-    if (!data) return { count: 0, amount: null as number | null }
-    const docs = data.documents ?? []
-    const count = data.document_count ?? docs.length
-    const values = docs.map(doc => asAmount(doc.document_total))
-    const amount = count > 0 && docs.length === count
-      ? asAmount(data.amount_total) ?? (values.every(v => v != null) ? values.reduce((a, b) => a + b, 0) : null)
-      : null
-    return { count, amount }
-  }, [data])
-
   if (error) {
     return (
       <div className="stack-gap">
@@ -192,7 +181,11 @@ export default function ClienteFichaPage() {
     return <div className="empty">Cargando ficha…</div>
   }
 
-  const hasDocuments = deliveryDocumentsReady(data.documents ?? [], totals.count)
+  // Solo la presentación filtra documentos. El inicio valida el conjunto original completo.
+  const documents = data.documents ?? []
+  const expected = data.document_count ?? documents.length
+  const hasDocuments = deliveryDocumentsReady(documents, expected)
+  const { sales, amount } = clientSalesSummary(documents, expected)
   const c = data.client
   const phone = callablePhone(c.phone)
   const nav = data.navigation
@@ -221,9 +214,8 @@ export default function ClienteFichaPage() {
         ? "Pendiente"
         : sem.labelEs
   const valLabel = validationLabelEs(closed?.closure_review_status)
-  const obs = (c.observations || "").trim()
+  const obs = driverObservations(c.observations)
   const backClients = `/despachos/${planId}/clientes`
-  const folios = (data.documents ?? []).map(doc => doc.document_number).filter(Boolean)
   const loadGroup =
     (c.load_groups || [])[0]?.name ||
     ((c.load_groups || [])[0]?.load_batch_id
@@ -288,29 +280,34 @@ export default function ClienteFichaPage() {
         </div>}
         {!phone && <p className="driver-small-note">Sin teléfono válido</p>}
 
-        <div className="ficha-kpi-grid">
-          <div className="kpi">
-            <span className="kpi-label">Facturado</span>
-            <span className="kpi-value" style={{ fontSize: "0.92rem" }}>
-              {totals.amount != null ? moneyCLP(totals.amount) : "—"}
-            </span>
-          </div>
-          <div className="kpi">
-            <span className="kpi-label">Docs</span>
-            <span className="kpi-value">{totals.count}</span>
-          </div>
-          <div className="kpi">
-            <span className="kpi-label">{loadGroup || !folios.length ? "Grupo" : folios.length === 1 ? "Folio" : "Folios"}</span>
-            <span className="kpi-value" style={{ fontSize: "0.78rem" }}>
-              {loadGroup || folios.join(", ") || "—"}
-            </span>
-          </div>
-        </div>
+        <section className="kpi" aria-label="Boletas y facturas" style={{ marginTop: 12 }}>
+          {sales.length === 0 ? (
+            <span className="muted">Boleta o factura por confirmar</span>
+          ) : (
+            <>
+              {sales.map(({ doc, amount: value }) => (
+                <div key={doc.related_document_id} className="meta-row">
+                  <span>{salesDocumentLabel(doc)}</span>
+                  <strong>{value == null ? "Monto por verificar" : moneyCLP(value)}</strong>
+                </div>
+              ))}
+              {amount == null ? (
+                <p className={styles.caution}>Faltan datos. Confirma el total con despacho.</p>
+              ) : sales.length > 1 ? (
+                <div className="meta-row" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 8 }}>
+                  <strong>Total documentos</strong><strong>{moneyCLP(amount)}</strong>
+                </div>
+              ) : null}
+              <p className={styles.legal}>Antes de cobrar, verifica el saldo de cada folio.</p>
+            </>
+          )}
+        </section>
 
         <div className="group-row" style={{ marginTop: 10 }}>
           {localOp ? <span className={localOp.server_confirmed ? "pill pill-ok" : "pill pill-warn"}>
             {localLabel(localOp)}
           </span> : <span className={`sem-pill ${sem.cssClass}`}>{operationalLabel}</span>}
+          {loadGroup && <span className="pill">{loadGroup}</span>}
           {valLabel ? (
             <span
               className={`pill${
@@ -329,7 +326,7 @@ export default function ClienteFichaPage() {
         </div>
       ) : null}
 
-      <div className="btn-row">
+      {sales.length > 0 && <div className="btn-row">
         <button
           type="button"
           className="btn btn-secondary"
@@ -338,21 +335,21 @@ export default function ClienteFichaPage() {
         >
           {showPedido ? "Ocultar pedido" : "Ver pedido"}
         </button>
-      </div>
+      </div>}
 
-      {showPedido ? (
+      {showPedido && sales.length > 0 ? (
         <div className="stack-gap">
           <p className="muted" style={{ margin: 0, fontSize: "0.8rem" }}>
             Guía de entrega (solo consulta). No inicia visita ni registra
             cantidades.
           </p>
-          {(data.documents || []).map((doc, di) => (
-            <div key={`pedido-${doc.related_document_id ?? di}`} className="card">
+          {sales.map(({ doc, amount: value }) => (
+            <div key={doc.related_document_id} className="card">
               <h3 style={{ margin: 0, fontSize: "0.95rem" }}>
-                {doc.document_type || "Doc"} {doc.document_number ?? "—"}
+                {salesDocumentLabel(doc)}
               </h3>
               <p className="muted" style={{ margin: "4px 0 8px", fontSize: "0.8rem" }}>
-                {moneyCLP(doc.document_total)} · {(doc.products || []).length} producto(s)
+                {value == null ? "Monto por verificar" : moneyCLP(value)} · {doc.products?.length ? `${doc.products.length} producto(s)` : "Detalle por confirmar"}
               </p>
               <div className="stack-gap">
                 {(doc.products || []).map((p, pi) => {
@@ -405,9 +402,9 @@ export default function ClienteFichaPage() {
             planId={planId}
             customerKey={customerKey}
             clientName={c.client_name || "Cliente"}
-            documentCount={totals.count}
-            documents={data.documents ?? []}
-            documentTotalLabel={totals.amount != null ? moneyCLP(totals.amount) : "—"}
+            documentCount={expected}
+            documents={documents}
+            documentTotalLabel={amount != null ? moneyCLP(amount) : "—"}
             p4Ready={Boolean(data.p4?.tables_ready)}
             p4Note={data.p4?.note_es}
             activeVisit={data.active_visit || null}

@@ -1,3 +1,5 @@
+import { isSalesDocument, salesDocumentLabel, salesDocumentTotal } from "./delivery-flow.ts"
+
 /** Forma de pago DECLARATIVA (Operativa 2.0). Sin montos. */
 
 export type PaymentMethod =
@@ -111,7 +113,8 @@ type PayDocument = {
   document_type?: string | null
   document_number?: number | null
   document_total?: number | null
-  payment_method?: string | null
+  oc_document_id?: number | null
+  relation_source?: string | null
 }
 
 export function withoutDelivery(status: unknown) {
@@ -130,7 +133,8 @@ export function paymentCards(
     const result = matches[0]
     const resultId = Number(result?.id)
     const status = String(result?.result_status ?? "")
-    const ready = Number.isSafeInteger(id) && id > 0 &&
+    const total = salesDocumentTotal(doc)
+    const ready = isSalesDocument(doc) && (total != null || withoutDelivery(status)) &&
       matches.length === 1 && Number.isSafeInteger(resultId) && resultId > 0 &&
       docs.filter((d) => Number(d.related_document_id) === id).length === 1 &&
       results.filter((r) => Number(r.id) === resultId).length === 1 &&
@@ -147,9 +151,8 @@ export function paymentCards(
     const mismatch = withoutDelivery(status) && effective.some((method) => method !== "not_applicable")
     return {
       resultId: ready ? resultId : null,
-      label: `${doc.document_type || "Documento"} ${doc.document_number ?? "—"}`,
-      total: typeof doc.document_total === "number" && Number.isFinite(doc.document_total) ? doc.document_total : null,
-      expected: String(doc.payment_method ?? "").trim(),
+      label: salesDocumentLabel(doc),
+      total,
       status, locked, mismatch,
       done: ready && !mismatch && (withoutDelivery(status) || effective.length > 0),
       methods: effective,

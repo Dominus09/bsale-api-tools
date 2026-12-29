@@ -137,15 +137,13 @@ function fold(text: string) {
 export function matchesStop(c: SafeClientCard, query: string) {
   const q = fold(query)
   if (!q) return true
-  // Al indicar el tipo, evitar resultados de otra OC o una dirección con el mismo número.
-  const reference = /^(folio|factura|boleta|oc)\s*(?:n[º°o.]?\s*)?[#-]?\s*([\d.]+)$/.exec(q)
+  // Una referencia explícita se compara solo con los folios emitidos.
+  const reference = /^(?:folio|factura|boleta)\s*(?:n[º°o.]?\s*)?[#-]?\s*([\d.]+)$/.exec(q)
   if (reference) {
-    const digits = reference[2].replace(/\./g, "")
-    const numbers = reference[1] === "oc" ? c.oc_numbers : c.document_numbers
-    return Boolean(digits) && numbers.some(number => number.replace(/\./g, "").includes(digits))
+    const digits = reference[1].replace(/\./g, "")
+    return Boolean(digits) && c.document_numbers.some(number => number.includes(digits))
   }
-  const fields = [c.client_name, c.fantasy_name, c.city, c.address, c.observations,
-    ...c.document_numbers, ...c.oc_numbers]
+  const fields = [c.client_name, c.fantasy_name, c.city, c.address, ...c.document_numbers]
   const text = fields.filter((value): value is string => typeof value === "string").map(fold)
   return q.split(/\s+/).every(term => text.some(value => value.includes(term)))
 }
