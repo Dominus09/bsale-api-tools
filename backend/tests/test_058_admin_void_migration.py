@@ -374,6 +374,10 @@ def test_058_applies_over_057_and_rejects_incomplete_void_on_isolated_pg():
         assert repo.get_valid_closed_visit(cur, plan_id=82, customer_key="id:3575") is None
         assert repo.get_active_visit(cur, plan_id=82, customer_key="id:3575") is None
 
+        assert repo.get_latest_visit(cur, plan_id=82, customer_key="id:3575") is None
+        assert repo.list_recent_visits(cur, company_id=3) == []
+        assert repo.list_recent_visits(cur) == []
+
         # Hijos intactos
         cur.execute("SELECT count(*) AS n FROM distribuidora.delivery_line_results WHERE visit_id IN (1,3)")
         assert int(cur.fetchone()["n"]) == 4

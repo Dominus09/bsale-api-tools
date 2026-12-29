@@ -140,6 +140,7 @@ export function docLineProgress(
   registered: number
   pending: number
   complete: boolean
+  quantityReviewPending: boolean
   label: string
   ok: boolean
   resultStatus: string
@@ -149,32 +150,41 @@ export function docLineProgress(
     .filter((p) => p.source_detail_id != null)
     .map((p) => Number(p.source_detail_id))
   const registrable = deliveryDocumentReady(doc)
-  const docMeta = visitDocs.find(
+  const matches = visitDocs.filter(
     (d) => String(d.related_document_id ?? "") === key,
   )
+  const docMeta = matches[0]
   const resultStatus = String(docMeta?.result_status || "")
-  if (!registrable) {
+  const resultId = Number(docMeta?.id)
+  const ambiguous = matches.length > 1 || (docMeta && (
+    !Number.isSafeInteger(resultId) || resultId < 1 ||
+    visitDocs.some((row) => row !== docMeta && Number(row.id) === resultId)
+  ))
+  if (!registrable || ambiguous) {
     return {
       registrable: false,
       expected: 0,
       registered: 0,
       pending: 0,
       complete: false,
+      quantityReviewPending: false,
       label: "Solo lectura",
       ok: false,
       resultStatus,
     }
   }
-  const docResId = docMeta?.id != null ? String(docMeta.id) : null
-  const registeredIds = new Set(
-    (visitLines || [])
-      .filter((ln) => docResId && String(ln.document_result_id ?? "") === docResId)
-      .map((ln) => Number(ln.source_detail_id))
-      .filter((n) => Number.isFinite(n)),
-  )
+  const lines = visitLines.filter((ln) => docMeta && Number(ln.document_result_id) === resultId)
+  const registeredIds = new Set(lines.map((ln) => Number(ln.source_detail_id)))
   const registered = expectedIds.filter((id) => registeredIds.has(id)).length
   const pending = Math.max(0, expectedIds.length - registered)
-  const complete = pending === 0 && ["full", "partial", "none"].includes(resultStatus)
+  // Solo la API puede confirmar una parcial sin cantidades. Que falten líneas
+  // por una carga incompleta no convierte un registro anterior en una parcial.
+  const quantityReviewPending = resultStatus === "partial" &&
+    docMeta?.quantity_review_pending === true && lines.length === 0
+  const complete = docMeta?.quantity_review_pending === true
+    ? quantityReviewPending
+    : pending === 0 && registeredIds.size === expectedIds.length &&
+      ["full", "partial", "none"].includes(resultStatus)
   let label = "Pendiente"
   if (complete) {
     if (resultStatus === "full") label = "Completo"
@@ -189,6 +199,7 @@ export function docLineProgress(
     registered,
     pending,
     complete,
+    quantityReviewPending,
     label,
     ok: complete,
     resultStatus,
@@ -208,11 +219,25 @@ export function deliveryProgress(
   }))
   const doneCount = perDoc.filter(({ prog }) => prog.complete).length
   const nextDoc = perDoc.find(({ prog }) => !prog.complete)?.doc
-  const allSaved = documentsReady && doneCount === perDoc.length
+  const allSaved = documentsReady && doneCount === perDoc.length &&
+    visitDocs.length === perDoc.length &&
+    visitLines.every((line) => visitDocs.some((doc) => Number(doc.id) === Number(line.document_result_id)))
   const canPay = allSaved && perDoc.some(({ prog }) =>
     prog.resultStatus === "full" || prog.resultStatus === "partial"
   )
-  return { documentsReady, perDoc, doneCount, nextDoc, allSaved, canPay }
+  const quantityReviewPending = perDoc.some(({ prog }) => prog.quantityReviewPending)
+  // Las diferencias registradas con el flujo anterior conservan sus requisitos.
+  const hasDetailedShortage = perDoc.some(({ prog }) =>
+    !prog.quantityReviewPending && ["partial", "none"].includes(prog.resultStatus)
+  ) || visitLines.some((ln) =>
+    Number(ln.undelivered_units || 0) > 0 ||
+    Number(ln.delivered_units || 0) < Number(ln.planned_units || 0)
+  )
+  const closureStatus = !canPay ? null : (quantityReviewPending || hasDetailedShortage) ? "partial" : "completed"
+  return {
+    documentsReady, perDoc, doneCount, nextDoc, allSaved, canPay, quantityReviewPending, closureStatus,
+    observationsRequired: closureStatus === "partial" && hasDetailedShortage,
+  }
 }
 
 /** customerKey se codifica con encodeURIComponent; la decodificación la hace cada página. */

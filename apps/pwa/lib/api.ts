@@ -566,7 +566,7 @@ export async function confirmVisitDocumentDelivery(
   visitId: number,
   body: {
     related_document_id: number
-    mode: "full" | "partial" | "none" | string
+    mode: "full" | "partial_review" | "partial" | "none"
     oc_document_id?: number | null
     document_number?: number | null
     document_type?: string | null

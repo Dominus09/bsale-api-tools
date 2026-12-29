@@ -113,3 +113,19 @@ def test_next_nearest_with_origin():
     assert out["next_customer"]["customer_key"] == "id:a"
     assert out["next_customer"]["suggestion_reason"] == "nearest"
     assert out["next_customer"]["distance_m"] is not None
+
+
+def test_published_order_wins_over_nearest_and_shows_shop(monkeypatch):
+    from backend.services.distribuidora import dispatch_plan_pwa_driver_read_service as read
+    from backend.services.distribuidora.delivery_route_progress import get_plan_progress_for_driver
+
+    stops = [
+        _client("id:1", order=1, lat=-33.451, lng=-70.650),
+        {**_client("id:2", order=2), "fantasy_name": "Local de ejemplo"},
+        _client("id:3", order=3, lat=-33.450, lng=-70.650),
+    ]
+    monkeypatch.setattr(read, "_build_client_index", lambda _: {"clients": stops, "manual_sequence": True})
+    monkeypatch.setattr(read, "_visit_attention_by_customer", lambda _: {"id:1": {"attention_status": "completed"}})
+    result = get_plan_progress_for_driver(1, origin_lat=-33.450, origin_lng=-70.650)
+    assert result["progress"]["next_customer"]["customer_key"] == "id:2"
+    assert result["progress"]["next_customer"]["client_name"] == "Local de ejemplo"

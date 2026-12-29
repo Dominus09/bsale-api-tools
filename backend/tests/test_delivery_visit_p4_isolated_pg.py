@@ -334,7 +334,16 @@ def test_lines_collection_and_report(isolated_db, monkeypatch):
     monkeypatch.setattr(
         svc.loc_svc,
         "_resolve_client",
-        lambda _p, _k: {"client_id": 9010, "customer_key": "id:9010"},
+        lambda _p, _k: {
+            "client_id": 9010,
+            "customer_key": "id:9010",
+            "client_name": "Razón social de prueba",
+            "fantasy_name": "Cliente Test",
+            "documents": [
+                {"related_document_id": 555, "document_type": "boleta",
+                 "document_number": 9001, "document_total": 12000},
+            ],
+        },
     )
     monkeypatch.setattr(svc.loc_svc, "_parse_client_id", lambda _k, _c: 9010)
     monkeypatch.setattr(
@@ -499,15 +508,27 @@ def test_lines_collection_and_report(isolated_db, monkeypatch):
     # Excepción de proximidad → pending_review (no inventar verified).
     assert closed["closure_review_status"] == "pending_review"
 
+    # Un reporte legado con el marcador «Cliente» debe corregirse sin borrar la auditoría.
+    conn = _connect()
+    cur = conn.cursor()
+    old = visit_repo.insert_report_snapshot(
+        cur, visit_id=vid, report_text="🏪 Cliente · Boleta 9001",
+        payload={}, generated_by_user_id=42,
+    )
+    conn.commit()
+    conn.close()
     report = svc.build_whatsapp_report(
         user=_user(),
         plan_id=10,
         visit_id=vid,
-        client_name="Cliente Test",
+        client_name="Cliente",
         planning_code="PLAN-TEST-P4",
         driver_name="Chofer Test",
     )
     assert "Cliente Test" in report["report_text"]
+    assert "Boleta 9001 $12.000" in report["report_text"]
+    assert report["snapshot_id"] != old["id"]
+    assert report["idempotent_replay"] is False
     assert "LOCAL CERRADO" in report["report_text"] or "CERRADO" in report["header"]
     assert "Chofer Test" in report["report_text"]
     assert "PLAN-TEST-P4" in report["report_text"]
@@ -522,13 +543,21 @@ def test_lines_collection_and_report(isolated_db, monkeypatch):
         user=_user(),
         plan_id=10,
         visit_id=vid,
-        client_name="Cliente Test",
+        client_name="Otra parada",
         planning_code="PLAN-TEST-P4",
         driver_name="Chofer Test",
     )
     assert again.get("idempotent_replay") is True
     assert again["snapshot_id"] == report["snapshot_id"]
     assert again["report_text"] == report["report_text"]
+    conn = _connect()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT report_text FROM distribuidora.delivery_report_snapshots WHERE visit_id = %s ORDER BY id",
+        (vid,),
+    )
+    assert [row["report_text"] for row in cur.fetchall()] == [old["report_text"], report["report_text"]]
+    conn.close()
 
 
 def test_schema_integrity_restrict_and_composites(isolated_db):
@@ -1563,3 +1592,111 @@ def test_two_invoices_mixed_keeps_other_doc_and_audits_delete(
         cur.close()
     finally:
         conn.close()
+
+
+def test_driver_partial_review_is_audited_and_does_not_invent_units(isolated_db, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(svc.read_svc, "enforce_driver_plan_read_access", lambda u, _p: u["id"])
+    monkeypatch.setattr(svc, "_client_ref_coords", lambda *_: (None, None))
+    monkeypatch.setattr("backend.auth.multiapp.get_scope", lambda _: SimpleNamespace(
+        company_ids=[3], load_failed=False,
+    ))
+    source = {
+        "related_document_id": 555, "document_number": 712, "document_type": "Factura electrónica",
+        "document_total": 8000, "quantities_registrable": True, "oc_document_id": 541,
+    }
+
+    def ficha(plan_id, customer_key):
+        assert (plan_id, customer_key) == (10, "id:9030")
+        return {"documents": [
+            source, {**source, "related_document_id": 556, "relation_source": "probable_match"},
+        ]}
+
+    monkeypatch.setattr(svc.read_svc, "get_client_ficha_for_driver", ficha)
+    monkeypatch.setattr(svc, "_expected_related_document_ids", lambda *_: [555])
+    conn = _connect()
+    with conn, conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO distribuidora.delivery_visits
+                (company_id, dispatch_plan_id, customer_key, driver_user_id, status)
+            VALUES (3,10,'id:9030',42,'in_progress') RETURNING id
+        """)
+        visit_id = cur.fetchone()["id"]
+    conn.close()
+    visit = dict(user=_user(), plan_id=10, visit_id=visit_id)
+    request = dict(**visit, mode="partial_review", related_document_id=555, expected_version=1,
+                   document_number=999, document_type="OC", document_total=1)
+    for change, expected in [
+        ({"related_document_id": 556}, 422), ({"related_document_id": 557}, 422),
+        ({"expected_version": 3}, 409), ({"user": {"id": 43}}, 403),
+        ({"rest_delivered_confirmed": True}, 400), ({"expected_version": None}, 400),
+        ({"difference_lines": [{"source_detail_id": 88001, "delivered_units": 3}]}, 400),
+    ]:
+        with pytest.raises(HTTPException) as err:
+            svc.confirm_document_delivery(**{**request, **change})
+        assert err.value.status_code == expected
+
+    saved = svc.confirm_document_delivery(**request)
+    doc = saved["document_result"]
+    assert saved["visit_version"] == 2 and saved["lines"] == []
+    assert doc["quantity_review_pending"] and doc["result_status"] == "partial"
+    assert doc["document_total"] == 8000 and doc["document_number"] == 712
+    assert doc["document_type"] == source["document_type"]
+    replay = svc.confirm_document_delivery(**request)
+    assert replay["idempotent_replay"] and replay["visit_version"] == 2
+    detail = svc.get_visit_detail(**visit)
+    assert detail["documents"] == [doc]
+    assert detail["lines"] == detail["collections"] == []
+    with pytest.raises(HTTPException) as old:
+        svc.save_document_lines(
+            **visit, related_document_id=555, expected_version=2, result_status="full",
+            oc_document_id=None, document_number=712, document_type="Factura",
+            document_total=8000, notes=None,
+            lines=[{"source_detail_id": 88001, "planned_units": 4, "delivered_units": 4}],
+        )
+    assert old.value.status_code == 409
+
+    closure = dict(**visit, status="partial", latitude=-33, longitude=-72)
+    with pytest.raises(HTTPException, match="forma de pago"):
+        svc.finalize_visit(**closure, expected_version=2)
+    payment = dict(**visit, document_result_id=doc["id"], method="cash", document_amount=8000)
+    with pytest.raises(HTTPException) as legacy_amount:
+        svc.declare_collection(**payment, declared_amount=8000, note=None)
+    assert legacy_amount.value.status_code == 422
+    with pytest.raises(HTTPException) as orphan:
+        svc.declare_collection(**{**payment, "document_result_id": None}, declared_amount=1, note=None)
+    assert orphan.value.status_code == 422
+    with pytest.raises(HTTPException) as mixed:
+        svc.declare_collections_mixed(
+            **visit, document_result_id=doc["id"], document_amount=8000,
+            payments=[{"method": "cash", "declared_amount": 3000}],
+        )
+    assert mixed.value.status_code == 422
+    paid = svc.declare_payment_method(**payment)
+    for key in ("document_amount", "declared_amount", "verified_amount", "pending_balance"):
+        assert paid["collection"][key] is None
+    version = paid["visit_version"]
+    for wrong in [{"status": "completed"}, {"status": "not_delivered", "result_reason": "closed_store"},
+                  {"latitude": None, "longitude": None}]:
+        with pytest.raises(HTTPException) as err:
+            svc.finalize_visit(**{**closure, **wrong}, expected_version=version)
+        assert err.value.status_code == 422
+
+    result = svc.finalize_visit(**closure, expected_version=version)
+    assert result["visit"]["status"] == "partial"
+    assert result["visit"]["result_note"] == svc.PARTIAL_REVIEW_NOTE
+    assert result["closure_review_status"] == "pending_review"
+    assert svc.finalize_visit(**closure, expected_version=version)["idempotent_replay"]
+    with pytest.raises(HTTPException) as closed:
+        svc.confirm_document_delivery(**request)
+    assert closed.value.status_code == 409
+    row, = svc.list_visits_for_erp(user=_user())["items"]
+    assert row["quantity_review_pending"]
+    assert row["delivered_units"] is row["pending_units"] is row["declared_collected"] is None
+    conn = _connect()
+    with conn, conn.cursor() as cur:
+        events = visit_repo.list_visit_events(cur, visit_id)
+    conn.close()
+    assert [e["action"] for e in events].count("document_partial_reported") == 1
+    assert [e["action"] for e in events].count("visit_finalized") == 1

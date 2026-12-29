@@ -283,6 +283,10 @@ def _route(plan: Row, orders: list[Row], products: list[Row],
             if state == "not_delivered" or result not in ("full", "partial"):
                 valid = False
                 continue
+            if result == "partial" and all(l["source_detail_id"] is None for l in lines):
+                flags.add("Cantidades de entrega parcial por revisar")
+                valid = False
+                continue
             if first["result_id"] != first["first_result"]:
                 flags.add("Posible reentrega")
                 valid = False

@@ -111,3 +111,29 @@ export function canReuseOfflineSnapshot(
   }
   return fingerprintsEqual(prev, next) && !pickingIdentityChanged(prev, next)
 }
+
+// La secuencia y las anulaciones pueden cambiar sin regenerar el picking.
+type CachedStop = {
+  customer_key: string
+  route_order?: number | null
+  visit_id?: number | null
+  attention_status?: string | null
+}
+
+export function canReuseStopDetails(previous: unknown[], fresh: CachedStop[]): boolean {
+  if (previous.length !== fresh.length) return false
+  const byKey = new Map<string, CachedStop>()
+  for (const item of previous) {
+    const stop = item as CachedStop | null
+    if (!stop?.customer_key || byKey.has(stop.customer_key)) return false
+    byKey.set(stop.customer_key, stop)
+  }
+  return fresh.every(stop => {
+    const old = byKey.get(stop.customer_key)
+    byKey.delete(stop.customer_key)
+    if (!old || old.route_order !== stop.route_order) return false
+    // Un cierre anulado no debe reaparecer al volver a abrir la ficha sin señal.
+    if (old.visit_id != null && old.visit_id !== stop.visit_id) return false
+    return !(stop.attention_status === "pending" && old.attention_status && old.attention_status !== "pending")
+  })
+}

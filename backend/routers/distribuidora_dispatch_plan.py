@@ -23,6 +23,7 @@ from backend.services.distribuidora.dispatch_plan_load_organization_service impo
 from backend.auth.permissions import (
     is_simple_planning_capability_only,
     require_erp_ops_staff,
+    require_management_access,
 )
 from backend.services.distribuidora.dispatch_plan_access import (
     filter_plans_for_user,
@@ -1445,6 +1446,21 @@ def delivery_map(
     except Exception as exc:
         log_error("GET /dispatch-plans/delivery-map", exc, planning_id=plan_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+class DriverStopOrderBody(BaseModel):
+    revision: int = Field(ge=0, strict=True)
+    customer_keys: list[str] = Field(min_length=1, max_length=2000)
+
+
+@router.post("/{plan_id}/driver-stop-order")
+def update_driver_stop_order(
+    plan_id: int, body: DriverStopOrderBody, user: dict = Depends(require_management_access),
+):
+    from backend.services.distribuidora.driver_stop_order import save_order
+
+    _deny_plan_if_out_of_scope(user, plan_id)
+    return save_order(plan_id, body.customer_keys, body.revision, user)
 
 
 @router.post("/{plan_id}/delivery-map/stops/{customer_key}/status")

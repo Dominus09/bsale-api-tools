@@ -16,6 +16,7 @@ export type DeliveryMapOrder = {
 }
 
 export type DeliveryMapStop = {
+  multiple_addresses?: boolean
   customer_key: string
   customer_id: number | null
   customer_name: string
@@ -58,6 +59,7 @@ export type DeliveryMapPayload = {
     coordinates_primary_source?: string
   }
   stops: DeliveryMapStop[]
+  driver_sequence?: { revision: number; manual: boolean; stale: boolean }
   source_load_id?: number
 }
 
@@ -152,4 +154,13 @@ export function formatKm(km: number | null | undefined): string {
   if (km == null || !Number.isFinite(km)) return "—"
   if (km < 1) return `${Math.round(km * 1000)} m`
   return `${km.toFixed(1)} km`
+}
+
+export async function publishDriverOrder(planId: number, revision: number, keys: string[]) {
+  const res = await fetch(`${API_URL}/distribuidora/dispatch-plans/${planId}/driver-stop-order`, {
+    method: "POST",
+    headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, customer_keys: keys }),
+  })
+  return parseJson<{ revision: number; customers: number }>(res)
 }

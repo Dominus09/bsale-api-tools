@@ -53,6 +53,7 @@ import {
   DispatchPlanPickingProductoPanel,
 } from "@/components/distribuidora/planificacion/DispatchPlanPickingPanel"
 import { DispatchPlanDriverAssign } from "@/components/distribuidora/planificacion/DispatchPlanDriverAssign"
+import { DriverStopOrder } from "./DriverStopOrder"
 import { DispatchPlanOrdersWeightTable } from "@/components/distribuidora/planificacion/DispatchPlanOrdersWeightTable"
 import { formatClp } from "@/lib/ors-map-ui"
 import { formatPeonetasDisplay } from "@/lib/peonetas-display"
@@ -836,6 +837,10 @@ export function DispatchPlanDetailShell({
                 {truckLabel} · {planDate} · {driverLabel}
               </p>
 
+              {hasManagementAccess(staff) && (
+                <DriverStopOrder key={planId} planId={planId} refreshToken={orgRefreshToken} />
+              )}
+
               <section className="space-y-3 rounded-lg border border-border/70 bg-card/50 p-4">
                 <h3 className="text-sm font-semibold">Mapa y cobertura</h3>
                 <div className="flex flex-wrap items-center gap-3">
@@ -911,7 +916,7 @@ export function DispatchPlanDetailShell({
 
               {dashboard.plan_orders?.length ? (
                 <section className="space-y-2">
-                  <h3 className="text-sm font-semibold">Secuencia / peso congelado</h3>
+                  <h3 className="text-sm font-semibold">Plan original y peso congelado</h3>
                   <DispatchPlanOrdersWeightTable orders={dashboard.plan_orders} />
                 </section>
               ) : null}

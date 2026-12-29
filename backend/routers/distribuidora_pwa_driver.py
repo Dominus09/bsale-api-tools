@@ -313,7 +313,7 @@ class ConfirmDocumentDeliveryBody(BaseModel):
     """Modo simple: confirmar resultado por documento sin formulario línea a línea."""
 
     related_document_id: int = Field(..., ge=1)
-    mode: str = Field(..., max_length=16)  # full | partial | none
+    mode: str = Field(..., max_length=16)  # full | partial | partial_review | none
     oc_document_id: int | None = Field(None, ge=1)
     document_number: int | None = None
     document_type: str | None = Field(None, max_length=64)
@@ -397,7 +397,7 @@ def confirm_visit_document_delivery(
     body: ConfirmDocumentDeliveryBody,
     user: dict = Depends(require_pwa_profiles("chofer")),
 ):
-    """Confirmación masiva (modo simple). Usa cantidades reales del snapshot."""
+    """Confirma desde el detalle del documento o declara una parcial por revisar."""
     return visit_svc.confirm_document_delivery(
         user=user,
         plan_id=int(plan_id),

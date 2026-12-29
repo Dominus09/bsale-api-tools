@@ -16,6 +16,7 @@ import { loadOfflineBuildInfo } from "./offline-build"
 import {
   buildOfflineFingerprint,
   canReuseOfflineSnapshot,
+  canReuseStopDetails,
   type OfflineSnapshotFingerprint,
 } from "./offline-fingerprint"
 import {
@@ -296,10 +297,7 @@ export async function syncPlanForOffline(
   const canReuse = !force && dataOk && canReuseOfflineSnapshot(existing?.fingerprint, nextFp)
   const previous = canReuse ? await getOfflineClients(userId, planId) : null
   checkSession()
-  const knownKeys = new Set((previous?.items || []).map(item => (item as DriverClientCard | null)?.customer_key))
-  // Las visitas y los folios pueden cambiar sin que cambie la versión del picking.
-  // Una sustitución de clientes exige volver a preparar también las fichas.
-  if (canReuse && knownKeys.size === list.length && list.every(c => knownKeys.has(c.customer_key))) {
+  if (canReuse && canReuseStopDetails(previous?.items || [], list)) {
     await saveOfflineClients(userId, planId, {
       items: list, count: list.length, summary: summary || undefined, syncedAt,
     })

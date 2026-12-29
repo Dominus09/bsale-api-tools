@@ -3,6 +3,7 @@ import { describe, it } from "node:test"
 import {
   buildOfflineFingerprint,
   canReuseOfflineSnapshot,
+  canReuseStopDetails,
   fingerprintKey,
   fingerprintsEqual,
   hasReliablePickingIdentity,
@@ -80,4 +81,13 @@ describe("offline-fingerprint", () => {
     assert.equal(canReuseOfflineSnapshot(a, b), false)
     assert.equal(pickingIdentityChanged(a, b), true)
   })
+})
+
+it("refresca ficha si gerencia cambia el orden o anula una visita sin cambiar el picking", () => {
+  const a = { customer_key: "id:1", route_order: 1, visit_id: 42, attention_status: "completed" }
+  const b = { customer_key: "id:2", route_order: 2 }
+  assert.equal(canReuseStopDetails([a, b], [a, b]), true)
+  assert.equal(canReuseStopDetails([a, b], [{ ...a, visit_id: null, attention_status: "pending" }, b]), false)
+  assert.equal(canReuseStopDetails([a, b], [{ ...b, route_order: 1 }, { ...a, route_order: 2 }]), false)
+  assert.equal(canReuseStopDetails([a, b], [a, a]), false)
 })

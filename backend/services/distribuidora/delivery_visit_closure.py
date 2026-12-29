@@ -54,6 +54,10 @@ def assert_finalize_ready(
     evidence = visit_repo.list_evidence(cur, visit_id)
     conf = _active_conformity(cur, visit_id)
 
+    review_ids = {d["id"] for d in docs if d.get("quantity_review_pending")}
+    if review_ids and status != "partial":
+        raise HTTPException(status_code=422, detail="Hay una entrega parcial pendiente de revisión")
+
     review = "verified"
     notes: list[str] = []
     gps_meta: dict[str, Any] = {}
@@ -101,7 +105,19 @@ def assert_finalize_ready(
                     + ", ".join(str(x) for x in missing)
                 ),
             )
-        if not lines:
+        if review_ids:
+            # La excepción solo cubre folios declarados por el servidor como
+            # parcial simple. Nunca completa borradores ni omite otros folios.
+            line_docs = {ln.get("document_result_id") for ln in lines}
+            if (
+                len(docs) != len(set(expected_related_ids))
+                or line_docs != {d["id"] for d in docs} - review_ids
+                or any(d.get("result_status") not in ("full", "partial", "none") for d in docs)
+            ):
+                raise HTTPException(status_code=422, detail="Revisa los documentos pendientes de esta visita")
+            review = "pending_review"
+            notes.append("partial_quantities_pending")
+        if not lines and not review_ids:
             raise HTTPException(
                 status_code=422,
                 detail="Debe registrar cantidades por línea antes de finalizar",
@@ -139,7 +155,7 @@ def assert_finalize_ready(
                 status_code=422,
                 detail="Entrega completa no puede tener faltantes; use parcial",
             )
-        if status == "partial" and total_undel <= 0:
+        if status == "partial" and total_undel <= 0 and not review_ids:
             raise HTTPException(
                 status_code=422,
                 detail="Entrega parcial requiere diferencias registradas",
@@ -246,7 +262,7 @@ def assert_finalize_ready(
         # Observaciones de entrega → delivery_visits.result_note (distinto de
         # observaciones comerciales del cliente en ficha/picking).
         delivery_obs = (result_note or "").strip()
-        if status == "partial" and not delivery_obs:
+        if status == "partial" and not delivery_obs and (not review_ids or total_undel > 0):
             raise HTTPException(
                 status_code=422,
                 detail=(
@@ -375,6 +391,7 @@ def assert_finalize_ready(
 
     return {
         "closure_review_status": review,
+        "quantity_review_pending": bool(review_ids),
         "notes": notes,
         "gps_meta": gps_meta,
     }

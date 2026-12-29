@@ -217,7 +217,7 @@ function DispatchCard({ row, date }: { row: SeguimientoDriverRow; date: string }
         </span>
         {(row.pending_gps_review ?? 0) > 0 ? (
           <span className="text-sky-300">
-            GPS por revisar: {row.pending_gps_review}
+            Gestiones por revisar · {row.pending_gps_review}
           </span>
         ) : null}
       </div>
@@ -563,7 +563,7 @@ export default function SeguimientoEntregasPage() {
               tone="brand"
             />
             <KpiCard
-              label="GPS revisar"
+              label="Por revisar"
               value={k?.pending_gps_review ?? 0}
               icon={Crosshair}
               tone={(k?.pending_gps_review ?? 0) > 0 ? "info" : "neutral"}
@@ -690,7 +690,7 @@ export default function SeguimientoEntregasPage() {
                           ) : null}
                           <div className="mt-1.5 flex flex-wrap gap-2 text-xs">
                             {item.requires_review ? (
-                              <span className="text-sky-300">GPS pendiente de revisión</span>
+                              <span className="text-sky-300">Gestión por revisar</span>
                             ) : (
                               <span className="text-lq-on-graphite-muted">
                                 GPS {item.closure_review_status || "—"}

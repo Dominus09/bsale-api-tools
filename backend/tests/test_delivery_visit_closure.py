@@ -727,3 +727,48 @@ def test_partial_customer_rejection_requires_photo(monkeypatch):
             expected_related_ids=[1],
         )
     assert "fotografía" in str(ei.value.detail).lower()
+
+
+def test_mixed_partial_review_never_excuses_missing_or_incomplete_documents(monkeypatch):
+    docs = [
+        {"id": 20, "related_document_id": 10, "result_status": "partial",
+         "quantity_review_pending": True},
+        {"id": 21, "related_document_id": 11, "result_status": "full"},
+    ]
+    lines = [{"document_result_id": 21, "source_detail_id": 2, "planned_units": 3,
+              "delivered_units": 3, "undelivered_units": 0}]
+    payments = [{"document_result_id": 20}, {"document_result_id": 21}]
+    monkeypatch.setattr(closure.visit_repo, "list_document_results", lambda *_: docs)
+    monkeypatch.setattr(closure.visit_repo, "list_line_results", lambda *_: lines)
+    monkeypatch.setattr(closure.visit_repo, "list_active_collections", lambda *_: payments)
+    monkeypatch.setattr(closure.visit_repo, "list_evidence", lambda *_: [])
+    monkeypatch.setattr(closure.visit_repo, "get_conformity", lambda *_: None)
+
+    def close():
+        return closure.assert_finalize_ready(
+            FakeCur(), visit={"id": 1}, status="partial", result_reason=None, result_note=None,
+            has_end_gps=True, expected_related_ids=[10, 11],
+        )
+    assert close()["closure_review_status"] == "pending_review"
+    payments.pop()
+    with pytest.raises(HTTPException, match="forma de pago"):
+        close()
+    payments.append({"document_result_id": 21})
+    docs[1]["result_status"] = "pending"
+    with pytest.raises(HTTPException, match="documentos pendientes"):
+        close()
+    docs[1]["result_status"] = "full"
+    lines.clear()
+    with pytest.raises(HTTPException, match="documentos pendientes"):
+        close()
+    docs.pop()
+    with pytest.raises(HTTPException, match="Faltan resultados"):
+        close()
+    docs.append({"id": 21, "related_document_id": 11, "result_status": "partial",
+                 "quantity_review_pending": True})
+    assert close()["closure_review_status"] == "pending_review"
+    for doc in docs:
+        doc.pop("quantity_review_pending")
+        doc["notes"] = "Entrega parcial. Diferencias pendientes de revisión."
+    with pytest.raises(HTTPException, match="cantidades"):
+        close()
