@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import {Completion} from "@/components/sales-contacts"
+import {phoneStatus} from "@/lib/contact-phone"
 import {ContactContext,useContactBook,contactWhatsapp} from "@/components/use-sales-contacts"
 import {SalesMap} from "@/components/sales-map"
 import {clp,OrderCard,RouteCard,useOrders,whatsapp} from "@/components/sales-dashboard"
@@ -292,8 +293,8 @@ export default function VendedoresPage() {
         <SalesIcon id="contacts"/>
         <span>Verificar clientes
           <small>{contacts.items.length
-            ? "Pendientes · Teléfono ("+contacts.items.filter(r=>!r.data.verified).length+") · Ubicación ("+contacts.items.filter(r=>!r.data.geo_verified).length+")"
-            : "Completar teléfono y ubicación"}</small>
+            ? "Teléfonos por verificar · "+contacts.items.filter(r=>phoneStatus(r.data)!=="Verificados").length
+            : "Completar y verificar teléfonos"}</small>
           {!!contacts.queue.length&&<small>Sin sincronizar · {contacts.queue.length}</small>}
         </span>
         <span aria-hidden="true">›</span>

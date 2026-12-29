@@ -535,8 +535,6 @@ html:has(.order-session),body:has(.order-session){overflow-x:clip}
 .contact-dialog .phone-entry:has(input[aria-invalid=true]){border-color:#ff8ea5}
 .seller .contact-dialog .phone-entry input[type=tel]{width:100%;min-width:0;margin:0;border:0;background:transparent;outline:none;font-variant-numeric:tabular-nums;letter-spacing:.045em}
 .contact-dialog .verify{padding:10px;background:#202630;border-radius:10px}
-.contact-dialog small.contact-point{display:flex;gap:6px 18px;flex-wrap:wrap}
-.contact-point b{white-space:nowrap;display:block;color:#fff}
 .contact-dialog textarea{resize:vertical}
 .seller .contact-dialog :is(input:not([type=checkbox]),textarea,select),.seller .completion input{display:block;width:100%;min-width:0;border:1px solid var(--border);border-radius:10px;background:#222630;font-size:16px;color:inherit;padding:10px;min-height:44px;margin:4px 0}
 .contact-dialog>.btn-primary{margin-top:12px;width:100%}

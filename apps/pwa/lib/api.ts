@@ -6,6 +6,7 @@ import {
   type AuthMe,
 } from "./auth"
 import { multipartAuthHeaders } from "./multipart-headers"
+import { contactPayload, type QueuedContact } from "./contact-phone"
 import { getApiBase } from "./api-base"
 import { CONNECT_ERROR_ES } from "./api-proxy-target"
 
@@ -1140,9 +1141,9 @@ const contactsPath="/distribuidora/pwa/sales/contacts"
 export function getContacts(signal:AbortSignal){
   return apiFetch<{seller:string;items:SalesContact[]}>(contactsPath,{signal,cache:"no-store"})
 }
-export function sendContact(row:SalesContact,ticket:string,signal:AbortSignal){
-  return apiFetch<SalesContact>(contactsPath+"/"+row.id+"/"+ticket,{method:"PUT",signal,
-    body:JSON.stringify({...row.data,version:row.version,seller:row.seller})})
+export function sendContact(entry:QueuedContact,signal:AbortSignal){
+  return apiFetch<SalesContact>(contactsPath+"/"+entry.row.id+"/"+entry.ticket,{method:"PUT",signal,
+    body:JSON.stringify(contactPayload(entry))})
 }
 
 export function getRecovery(signal:AbortSignal){

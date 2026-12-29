@@ -35,7 +35,7 @@ export function useContactBook(login:Login|null,seller:string|undefined,date:str
           const index=items.findIndex(c=>c.id===entry.row.id)
           if(index<0){blocked.push(entry.row.id);continue}
           try{
-            const row=await sendContact(entry.row,entry.ticket,ctrl.signal)
+            const row=await sendContact(entry,ctrl.signal)
             if(!valid()||row.seller!==code||row.id!==entry.row.id)throw Error()
             items[index]=row
             await save(session,cache,{date,items})
@@ -70,7 +70,7 @@ export function useContactBook(login:Login|null,seller:string|undefined,date:str
   const byId=new Map(items.map(c=>[c.id,c]))
   async function submit(row:SalesContact){
     if(!login||!key||seller!==row.seller||!byId.has(row.id))throw Error()
-    await queueContact(login,{row,ticket:crypto.randomUUID()})
+    await queueContact(login,{row,ticket:crypto.randomUUID(),phoneOnly:true})
     retry()
   }
   async function discard(id:number){

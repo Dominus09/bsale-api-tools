@@ -34,8 +34,9 @@ class Edit(BaseModel):
     person: str = Field(max_length=100)
     schedule: str = Field(max_length=120)
     note: str = Field(max_length=500)
-    lat: float | None = Field(ge=-56, le=-17)
-    lon: float | None = Field(ge=-76, le=-66)
+    # Phone-only edits leave location untouched. Older offline entries include both.
+    lat: float | None = Field(default=None, ge=-56, le=-17)
+    lon: float | None = Field(default=None, ge=-76, le=-66)
 
     @model_validator(mode="after")
     def consistent(self):
@@ -43,8 +44,10 @@ class Edit(BaseModel):
             raise ValueError("Se requieren teléfonos distintos.")
         if (self.verified and not self.phone) or (self.whatsapp!="none" and not getattr(self,self.whatsapp)):
             raise ValueError("Falta el teléfono seleccionado.")
-        if (self.lat is None) != (self.lon is None):
+        if ("lat" in self.model_fields_set) != ("lon" in self.model_fields_set) or (self.lat is None) != (self.lon is None):
             raise ValueError("Falta una coordenada.")
+        if "geo_verified" in self.model_fields_set and "lat" not in self.model_fields_set:
+            raise ValueError("La confirmación de ubicación requiere ambas coordenadas.")
         if self.geo_verified and self.lat is None:
             raise ValueError("Falta la ubicación del local.")
         return self
@@ -135,8 +138,10 @@ def update(user, client, ticket, edit):
             raise HTTPException(409, "El contacto cambió. Revisa la versión actual.")
         before = current["data"]
         after = edit.model_dump(exclude={"seller","version"})
-        # Older offline edits did not carry an explicit location confirmation.
-        if "geo_verified" not in edit.model_fields_set:
+        if "lat" not in edit.model_fields_set:
+            after.update({k: before[k] for k in ("lat", "lon", "geo_verified")})
+        elif "geo_verified" not in edit.model_fields_set:
+            # Older offline edits did not carry an explicit location confirmation.
             after["geo_verified"] = before["geo_verified"] and all(before[k] == after[k] for k in ("lat", "lon"))
         if (before["phone"] and not after["phone"]) or (before["lat"] is not None and after["lat"] is None):
             raise HTTPException(422, "Reemplaza el teléfono o ubicación existente sin borrarlo.")
@@ -162,6 +167,24 @@ def update(user, client, ticket, edit):
         return contact(db.fetchone())
 
 
+def _pending_fields(edits):
+    """A newer note can inherit outstanding Bsale changes from earlier revisions."""
+    by_client = {}
+    # The inbox query orders versions newest first. Restart at each completed review.
+    for edit in reversed(edits):
+        client = edit["client_id"]
+        if edit["processed_at"] or not edit["pending"]:
+            by_client.pop(client, None)
+        else:
+            fields = by_client.setdefault(client, set())
+            fields.update(k for k in ("phone", "alternate", "lat", "lon")
+                          if edit["before_data"].get(k) != edit["after_data"].get(k))
+        fields = by_client.get(client, set())
+        edit["phone_pending"] = bool(fields & {"phone", "alternate"})
+        edit["geo_pending"] = bool(fields & {"lat", "lon"})
+    return {e["client_id"]: (e["phone_pending"], e["geo_pending"]) for e in edits if e["latest"]}
+
+
 def inbox(user):
     with session(user, False) as (db, _, _):
         db.execute(f"""SELECT e.ticket,e.client_id,e.seller_code,coalesce(v.nombre,e.seller_code) AS seller,
@@ -172,16 +195,20 @@ def inbox(user):
             LEFT JOIN bsale.vendedores_app v ON v.codigo=e.seller_code
             WHERE e.company_id=3 ORDER BY e.version DESC""")
         edits = db.fetchall()
+        pending = _pending_fields(edits)
         db.execute("SELECT codigo,nombre FROM bsale.vendedores_app WHERE activo AND tipo_usuario='vendedor' ORDER BY nombre")
         sellers = db.fetchall()
         items = []
         for rep in sellers:
             db.execute(READ+" ORDER BY name,id", (rep["codigo"],))
             clients = [contact(row) for row in db.fetchall()]
+            for client in clients:
+                client["phone_pending"], client["geo_pending"] = pending.get(client["id"], (False, False))
             items.extend(clients)
             rows = [c["data"] for c in clients]
-            rep.update(total=len(rows), complete=sum(r["verified"] and r["geo_verified"] for r in rows),
-                       geo_verified=sum(r["geo_verified"] for r in rows), verified=sum(r["verified"] for r in rows),
+            verified = sum(r["verified"] for r in rows)
+            rep.update(total=len(rows), complete=verified,
+                       geo_verified=sum(r["geo_verified"] for r in rows), verified=verified,
                        missing=sum(not r["phone"] for r in rows), no_geo=sum(r["lat"] is None for r in rows))
         return dict(edits=edits, sellers=sellers, items=items)
 

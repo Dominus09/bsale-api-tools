@@ -117,7 +117,7 @@ export function localDraft(login:Login,seller:string,client:number,change?:Draft
 }
 
 // A string prefix keeps the outbox outside user ID ranges for visits.
-type QueuedContact={row:import("./api").SalesContact;ticket:string}
+import type {QueuedContact} from "./contact-phone"
 const contactKey=(login:Login,seller:string)=>["contacts",login.uid,seller]
 export function contactQueue(login:Login,seller:string){
   const key=contactKey(login,seller)

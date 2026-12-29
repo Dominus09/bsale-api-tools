@@ -600,7 +600,26 @@ test("Elegir un formato del historial arma una propuesta nueva sin modificar el 
  assert.ok(guidedSelection({...ctx,startWith:4}).every(i=>i.product.id!==4))
 })
 
-import {pastedPhone,validPhone} from "./contact-phone.ts"
+import {contactPayload,pastedPhone,phoneStatus,validPhone} from "./contact-phone.ts"
+test("El avance cuenta solo números válidos confirmados, incluso sin georreferencia",()=>{
+  const data={phone:"912345678",verified:true,lat:null,lon:null,geo_verified:false}
+  assert.equal(phoneStatus(data),"Verificados")
+  assert.equal(phoneStatus({...data,verified:false,geo_verified:true}),"Por verificar")
+  for(const phone of ["","91234","9123456789"])assert.equal(phoneStatus({...data,phone}),"Sin número")
+})
+
+test("La edición telefónica omite ubicación sin modificar la copia ni los reintentos antiguos",()=>{
+  const phones={phone:"912345678",alternate:"652345678",verified:true,person:"QA",
+    whatsapp:"alternate",schedule:"Martes",note:"Prueba"}
+  const stamp={seller:"ruta-qa",version:"a".repeat(64)}
+  const data={...phones,lat:-42.3,lon:-73.5,geo_verified:true}
+  const entry={ticket:"ticket-qa",row:{...stamp,data}}
+  assert.deepEqual(contactPayload({...entry,phoneOnly:true}),{...phones,...stamp})
+  assert.deepEqual(contactPayload(entry),{...phones,...stamp,lat:-42.3,lon:-73.5,geo_verified:true})
+  delete data.geo_verified
+  assert.deepEqual(contactPayload(entry),{...phones,...stamp,lat:-42.3,lon:-73.5})
+})
+
 test("Contacto chileno sin recortar números, extensiones ni teléfonos adicionales",()=>{
  for(const n of ["912345678","221234567"])assert.ok(validPhone(n))
  for(const n of ["","+56912345678","123456789","9123456789","91234567","9abcdefgh","91234 5678"])

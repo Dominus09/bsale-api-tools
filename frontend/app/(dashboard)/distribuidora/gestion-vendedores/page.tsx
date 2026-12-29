@@ -244,7 +244,7 @@ export default function SalesManagement(){
       {[[ "Vendedores",state.items.length],["Vinculados",state.items.filter(r=>r.user_id!=null).length],["Jornadas iniciadas",state.items.filter(r=>r.journey_id!=null).length],["Clientes programados",state.items.reduce((n,r)=>n+r.planned,0)]].map(([label,value])=><Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p></CardContent></Card>)}
     </div>}
     {state.can_assign&&(tab==="Cartera"||tab==="Cambios")&&<Portfolio key={tab} inbox={tab==="Cambios"} sellers={state.items}>{!loading&&<QuellonPanel date={state.date}/>}</Portfolio>}
-    {state.can_assign&&tab==="Verificación"&&!loading&&<ContactInbox/>}
+    {state.can_assign&&tab==="Verificación"&&!loading&&<ContactInbox view="phones" openChanges={()=>open("Cambios")}/>}
     {state.can_assign&&tab==="Estrategias"&&<a className="inline-block text-sm font-semibold underline" href="/distribuidora/maestro-logistico?tab=comercial">Clasificar productos en el maestro logístico</a>}
     {state.can_assign&&tab==="Pendientes"&&<DiscountRequests/>}
     {state.can_assign&&tab==="Estrategias"&&<StrategyEditor plans={<PlanEditor sellers={state.items}/>} day={state.date} sellers={state.items}/>}
