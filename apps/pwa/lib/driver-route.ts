@@ -1,4 +1,5 @@
 import type { SafeClientCard } from "./clients-list-safe"
+import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "./navigation.ts"
 import { haversineMeters } from "./geo.ts"
 import { outboxUiGroup, type OutboxOperation } from "./offline-outbox-types.ts"
 
@@ -65,7 +66,7 @@ export function numberStops<T extends RouteStop>(stops: T[], otherStops: RouteSt
 
 export function callablePhone(raw: string | null | undefined) {
   const number = String(raw ?? "").trim().replace(/[() .-]/g, "")
-  return /^\+?\d+$/.test(number) && /[1-9]/.test(number) ? number : null
+  return /^(?:\+?56)?[2-9]\d{8}$/.test(number) ? "+56" + number.slice(-9) : null
 }
 
 export function stopLabel(c: RouteStop) {
@@ -73,12 +74,46 @@ export function stopLabel(c: RouteStop) {
     ? c.route_order : null
 }
 
-export function distanceTo(c: RouteStop, origin: Origin | null) {
+type Destination = Pick<RouteStop, "latitude" | "longitude" | "has_coordinates"> & {
+  address?: string | null
+  city?: string | null
+}
+
+function validCoordinates(c: Destination): c is Destination & { latitude: number; longitude: number } {
   const { latitude, longitude } = c
-  if (!origin || c.has_coordinates === false || typeof latitude !== "number" || typeof longitude !== "number" ||
-    !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 ||
-    (latitude === 0 && longitude === 0)) return null
-  return haversineMeters(origin.lat, origin.lng, latitude, longitude)
+  return c.has_coordinates !== false && typeof latitude === "number" && typeof longitude === "number"
+    && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180 && latitude !== 0 && longitude !== 0
+}
+
+function cleanLabel(value?: string | null) {
+  const label = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : ""
+  return /^(?:[0\s.-]+|n\/?a|s\/n|sin (?:direccion|nombre|datos?)|no informa(?:do)?)$/.test(fold(label)) ? "" : label
+}
+
+export function destinationLink(c: Destination) {
+  const city = cleanLabel(c.city)
+  if (c.has_coordinates && validCoordinates(c)) {
+    const nav = buildGoogleMapsNavigation({ latitude: c.latitude, longitude: c.longitude, city })
+    return { href: nav.google_maps_url, label: nav.likely_no_road_route ? "Ver ubicación" : "Cómo llegar", gps: true }
+  }
+  const address = cleanLabel(c.address)
+  const href = address && buildAddressSearchUrl({ address, city })
+  return href ? { href, label: "Buscar dirección", gps: false } : null
+}
+
+export function stopNames(c: Pick<SafeClientCard, "client_name" | "fantasy_name">) {
+  const shop = cleanLabel(c.fantasy_name)
+  const legal = cleanLabel(c.client_name)
+  return {
+    title: shop || legal || "Sin nombre",
+    subtitle: shop && legal && fold(legal) !== fold(shop) ? legal : "",
+  }
+}
+
+export function distanceTo(c: RouteStop, origin: Origin | null) {
+  return origin && validCoordinates(c)
+    ? haversineMeters(origin.lat, origin.lng, c.latitude, c.longitude)
+    : null
 }
 
 // El orden publicado no cambia al buscar, ordenar por distancia o filtrar.
@@ -102,7 +137,15 @@ function fold(text: string) {
 export function matchesStop(c: SafeClientCard, query: string) {
   const q = fold(query)
   if (!q) return true
+  // Al indicar el tipo, evitar resultados de otra OC o una dirección con el mismo número.
+  const reference = /^(folio|factura|boleta|oc)\s*(?:n[º°o.]?\s*)?[#-]?\s*([\d.]+)$/.exec(q)
+  if (reference) {
+    const digits = reference[2].replace(/\./g, "")
+    const numbers = reference[1] === "oc" ? c.oc_numbers : c.document_numbers
+    return Boolean(digits) && numbers.some(number => number.replace(/\./g, "").includes(digits))
+  }
   const fields = [c.client_name, c.fantasy_name, c.city, c.address, c.observations,
     ...c.document_numbers, ...c.oc_numbers]
-  return fields.some(value => typeof value === "string" && fold(value).includes(q))
+  const text = fields.filter((value): value is string => typeof value === "string").map(fold)
+  return q.split(/\s+/).every(term => text.some(value => value.includes(term)))
 }

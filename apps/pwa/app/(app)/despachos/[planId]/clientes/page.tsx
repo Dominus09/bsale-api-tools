@@ -10,9 +10,9 @@ import { moneyCLP } from "@/lib/delivery-flow"
 import { formatDistanceM } from "@/lib/geo"
 import { asAmount } from "@/lib/money-display"
 import { normalizeClientCards, type SafeClientCard } from "@/lib/clients-list-safe"
-import { attention, isIncident, isManaged, localLabel, matchesStop, nextStop, numberStops, orderedStops, stopLabel, type Origin } from "@/lib/driver-route"
+import { attention, destinationLink, stopNames, isIncident, isManaged, localLabel, matchesStop, nextStop, numberStops, orderedStops, stopLabel, type Origin } from "@/lib/driver-route"
 import { useRouteRecords } from "@/lib/use-route-records"
-import { buildAddressSearchUrl, buildGoogleMapsNavigation } from "@/lib/navigation"
+import styles from "./locate.module.css"
 import { isDeviceOffline, readOfflineClients } from "@/lib/offline-load"
 import { formatSyncedAt } from "@/lib/offline-store"
 import { setActivePlanId } from "@/lib/active-plan"
@@ -26,24 +26,22 @@ type SortMode = "route" | "near" | "name"
 function NextStop({ stop, planId, near }: { stop: SafeClientCard; planId: number; near: boolean }) {
   const number = stopLabel(stop)
   const resume = attention(stop) === "in_progress"
-  const coords = stop.latitude !== null && stop.longitude !== null && (stop.latitude !== 0 || stop.longitude !== 0)
-    ? buildGoogleMapsNavigation({
-        latitude: stop.latitude, longitude: stop.longitude, city: stop.city, clientName: stop.client_name,
-      }) : null
-  const url = coords?.google_maps_url || (stop.address ? buildAddressSearchUrl(stop) : null)
+  const nav = destinationLink(stop)
+  const { title, subtitle } = stopNames(stop)
   return (
     <section className="card route-next-stop" aria-label="Próxima parada">
       <div className="driver-eyebrow">
-        {resume ? "Retomar atención" : near && coords ? "Pendiente más cercano" : "Siguiente pendiente"}
+        {resume ? "Retomar atención" : near && nav?.gps ? "Pendiente más cercano" : "Siguiente pendiente"}
         {number ? " · Parada " + number : ""}
       </div>
-      <h3>{stop.client_name || "Cliente"}</h3>
+      <h3>{title}</h3>
+      {subtitle && <p className={styles.legal}>{subtitle}</p>}
       <p>{[stop.address, stop.city].filter(Boolean).join(", ") || "Sin dirección"}</p>
       {stop.observations && <p className="route-obs">{stop.observations}</p>}
-      {!coords && url ? <p>Dirección estimada · sin GPS verificado</p> : null}
+      {!nav?.gps && <p className="route-obs">{nav ? "Sin GPS. Confirma la dirección antes de ir." : "Sin ubicación. Revisa el contacto en la ficha."}</p>}
       <div className="btn-row">
-        {url && <a href={url} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">
-          {!coords ? "Buscar dirección" : coords.likely_no_road_route ? "Ver ubicación" : "Navegar"}
+        {nav && <a href={nav.href} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">
+          {nav.label}
         </a>}
         <AppLink className="btn btn-primary" href={`/despachos/${planId}/clientes/${encodeURIComponent(stop.customer_key)}`}>
           {resume ? "Retomar" : "Abrir ficha"}
@@ -177,9 +175,10 @@ export default function ClientesPage() {
     }, 450)
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [q, snapshot, planId, items])
-  const visible = rows.filter(({ c }) => filters[filter](c) && (matchesStop(c, q) ||
+  const searching = Boolean(q.trim())
+  const visible = rows.filter(({ c }) => (searching || filters[filter](c)) && (matchesStop(c, q) ||
     (expanded?.query === q.trim() && expanded.keys.has(c.customer_key))))
-  if (sortMode === "name") visible.sort((a, b) => String(a.c.client_name || "").localeCompare(String(b.c.client_name || ""), "es"))
+  if (sortMode === "name") visible.sort((a, b) => stopNames(a.c).title.localeCompare(stopNames(b.c).title, "es"))
 
   return (
     <div className="stack-gap driver-clients">
@@ -203,55 +202,69 @@ export default function ClientesPage() {
         {waiting} sin confirmar · Revisar envíos
       </button>}
       <OfflineOutboxPanel open={outboxOpen} onClose={() => setOutboxOpen(false)} />
-      {next && !q.trim() && (filter === "all" || filter === "pending" || filter === "in_progress") &&
+      <form role="search" className={styles.search} onSubmit={e => {
+        e.preventDefault()
+        e.currentTarget.querySelector("input")?.blur()
+      }}>
+        <svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="2" aria-hidden>
+          <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
+        </svg>
+        <input id="client-search" type="search" aria-label="Buscar cliente, dirección, folio u OC"
+          value={q} onChange={e => setQ(e.target.value)} placeholder="Cliente, dirección, folio u OC"
+          autoComplete="off" enterKeyHint="search" spellCheck={false} />
+        {q && <button type="button" aria-label="Borrar búsqueda" onClick={() => setQ("")}>×</button>}
+      </form>
+      {next && !searching && (filter === "all" || filter === "pending" || filter === "in_progress") &&
         <NextStop stop={next} planId={planId} near={sortMode === "near" && Boolean(origin)} />}
 
-      <div className="field" style={{ marginBottom: 0 }}>
-        <input id="client-search" type="search" aria-label="Buscar cliente, dirección, folio u OC"
-          value={q} onChange={e => setQ(e.target.value)}
-          placeholder="Cliente, dirección, folio u OC" autoComplete="off" enterKeyHint="search" />
-      </div>
-      <div className="filter-chips" role="group" aria-label="Filtro de clientes">
-        {filterOptions.map(([key, label]) => {
-          const count = items.filter(filters[key]).length
-          if (count === 0 && (key === "local" || key === "in_progress") && filter !== key) return null
-          return <button key={key} type="button" className={`filter-chip${filter === key ? " active" : ""}`}
-            aria-pressed={filter === key} onClick={() => setFilter(key)}>{label} ({count})</button>
-        })}
-      </div>
-      <div className="route-order-bar">
-        <p className="driver-list-count" aria-live="polite">{visible.length} en esta vista</p>
-        <select aria-label="Orden de clientes" value={sortMode} onChange={e => {
-          setOrigin(null)
-          setSortMode(e.target.value as SortMode)
-        }}>
-          <option value="route">Orden de ruta</option>
-          <option value="near">Más cercano</option>
-          <option value="name">Nombre</option>
-        </select>
-      </div>
-      {sortMode === "near" && <p className="driver-list-count">
-        {gpsError ? "Sin ubicación del teléfono. Se conserva el orden de ruta." :
-          !origin ? "Buscando tu ubicación…" : "Distancias en línea recta. Las paradas sin ubicación quedan al final."}
-      </p>}
+      {searching ? (
+        <p className="driver-list-count" aria-live="polite">{visible.length} {visible.length === 1 ? "coincidencia" : "coincidencias"} en toda la ruta</p>
+      ) : <>
+        <div className="filter-chips" role="group" aria-label="Filtro de clientes">
+          {filterOptions.map(([key, label]) => {
+            const count = items.filter(filters[key]).length
+            if (count === 0 && (key === "local" || key === "in_progress") && filter !== key) return null
+            return <button key={key} type="button" className={`filter-chip${filter === key ? " active" : ""}`}
+              aria-pressed={filter === key} onClick={() => setFilter(key)}>{label} ({count})</button>
+          })}
+        </div>
+        <div className="route-order-bar">
+          <p className="driver-list-count" aria-live="polite">{visible.length} en esta vista</p>
+          <select aria-label="Orden de clientes" value={sortMode} onChange={e => {
+            setOrigin(null)
+            setSortMode(e.target.value as SortMode)
+          }}>
+            <option value="route">Orden de ruta</option>
+            <option value="near">Más cercano</option>
+            <option value="name">Nombre</option>
+          </select>
+        </div>
+        {sortMode === "near" && <p className="driver-list-count">
+          {gpsError ? "Sin ubicación del teléfono. Se conserva el orden de ruta." :
+            !origin ? "Buscando tu ubicación…" : "Distancias en línea recta. Las paradas sin ubicación quedan al final."}
+        </p>}
+      </>}
       {loading && !items.length && <div className="empty">Cargando clientes…</div>}
-      {!loading && !error && !visible.length && <div className="empty">Sin clientes para esta búsqueda o filtro.</div>}
+      {!loading && !error && !visible.length && <div className="empty">{searching ? "Prueba el nombre del local, una calle o el número de folio." : "Sin clientes para este filtro."}</div>}
       {visible.map(({ c, distance_m }) => {
         const status = attention(c)
         const op = local.get(c.customer_key)
         const amount = asAmount(c.amount_total)
         const dist = formatDistanceM(distance_m)
+        const nav = destinationLink(c)
+        const { title, subtitle } = stopNames(c)
         const sem = resolveSemaphore({ status, resultReason: c.result_reason, semaphoreColor: c.semaphore_color, attentionLabel: c.attention_label_es })
         const val = validationLabelEs(c.closure_review_status)
         return (
-          <AppLink key={c.customer_key} href={`/despachos/${planId}/clientes/${encodeURIComponent(c.customer_key)}`}
-            className="card tap-card client-card driver-client-card" data-attention={status}>
+          <article key={c.customer_key} className={`card tap-card client-card driver-client-card ${styles.card}`} data-attention={status}>
             <div className="client-card-head">
               <h3 className="client-card-name">
                 <span className="client-stop">{stopLabel(c) ?? "—"}</span>
-                <span className="driver-client-name-text">{c.client_name || "Sin nombre"}</span>
+                <span className="driver-client-name-text">{title}
+                  {subtitle && <span className={styles.legal}>{subtitle}</span>}
+                </span>
               </h3>
-              <span className={`pill${c.has_coordinates ? " pill-ok" : ""}`}>{dist || (c.has_coordinates ? "GPS" : "Sin GPS")}</span>
+              <span className={`pill${nav?.gps ? " pill-ok" : ""}`}>{dist || (nav?.gps ? "GPS" : "Sin GPS")}</span>
             </div>
             <p className="muted" style={{ margin: "6px 0 0", fontSize: "0.86rem" }}>
               {[c.city, c.address].filter(Boolean).join(" · ") || "Sin dirección"}
@@ -267,9 +280,17 @@ export default function ClientesPage() {
               {val && <span className="pill">{val}</span>}
             </div>
             {c.observations && <div className="obs-block"><strong>Observaciones</strong><div>{c.observations}</div></div>}
-            <div className="driver-card-link">{op ? "Consultar registro" : isManaged(c) ? "Ver resultado" : status === "in_progress" ? "Retomar atención" : "Abrir ficha"}
-              <span aria-hidden="true">→</span></div>
-          </AppLink>
+            <div className={styles.actions}>
+              {nav && !isManaged(c) && !op &&
+                <a href={nav.href} target="_blank" rel="noopener noreferrer" className={styles.maps}>
+                  {nav.label}
+                </a>}
+              <AppLink className={styles.open} href={`/despachos/${planId}/clientes/${encodeURIComponent(c.customer_key)}`}>
+                {op ? "Consultar registro" : isManaged(c) ? "Ver resultado" : status === "in_progress" ? "Retomar atención" : "Abrir ficha"}
+                <span aria-hidden="true">→</span>
+              </AppLink>
+            </div>
+          </article>
         )
       })}
     </div>

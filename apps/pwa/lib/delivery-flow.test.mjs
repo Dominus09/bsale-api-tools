@@ -1,34 +1,13 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
-function moneyCLP(n) {
-  if (n == null || Number.isNaN(n)) return "—"
-  return new Intl.NumberFormat("es-CL", {
-    style: "currency",
-    currency: "CLP",
-    maximumFractionDigits: 0,
-  }).format(n)
-}
-
-function docKeyFromDocument(doc) {
-  const id = doc.related_document_id || doc.document_number
-  return id == null || id === "" ? "" : String(id)
-}
-
-function buildEntregaHref(planId, customerKey, step, extra) {
-  const enc = encodeURIComponent(customerKey)
-  const base = `/despachos/${planId}/clientes/${enc}/entrega`
-  if (step === "ficha") return `/despachos/${planId}/clientes/${enc}`
-  if (step == null) return base
-  const sub = typeof step === "number"
-    ? ["documentos", "cobranza", "cierre"][step - 1]
-    : step
-  let path = `${base}/${sub}`
-  if (sub === "documentos" && extra?.docKey) {
-    path += `/${encodeURIComponent(extra.docKey)}`
-  }
-  return path
-}
+import {
+  buildEntregaHref,
+  deliveryDocumentsReady,
+  deliveryProgress,
+  docKeyFromDocument,
+  moneyCLP,
+} from "./delivery-flow.ts"
 
 describe("delivery-flow helpers", () => {
   it("moneyCLP formatea CLP", () => {
@@ -50,5 +29,69 @@ describe("delivery-flow helpers", () => {
       "/despachos/12/clientes/C-1/entrega/documentos/99",
     )
     assert.equal(buildEntregaHref(12, "C-1", "ficha"), "/despachos/12/clientes/C-1")
+  })
+})
+
+describe("confirmación por factura", () => {
+  const product = { source_detail_id: 41, unidades: 4 }
+  const doc = {
+    related_document_id: 800,
+    document_number: 123,
+    products: [product],
+    product_count: 1,
+    quantities_registrable: true,
+    line_identity: "reliable",
+  }
+  const doc2 = { ...doc, related_document_id: 801, document_number: 124 }
+  const saved = { id: 91, related_document_id: 800, result_status: "full" }
+  const saved2 = { id: 92, related_document_id: 801, result_status: "partial" }
+  const line = { document_result_id: 91, source_detail_id: 41 }
+  const line2 = { document_result_id: 92, source_detail_id: 41 }
+
+  it("rechaza clientes sin documentos, con documentos faltantes o repetidos", () => {
+    assert.equal(deliveryDocumentsReady([], 0), false)
+    assert.equal(deliveryDocumentsReady([doc], 2), false)
+    assert.equal(deliveryDocumentsReady([doc, doc], 2), false)
+    assert.equal(deliveryDocumentsReady([doc, doc2], 2), true)
+    assert.equal(deliveryProgress([], 0, [], []).canPay, false)
+  })
+
+  it("mantiene en consulta OC sin factura o detalle no verificable", () => {
+    for (const change of [
+      { related_document_id: null },
+      { document_number: null },
+      { quantities_registrable: false },
+      { line_identity: "ambiguous_display_only" },
+      { products: [], product_count: 0 },
+      { product_count: 2 },
+      { products: [product, product], product_count: 2 },
+      { products: [{ ...product, source_detail_id: null }] },
+      { products: [{ ...product, unidades: 0 }] },
+      { products: [{ ...product, unidades: null }] },
+    ]) {
+      const docs = [doc, { ...doc2, ...change }]
+      const progress = deliveryProgress(docs, 2, [saved, saved2], [line, line2])
+      assert.equal(progress.documentsReady, false)
+      assert.equal(progress.doneCount, 1)
+      assert.equal(progress.canPay, false)
+    }
+  })
+
+  it("no cruza líneas entre folios ni avanza con un documento pendiente", () => {
+    const progress = deliveryProgress([doc, doc2], 2, [saved, saved2], [line, line])
+    assert.equal(progress.doneCount, 1)
+    assert.equal(progress.nextDoc.document_number, 124)
+    assert.equal(progress.canPay, false)
+    const pending = { ...saved2, result_status: "pending" }
+    assert.equal(deliveryProgress([doc, doc2], 2, [saved, pending], [line, line2]).canPay, false)
+    assert.equal(deliveryProgress([doc, doc2], 2, [saved, saved2], [line, line2]).canPay, true)
+  })
+
+  it("permite seguir al pago con entrega parcial y deriva sin entrega a incidencia", () => {
+    const rejected = { ...saved, result_status: "none" }
+    const noDelivery = deliveryProgress([doc], 1, [rejected], [line])
+    assert.equal(noDelivery.allSaved, true)
+    assert.equal(noDelivery.canPay, false)
+    assert.equal(deliveryProgress([doc, doc2], 2, [rejected, saved2], [line, line2]).canPay, true)
   })
 })

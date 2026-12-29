@@ -7,7 +7,7 @@ import { ApiError, getMyCliente } from "@/lib/api"
 import { getSessionUserId } from "@/lib/auth"
 import { breakdownBoxUnits } from "@/lib/box-units"
 import { formatRutDisplay } from "@/lib/format-rut"
-import { moneyCLP } from "@/lib/delivery-flow"
+import { deliveryDocumentsReady, moneyCLP } from "@/lib/delivery-flow"
 import {
   commercialProductLabel,
   productBarcodeLabel,
@@ -21,7 +21,8 @@ import {
 } from "@/lib/offline-v2-pilot-auth"
 import { resolveSemaphore, validationLabelEs } from "@/lib/semaphore"
 import { DeliveryLocalToolsHost } from "@/components/delivery-local-tools-host"
-import { callablePhone, localLabel } from "@/lib/driver-route"
+import styles from "../locate.module.css"
+import { callablePhone, destinationLink, stopNames, localLabel } from "@/lib/driver-route"
 import { useRouteRecords } from "@/lib/use-route-records"
 import { OfflineOutboxPanel } from "@/components/offline-outbox-panel"
 import { DeliveryVisitStart } from "@/components/delivery-visit-start"
@@ -167,15 +168,13 @@ export default function ClienteFichaPage() {
 
   const totals = useMemo(() => {
     if (!data) return { count: 0, amount: null as number | null }
-    const amount =
-      asAmount(data.amount_total) ??
-      asAmount(
-        (data.documents || []).reduce(
-          (acc, d) => acc + (typeof d.document_total === "number" ? d.document_total : 0),
-          0,
-        ),
-      )
-    return { count: data.document_count || data.documents?.length || 0, amount }
+    const docs = data.documents ?? []
+    const count = data.document_count ?? docs.length
+    const values = docs.map(doc => asAmount(doc.document_total))
+    const amount = count > 0 && docs.length === count
+      ? asAmount(data.amount_total) ?? (values.every(v => v != null) ? values.reduce((a, b) => a + b, 0) : null)
+      : null
+    return { count, amount }
   }, [data])
 
   if (error) {
@@ -193,12 +192,15 @@ export default function ClienteFichaPage() {
     return <div className="empty">Cargando ficha…</div>
   }
 
+  const hasDocuments = deliveryDocumentsReady(data.documents ?? [], totals.count)
   const c = data.client
   const phone = callablePhone(c.phone)
   const nav = data.navigation
   const facadeUrl = c.facade?.url || c.facade_photo || null
-  const locLabel = c.location_registration?.label_es || "Ubicación no disponible"
-  const gpsOk = Boolean(c.has_coordinates || c.location_registration?.verified)
+  const rut = formatRutDisplay(c.rut)
+  const destination = destinationLink(c)
+  const { title, subtitle } = stopNames(c)
+  const gpsOk = destination?.gps === true
   const visit = data.active_visit
   const closed = data.last_closed_visit
   const adminReview = Boolean(data.capabilities?.admin_review_pending)
@@ -221,6 +223,7 @@ export default function ClienteFichaPage() {
   const valLabel = validationLabelEs(closed?.closure_review_status)
   const obs = (c.observations || "").trim()
   const backClients = `/despachos/${planId}/clientes`
+  const folios = (data.documents ?? []).map(doc => doc.document_number).filter(Boolean)
   const loadGroup =
     (c.load_groups || [])[0]?.name ||
     ((c.load_groups || [])[0]?.load_batch_id
@@ -253,17 +256,17 @@ export default function ClienteFichaPage() {
           </button>
           <div className="ficha-head-main">
             <h2 className="client-card-name" style={{ fontSize: "1.15rem" }}>
-              {c.client_name || "Sin nombre"}
+              {title}
             </h2>
-            {c.fantasy_name ? (
+            {subtitle ? (
               <p className="muted" style={{ margin: "2px 0 8px", fontSize: "0.82rem" }}>
-                {c.fantasy_name}
+                {subtitle}
               </p>
             ) : null}
             <div className="ficha-summary" style={{ marginTop: 0 }}>
-              <span className="pill">RUT {formatRutDisplay(c.rut) || "—"}</span>
+              {rut && <span className="pill">RUT {rut}</span>}
               <span className={`pill${gpsOk ? " pill-ok" : ""}`}>
-                {gpsOk ? "GPS disponible" : locLabel}
+                {gpsOk ? "GPS disponible" : "Sin GPS"}
               </span>
             </div>
           </div>
@@ -271,31 +274,23 @@ export default function ClienteFichaPage() {
 
         {obs ? <div className="obs-block driver-ficha-obs"><strong>Observaciones de entrega</strong><div>{obs}</div></div> : null}
 
-        <div className="ficha-compact-row">
-          <span className="muted">Teléfono</span>
-          <span>
-            {phone ? (
-              <a href={`tel:${phone}`} style={{ color: "var(--accent)", fontWeight: 650 }}>
-                {c.phone}
-              </a>
-            ) : (
-              "—"
-            )}
-          </span>
-        </div>
-        <div className="ficha-compact-row">
-          <span className="muted">Dirección</span>
-          <span style={{ textAlign: "right" }}>{c.address || "—"}</span>
-        </div>
-        <div className="ficha-compact-row">
-          <span className="muted">Ciudad</span>
-          <span>{c.city || "—"}</span>
-        </div>
-
+        <p className={styles.address}>{[c.address, c.city].filter(Boolean).join(", ") || "Sin dirección"}</p>
+        {!gpsOk && <p className={styles.caution}>{destination
+          ? "Sin GPS. La búsqueda es aproximada. Confirma la dirección antes de ir."
+          : phone ? "Llama para confirmar la ubicación." : "Confirma la ubicación con despacho."}</p>}
+        {(destination || phone) && <div className={styles.actions}>
+          {destination && <a className={styles.maps} href={destination.href} target="_blank" rel="noopener noreferrer">
+            {destination.label}
+          </a>}
+          {phone && <a className={styles.call} href={`tel:${phone}`}>
+            Llamar <small>{phone}</small>
+          </a>}
+        </div>}
+        {!phone && <p className="driver-small-note">Sin teléfono válido</p>}
 
         <div className="ficha-kpi-grid">
           <div className="kpi">
-            <span className="kpi-label">Monto</span>
+            <span className="kpi-label">Facturado</span>
             <span className="kpi-value" style={{ fontSize: "0.92rem" }}>
               {totals.amount != null ? moneyCLP(totals.amount) : "—"}
             </span>
@@ -305,9 +300,9 @@ export default function ClienteFichaPage() {
             <span className="kpi-value">{totals.count}</span>
           </div>
           <div className="kpi">
-            <span className="kpi-label">Grupo</span>
+            <span className="kpi-label">{loadGroup || !folios.length ? "Grupo" : folios.length === 1 ? "Folio" : "Folios"}</span>
             <span className="kpi-value" style={{ fontSize: "0.78rem" }}>
-              {loadGroup || "—"}
+              {loadGroup || folios.join(", ") || "—"}
             </span>
           </div>
         </div>
@@ -411,6 +406,7 @@ export default function ClienteFichaPage() {
             customerKey={customerKey}
             clientName={c.client_name || "Cliente"}
             documentCount={totals.count}
+            documents={data.documents ?? []}
             documentTotalLabel={totals.amount != null ? moneyCLP(totals.amount) : "—"}
             p4Ready={Boolean(data.p4?.tables_ready)}
             p4Note={data.p4?.note_es}
@@ -430,9 +426,9 @@ export default function ClienteFichaPage() {
 
           {!offlineSource &&
           !adminReview &&
-          (data.capabilities?.start_delivery_visit ||
-            data.active_visit?.status === "in_progress" ||
-            data.capabilities?.create_new_visit_after_close) ? (
+          (data.active_visit?.status === "in_progress" ||
+            (hasDocuments && (data.capabilities?.start_delivery_visit ||
+              data.capabilities?.create_new_visit_after_close))) ? (
             <div className="btn-row">
               <AppLink
                 href={`/despachos/${planId}/clientes/${encodeURIComponent(customerKey)}/entrega/incidencia?reason=closed_store`}
@@ -451,7 +447,11 @@ export default function ClienteFichaPage() {
             </div>
           ) : null}
 
-          {offlineSource && offlineV2Ui ? (
+          {offlineSource && !hasDocuments ? (
+            <p className="banner banner-info">
+              Esta copia no tiene el pedido completo. Confirma la carga con bodega y actualiza el despacho con conexión.
+            </p>
+          ) : offlineSource && offlineV2Ui ? (
             <div className="stack-gap">
               <div className="banner banner-info">
                 <strong>Entrega sin conexión</strong>
@@ -498,7 +498,7 @@ export default function ClienteFichaPage() {
               locationRegistration={c.location_registration}
               facade={c.facade}
               facadePhoto={c.facade_photo}
-              navigationUrl={nav?.available ? nav.google_maps_url || null : null}
+              navigationUrl={destination?.gps ? destination.href : null}
               warnAccuracyM={data.p3?.gps_warn_accuracy_m}
               backHref={backClients}
               onChanged={() => setReloadToken((n) => n + 1)}

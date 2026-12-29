@@ -104,3 +104,64 @@ export function newPaymentRow(partial?: Partial<PaymentRow>): PaymentRow {
     note: partial?.note ?? "",
   }
 }
+
+type VisitRow = Record<string, unknown>
+type PayDocument = {
+  related_document_id?: number | null
+  document_type?: string | null
+  document_number?: number | null
+  document_total?: number | null
+  payment_method?: string | null
+}
+
+export function withoutDelivery(status: unknown) {
+  return status === "none" || status === "skipped"
+}
+
+export function paymentCards(
+  docs: PayDocument[],
+  results: VisitRow[],
+  collections: VisitRow[],
+  confirmed: ReadonlyMap<number, PaymentMethod>,
+) {
+  return docs.map((doc) => {
+    const id = Number(doc.related_document_id)
+    const matches = results.filter((row) => Number(row.related_document_id) === id)
+    const result = matches[0]
+    const resultId = Number(result?.id)
+    const status = String(result?.result_status ?? "")
+    const ready = Number.isSafeInteger(id) && id > 0 &&
+      matches.length === 1 && Number.isSafeInteger(resultId) && resultId > 0 &&
+      docs.filter((d) => Number(d.related_document_id) === id).length === 1 &&
+      results.filter((r) => Number(r.id) === resultId).length === 1 &&
+      ["full", "partial", "none", "skipped"].includes(status)
+    const saved = ready ? collections.filter((c) => Number(c.document_result_id) === resultId) : []
+    // No sustituir desde el flujo declarativo una cobranza con montos o ya verificada.
+    const locked = saved.length > 1 || saved.some((row) =>
+      row.declared_amount != null || row.verified_amount != null ||
+      validatePaymentMethod(String(row.method || "")) != null,
+    )
+    const methods = saved.map((row) => String(row.method || "")).filter(Boolean)
+    const local = ready && !locked ? confirmed.get(resultId) : null
+    const effective = local ? [local] : methods
+    const mismatch = withoutDelivery(status) && effective.some((method) => method !== "not_applicable")
+    return {
+      resultId: ready ? resultId : null,
+      label: `${doc.document_type || "Documento"} ${doc.document_number ?? "—"}`,
+      total: typeof doc.document_total === "number" && Number.isFinite(doc.document_total) ? doc.document_total : null,
+      expected: String(doc.payment_method ?? "").trim(),
+      status, locked, mismatch,
+      done: ready && !mismatch && (withoutDelivery(status) || effective.length > 0),
+      methods: effective,
+    }
+  })
+}
+
+export function confirmedPayment(
+  response: VisitRow, visitId: number, resultId: number, method: PaymentMethod,
+) {
+  const row = response?.collection as VisitRow | null
+  return response?.persisted === true && row?.method === method &&
+    Number(row.document_result_id) === resultId &&
+    (row.visit_id == null || Number(row.visit_id) === visitId)
+}

@@ -1,0 +1,72 @@
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  padding-left: 12px;
+  border-radius: 14px;
+}
+.search input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  height: 48px;
+  padding: 0;
+  border: none;
+  outline: 0;
+  background: none;
+  color: var(--text);
+}
+.search input::placeholder { color: var(--muted); font-size: .88rem; }
+.search input::-webkit-search-cancel-button { display: none; }
+.search button {
+  width: 44px;
+  height: 44px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 1.6rem;
+}
+.search:focus-within, .actions a:focus-visible {
+  outline: 2px solid #ff9ba7;
+  outline-offset: 2px;
+}
+.legal {
+  display: block;
+  font-size: .8rem;
+  font-weight: 400;
+  color: var(--muted);
+  margin-top: 3px;
+  letter-spacing: 0;
+}
+.card { position: relative; }
+.actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+.actions a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 6px;
+  font-size: .88rem;
+  font-weight: 680;
+  text-align: center;
+  border-radius: 11px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.open { gap: 6px; color: #ffb7bf; background: rgba(196,41,60,.15); }
+/* El cuerpo de la tarjeta abre la ficha. El enlace de Maps queda separado y por encima. */
+.open::after { content: ""; position: absolute; inset: 0; border-radius: 17px; }
+.maps { position: relative; z-index: 1; background: #183549; color: #bce3ff; }
+.call { flex-direction: column; gap: 2px; color: #acedd2; background: #123b32; }
+.call small { font-size: .72rem; font-weight: 500; }
+.address { margin: 12px 0 4px; line-height: 1.35; overflow-wrap: anywhere; }
+.caution { margin: 5px 0; color: #ffd487; font-size: .84rem; line-height: 1.4; }

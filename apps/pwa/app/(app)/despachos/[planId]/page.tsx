@@ -2,6 +2,8 @@
 
 import { useParams } from "next/navigation"
 import { useEffect, useState } from "react"
+import styles from "../departure.module.css"
+import { planLoadLabel } from "@/lib/plan-buckets"
 import { AppLink } from "@/components/app-link"
 import { RouteProgressCard } from "@/components/route-progress-card"
 import {
@@ -129,70 +131,52 @@ export default function DespachoDetailPage() {
           </span>
         </div>
 
-        <div className="kpi-row">
-          <div className="kpi">
-            <span className="kpi-label">Clientes</span>
-            <span className="kpi-value">{clients ?? "—"}</span>
-          </div>
-          <div className="kpi">
-            <span className="kpi-label">Documentos</span>
-            <span className="kpi-value">{docs ?? "—"}</span>
-          </div>
-          <div className="kpi">
-            <span className="kpi-label">Monto total</span>
-            <span className="kpi-value" style={{ fontSize: "0.95rem" }}>
-              {amount != null ? moneyCLP(amount) : "—"}
-            </span>
-          </div>
+        <p className={styles.quick}>
+          <strong>{plan.truck_name || "Vehículo por confirmar"}</strong>{plan.truck_plate ? " · " + plan.truck_plate : ""}
+          <br />{clients ?? "—"} clientes · {docs ?? "—"} documentos
+          {amount != null && planLoadLabel(plan) !== "Picking pendiente" && " · " + moneyCLP(amount)}
+        </p>
+        <div className={styles.pair}>
+          <AppLink href={`/despachos/${planId}/clientes`} className="btn btn-primary">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+            Ver clientes
+          </AppLink>
+          <AppLink href={`/despachos/${planId}/mapa`} className="btn btn-secondary">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+            Ver mapa
+          </AppLink>
         </div>
-
-        {!progress ? <p className="driver-small-note">Avance no disponible. Consulta los clientes del despacho.</p> : null}
-        <div className="meta-row">
-          <span className="muted">Vehículo</span>
-          <span>{plan.truck_name || "—"}</span>
-        </div>
-        <div className="meta-row">
-          <span className="muted">Patente</span>
-          <span>{plan.truck_plate || "—"}</span>
-        </div>
+        <p className={styles.tip}>Busca por local, calle, OC o folio. La lista también incluye clientes sin GPS.</p>
       </div>
 
       {plan.departure && (
         <section className="card" aria-label="Control de salida">
           <div className="meta-row">
             <strong>Antes de salir</strong>
-            <span className="muted">{plan.departure.version ? "Picking v" + plan.departure.version : "Sin picking"}</span>
+            <span className="muted">{planLoadLabel(plan)}</span>
           </div>
-          <p className="driver-small-note">
+          <p className={styles.tip}>
             {plan.driver_name || "Chofer asignado"} · {plan.departure.helpers.join(", ") ||
               (plan.departure.assistant_count === 0 ? "Sin peonetas" : "Peonetas por confirmar")}
           </p>
           {plan.departure.alerts.length > 0 && (
-            <ul style={{ color: "var(--warn)", fontSize: 14, paddingLeft: 18, marginBottom: 0 }}>
+            <ul className={styles.notes}>
               {plan.departure.alerts.map(note => <li key={note}>{note}</li>)}
             </ul>
           )}
         </section>
       )}
-
-      <RouteProgressCard progress={progress} nextHref={nextHref} />
-
-      <div className="btn-row driver-route-actions">
-        <AppLink
-          href={`/despachos/${planId}/clientes`}
-          className="btn btn-secondary"
-          style={{ textAlign: "center" }}
-        >
-          Ver clientes
-        </AppLink>
-        <AppLink
-          href={`/despachos/${planId}/mapa`}
-          className="btn btn-primary"
-          style={{ textAlign: "center" }}
-        >
-          Ver mapa
-        </AppLink>
-      </div>
+      {progress ? <RouteProgressCard progress={progress} nextHref={nextHref} /> :
+        <p className="driver-small-note">Avance no disponible. Consulta los clientes del despacho.</p>}
+      <details className={styles.flow}>
+        <summary>¿Cómo registro una entrega?</summary>
+        <ol>
+          <li>En <strong>Ver clientes</strong>, abre la ficha y confirma el local y la dirección.</li>
+          <li>Cuando llegues, toca <strong>Comenzar entrega</strong>. Revisa cada folio y registra lo recibido.</li>
+          <li>Marca cómo pagaron cada documento. Si quedó por cobrar, elige <strong>Pago pendiente</strong>.</li>
+          <li>Revisa el resumen, finaliza y espera la confirmación. Si no hay señal, comprueba los envíos pendientes antes de repetir.</li>
+        </ol>
+      </details>
     </div>
   )
 }

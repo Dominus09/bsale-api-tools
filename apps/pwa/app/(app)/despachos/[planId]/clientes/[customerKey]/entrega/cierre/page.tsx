@@ -9,6 +9,7 @@ import {
   filterActiveCollections,
   summarizeCollections,
 } from "@/lib/active-collections"
+import { withoutDelivery } from "@/lib/delivery-collection"
 import { docStatusLabel, paymentMethodLabel } from "@/lib/delivery-labels"
 import { resolveSemaphore } from "@/lib/semaphore"
 import { buildEntregaHref, moneyCLP } from "@/lib/delivery-flow"
@@ -59,7 +60,7 @@ export default function EntregaCierrePage() {
   const obsRequired = hasPartial
   const obsTrim = obs.trim()
 
-  const { payLabel, blockReason, sem } = useMemo(() => {
+  const { blockReason, sem } = useMemo(() => {
     let totalAmt = 0
     for (const d of docs) {
       const tot = typeof d.document_total === "number" ? d.document_total : 0
@@ -67,12 +68,6 @@ export default function EntregaCierrePage() {
     }
     const summary = summarizeCollections(cols, totalAmt)
     const declarative = cols.length > 0 && cols.every((c) => c.declared_amount == null)
-    const methods = Array.from(summary.byMethod.keys())
-    const pay =
-      methods.length > 0
-        ? methods.map((m) => paymentMethodLabel(m)).join(" · ")
-        : "Sin forma de pago declarada"
-
     let block: string | null = null
     const orphans = allCols.filter((c) => c.document_result_id == null)
     if (orphans.length > 0) {
@@ -83,8 +78,16 @@ export default function EntregaCierrePage() {
       block =
         "La cobranza vigente no cuadra con el total. Corrija antes de finalizar."
     }
-    if (docs.some(doc => !cols.some(col => Number(col.document_result_id) === Number(doc.id)))) {
-      block = "Declare la forma de pago de cada documento antes de finalizar."
+    if (docs.some(doc => !withoutDelivery(doc.result_status) &&
+      !cols.some(col => Number(col.document_result_id) === Number(doc.id) && col.method))) {
+      block = "Registra la forma de pago de cada documento entregado."
+    }
+    if (docs.some(doc => withoutDelivery(doc.result_status) &&
+      cols.some(col => Number(col.document_result_id) === Number(doc.id) && col.method !== "not_applicable"))) {
+      block = "Hay un pago asociado a un folio sin entrega. Vuelve a Pago y revisa el registro."
+    }
+    if (docs.length && docs.every(doc => withoutDelivery(doc.result_status))) {
+      block = "Si no entregaste ningún producto, vuelve a Pago y registra la incidencia."
     }
 
     if (!docs.length || !lines.length) {
@@ -95,7 +98,7 @@ export default function EntregaCierrePage() {
       status,
       resultReason: null,
     })
-    return { payLabel: pay, blockReason: block, sem: semaphore }
+    return { blockReason: block, sem: semaphore }
   }, [docs, cols, allCols, status])
 
   async function onFinalize() {
@@ -241,18 +244,22 @@ export default function EntregaCierrePage() {
           <span className="pill">{docs.length} doc{docs.length === 1 ? "" : "s"}</span>
         </div>
         <h2 style={{ margin: "0 0 8px", fontSize: "1.05rem" }}>{session.clientName}</h2>
-        <ul className="muted" style={{ margin: "0 0 10px", paddingLeft: 18, fontSize: "0.85rem" }}>
-          {docs.map((d) => (
-            <li key={String(d.id ?? d.document_number)}>
-              {String(d.document_type || "Doc")} {String(d.document_number ?? "—")} ·{" "}
-              {moneyCLP(typeof d.document_total === "number" ? d.document_total : null)} ·{" "}
-              {docStatusLabel(String(d.result_status || ""))}
-            </li>
-          ))}
-        </ul>
-        <p style={{ margin: 0, fontSize: "0.9rem" }}>
-          Forma de pago: <strong>{payLabel}</strong>
-        </p>
+        {docs.map((doc) => {
+          const methods = cols.filter((col) => Number(col.document_result_id) === Number(doc.id) && col.method)
+            .map((col) => paymentMethodLabel(col.method))
+          return <div key={String(doc.id)} style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+            <strong>{String(doc.document_type || "Folio")} {String(doc.document_number ?? "—")}</strong>
+            <p className="muted" style={{ margin: "4px 0", fontSize: ".84rem" }}>
+              {docStatusLabel(String(doc.result_status || ""))} · Total del folio {moneyCLP(typeof doc.document_total === "number" ? doc.document_total : null)}
+            </p>
+            <strong style={{ fontSize: ".91rem" }}>
+              {methods.join(" · ") || (withoutDelivery(doc.result_status) ? "No requiere pago" : "Pago sin registrar")}
+            </strong>
+          </div>
+        })}
+        <Link href={cobranzaHref} className="btn btn-secondary" style={{ display: "block", marginTop: 14 }}>
+          Revisar formas de pago
+        </Link>
       </div>
 
       <DeliveryShortages docs={docs} lines={lines} />
@@ -268,7 +275,7 @@ export default function EntregaCierrePage() {
           rows={5}
           value={obs}
           onChange={(e) => setObs(e.target.value)}
-          placeholder="Ej.: Cliente recibió parte del pedido. Quedaron 2 cajas pendientes."
+          placeholder="El cliente recibió parte del pedido. Quedaron 2 cajas pendientes."
           disabled={busy}
           maxLength={1000}
         />

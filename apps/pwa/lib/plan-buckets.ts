@@ -61,3 +61,15 @@ export function partitionPlansByDate<T extends { planning_date?: string | null }
   history.sort(byDateDesc)
   return { today, upcoming, history, unknown }
 }
+
+/** Un importe de facturación puede estar disponible incluso antes del picking. */
+export function planLoadLabel(plan: {
+  departure?: { version?: number | null } | null
+  amounts_basis?: string | null
+  document_count?: number | null
+}) {
+  if (plan.departure?.version) return "Picking v" + plan.departure.version
+  if (plan.departure || plan.amounts_basis === "document_total_with_tax" ||
+      (plan.document_count ?? 0) < 1) return "Picking pendiente"
+  return plan.amounts_basis === "picking_document_total_with_tax" ? "Monto del picking" : "Documentos"
+}

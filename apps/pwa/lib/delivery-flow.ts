@@ -1,5 +1,7 @@
 /** Helpers compartidos del circuito modular de entrega (P4.1). */
 
+import type { DriverDocument } from "./api"
+
 export type DeliveryStep = 1 | 2 | 3
 
 export const STEP = {
@@ -50,6 +52,35 @@ export function visitStatusLabel(status: string | null | undefined): string {
   return VISIT_STATUS_LABELS[status] || status
 }
 
+/** Una OC sola o un detalle ambiguo se pueden consultar, pero no confirmar. */
+export function deliveryDocumentReady(doc: DriverDocument): boolean {
+  const lines = doc.products ?? []
+  return (
+    Number.isSafeInteger(doc.related_document_id) && Number(doc.related_document_id) > 0 &&
+    Number.isSafeInteger(doc.document_number) && Number(doc.document_number) > 0 &&
+    doc.quantities_registrable !== false &&
+    doc.line_identity !== "ambiguous_display_only" && doc.line_identity !== "empty" &&
+    lines.length > 0 &&
+    (doc.product_count == null || doc.product_count === lines.length) &&
+    lines.every((line) =>
+      Number.isSafeInteger(line.source_detail_id) && Number(line.source_detail_id) > 0 &&
+      Number.isFinite(line.unidades) && Number(line.unidades) > 0
+    ) &&
+    new Set(lines.map((line) => line.source_detail_id)).size === lines.length
+  )
+}
+
+export function deliveryDocumentsReady(
+  documents: readonly DriverDocument[],
+  expectedCount: number,
+): boolean {
+  return (
+    expectedCount > 0 && documents.length === expectedCount &&
+    documents.every(deliveryDocumentReady) &&
+    new Set(documents.map((doc) => doc.related_document_id)).size === documents.length
+  )
+}
+
 /** Clave estable de documento para rutas: related_document_id || document_number. */
 export function docKeyFromDocument(doc: {
   related_document_id?: number | string | null
@@ -57,6 +88,92 @@ export function docKeyFromDocument(doc: {
 }): string {
   const id = doc.related_document_id || doc.document_number
   return id == null || id === "" ? "" : String(id)
+}
+
+/** Contrastar las líneas guardadas con su propio documento, sin mezclar folios. */
+export function docLineProgress(
+  doc: DriverDocument,
+  visitDocs: Array<Record<string, unknown>>,
+  visitLines: Array<Record<string, unknown>>,
+): {
+  registrable: boolean
+  expected: number
+  registered: number
+  pending: number
+  complete: boolean
+  label: string
+  ok: boolean
+  resultStatus: string
+} {
+  const key = docKeyFromDocument(doc)
+  const expectedIds = (doc.products || [])
+    .filter((p) => p.source_detail_id != null)
+    .map((p) => Number(p.source_detail_id))
+  const registrable = deliveryDocumentReady(doc)
+  const docMeta = visitDocs.find(
+    (d) => String(d.related_document_id ?? "") === key,
+  )
+  const resultStatus = String(docMeta?.result_status || "")
+  if (!registrable) {
+    return {
+      registrable: false,
+      expected: 0,
+      registered: 0,
+      pending: 0,
+      complete: false,
+      label: "Solo lectura",
+      ok: false,
+      resultStatus,
+    }
+  }
+  const docResId = docMeta?.id != null ? String(docMeta.id) : null
+  const registeredIds = new Set(
+    (visitLines || [])
+      .filter((ln) => docResId && String(ln.document_result_id ?? "") === docResId)
+      .map((ln) => Number(ln.source_detail_id))
+      .filter((n) => Number.isFinite(n)),
+  )
+  const registered = expectedIds.filter((id) => registeredIds.has(id)).length
+  const pending = Math.max(0, expectedIds.length - registered)
+  const complete = pending === 0 && ["full", "partial", "none"].includes(resultStatus)
+  let label = "Pendiente"
+  if (complete) {
+    if (resultStatus === "full") label = "Completo"
+    else if (resultStatus === "partial") label = "Parcial"
+    else if (resultStatus === "none") label = "Sin entrega"
+  } else if (registered > 0) {
+    label = "En registro"
+  }
+  return {
+    registrable: true,
+    expected: expectedIds.length,
+    registered,
+    pending,
+    complete,
+    label,
+    ok: complete,
+    resultStatus,
+  }
+}
+
+export function deliveryProgress(
+  documents: DriverDocument[],
+  expectedCount: number,
+  visitDocs: Array<Record<string, unknown>>,
+  visitLines: Array<Record<string, unknown>>,
+) {
+  const documentsReady = deliveryDocumentsReady(documents, expectedCount)
+  const perDoc = documents.map((doc) => ({
+    doc,
+    prog: docLineProgress(doc, visitDocs, visitLines),
+  }))
+  const doneCount = perDoc.filter(({ prog }) => prog.complete).length
+  const nextDoc = perDoc.find(({ prog }) => !prog.complete)?.doc
+  const allSaved = documentsReady && doneCount === perDoc.length
+  const canPay = allSaved && perDoc.some(({ prog }) =>
+    prog.resultStatus === "full" || prog.resultStatus === "partial"
+  )
+  return { documentsReady, perDoc, doneCount, nextDoc, allSaved, canPay }
 }
 
 /** customerKey se codifica con encodeURIComponent; la decodificación la hace cada página. */
