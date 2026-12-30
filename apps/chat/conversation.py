@@ -187,7 +187,8 @@ def plan(text,state,interpreter):
     if intent._OTHER.search(s) or not safe_text(text):
         return None
     difficult = bool(_DIFFICULT.search(s) and (re.search(r'\d',s) or intent._AMOUNT.search(s)))
-    if not (_PACKS.search(s) or choice is not None or partial or difficult or
+    litre = re.search(r'\bde (?:un )?litro\b',s)
+    if not (_PACKS.search(s) or choice is not None or partial or difficult or litre or
             (intent._BUY.search(s) and re.search(r'\by\b',s))):
         return None
     if _BLOCK.search(intent._VOLUME.sub(intent._litres,s)):
@@ -199,6 +200,8 @@ def plan(text,state,interpreter):
         return None
     # A complete unambiguous order, including a list of counts, costs no tokens.
     if local and choice is None and (not any(o.query for o in requests) or
+            (not difficult and (litre or len(requests)>=3) and
+             (all(o.quantity for o in requests) or all(not o.quantity for o in requests))) or
             (not difficult and not _PACKS.search(s) and all(o.quantity for o in requests))):
         return local
     message = model_input(text,state) if interpreter else None
@@ -245,7 +248,7 @@ def _title(line):
     if len(line['refs'])==1:
         ref = line['refs'][0]
         return pricing.display_name(dict(name=ref[1],sec=ref[2]))
-    name = line.get('query','')
+    name = re.sub(r'\b1000\b','1 litro',line.get('query',''))
     return name[:1].upper()+name[1:] if name else 'Presentación pendiente'
 
 
@@ -272,9 +275,32 @@ def recap(state):
                 n = line['quantity']//sec
                 name += f" ({n} {'caja' if n==1 else 'cajas'})"
         labels.append((item['amount']+' de ' if item['amount'] else '')+name)
-    if not 1<=len(labels)<=3:
+    if len(labels)>3:
+        return '\n'.join(f"{i}. {label}" for i,label in enumerate(labels,1))
+    if not labels:
         return ''
     return 'Tengo para cotizar '+' y '.join(labels) + '.'
+
+
+def same_list(cart,orders):
+    """An explicit restatement must name every row, in order, including its format."""
+    return (len(cart)==len(orders)>1 and
+            all(o.quantity and o.unit and o.query and
+                _words(line.get('query',''))==_words(o.query) for line,o in zip(cart,orders)))
+
+
+def fill(cart,orders):
+    """Validate the entire sequence before associating counts to pending items."""
+    pending = [i for i,l in enumerate(cart) if not l['quantity']]
+    if not orders or len(orders)!=len(pending):
+        return None
+    updated = [dict(l) for l in cart]
+    for i,o in zip(pending,orders):
+        prior = cart[i]['unit']
+        if not o.quantity or not o.unit or (prior and prior!=o.unit and prior!='pack'):
+            return None
+        updated[i].update(quantity=o.quantity,unit=o.unit)
+    return updated
 
 
 def merge(data, state, plan):
@@ -287,27 +313,25 @@ def merge(data, state, plan):
         target['refs'] = [target['refs'][plan.choice]]
     missing = [i for i,l in enumerate(cart) if not l['quantity']]
     if all(not o.query for o in plan.orders):
-        if len(plan.orders)!=len(missing):
-            return None
-        for i,o in zip(missing,plan.orders):
-            if not o.quantity or not o.unit or (cart[i]['unit'] and cart[i]['unit']!=o.unit):
-                return None
-            cart[i].update(quantity=o.quantity,unit=o.unit)
-        return cart
+        return fill(cart,plan.orders)
     for order in plan.orders:
         if not order.query:
             return None
         new = line(data,order)
         refs = new['refs']
-        possible = [i for i in missing if any(r in cart[i]['refs'] for r in refs)
-                    or (not cart[i]['refs'] and cart[i].get('query')==order.query)]
+        # Rows introduced together can share candidates (e.g. 1 L and apple).
+        # A later counted line may still complete an earlier request in one poll.
+        eligible = missing if order.quantity else [i for i in missing if i<len(state['cart'])]
+        possible = [i for i in eligible if cart[i].get('query')==order.query]
+        if not possible:
+            possible = [i for i in eligible if any(r in cart[i]['refs'] for r in refs)]
         if len(possible)>1:
             return None
         if possible:
             i = possible[0]
             missing.remove(i)
             old = cart[i]
-            if old['unit'] and order.unit and old['unit']!=order.unit:
+            if old['unit'] and order.unit and old['unit']!=order.unit and old['unit']!='pack':
                 return None
             # Never widen a choice already made or reset another line.
             if old['refs']:

@@ -40,7 +40,7 @@ def _pending(text):
     # Preserve a first product request, never a raw introductory message or identifier.
     if not identity.safe_for_model(text):
         return []
-    orders = order_text.extract(text) if re.search(r"\bpacks?\b",text,re.I) else intent.parse_many(text)
+    orders = order_text.extract(text) if re.search(r"\bpacks?\b|\b[x×]\s*\d+|\bde (?:un )?litro\b",text,re.I) else intent.parse_many(text)
     if orders is None:
         single = intent.parse(text)
         orders = [single] if single else []
@@ -147,16 +147,24 @@ def _resolve(data, state, *, final=False):
         summary = conversation.recap(state) or f"Tengo {len(cart)} productos para cotizar."
         if len(cart)==2 and cart[0]['unit'] in (None,'box') and cart[1]['unit']=='pack':
             return Reply(summary+" ¿Cuántas cajas del primero y cuántos packs del segundo necesitas?",state)
-        return Reply(summary+" ¿Qué cantidad necesitas de cada uno? Puedes indicarlas en el mismo orden.",state)
+        return Reply(summary+"\n\n¿Qué cantidad necesitas de cada uno? Envíalas en el mismo orden "
+                     "separadas por comas e indica si son unidades o cajas.",state)
     rows, included = [], set()
     for pos,line in enumerate(cart):
         refs = line['refs']
         state.update(stage='select',pos=pos)
         if not refs:
-            return Reply(f"Necesito precisar el producto {pos+1} de {len(cart)}. "+_line_hint(pos),state)
+            if line.get('narrow') and line.get('query'):
+                item = conversation.summary(state)[pos]
+                requested = (item['amount']+' de ' if item['amount'] else '')+item['name']
+                return Reply(f"Para {requested} hay varias opciones. ¿Qué marca y formato necesitas? "
+                             "Puedes escribirlos después de !prueba sin repetir la cantidad.",state)
+            name = line.get('query','')
+            detail = f" ({name})" if name else ""
+            return Reply(f"Necesito precisar el producto {pos+1} de {len(cart)}{detail}. "+_line_hint(pos),state)
         if len(refs)>1:
             title = f"Producto {pos+1} de {len(cart)} · ¿Qué presentación necesitas?"
-            summary = conversation.recap(state) if len(cart)>1 else ''
+            summary = conversation.recap(state) if 1<len(cart)<=3 else ''
             return erp._menu(refs,state,(summary+'\n\n' if summary else '')+title)
         ref = refs[0]
         current = next((r for r in data['items'] if r['id']==ref[0]),None)
@@ -167,10 +175,17 @@ def _resolve(data, state, *, final=False):
             line['refs'] = []
             return Reply(f"La misma presentación aparece dos veces. Revisa el producto {pos+1}. "+_line_hint(pos),state)
         pack = pricing.is_pack(current)
-        if (line['unit']=='pack' and not pack) or (line['unit']=='unit' and pack):
+        if pack and line['unit']=='unit' and line['quantity']:
+            n = line['quantity']
+            size = pricing.pack_size(current)
+            detail = f" ({n*size} unidades en total)" if size else ""
+            return Reply(f"Para {pricing.display_name(current)} anoté {n} unidades. "
+                         f"¿Te refieres a {n} packs{detail}? Si es así, escribe !prueba {n} packs. "
+                         "Si quieres unidades sueltas, dime el formato con "+f"!prueba producto {pos+1}: "
+                         "seguido de la cantidad y el producto.",state)
+        if line['unit']=='pack' and not pack:
             line.update(quantity=None,unit=None)
-            unit = 'packs' if pack else 'cajas o unidades'
-            return Reply(f"¿Qué cantidad de {pricing.display_name(current)} necesitas en {unit}?",state)
+            return Reply(f"¿Qué cantidad de {pricing.display_name(current)} necesitas en cajas o unidades?",state)
         if not line['quantity'] or not line['unit']:
             prompt = (f"¿Cuántas cajas de {current['sec']} unidades necesitas? Por ejemplo, !prueba 2 cajas."
                       if current['sec'] else "¿Cuántas unidades necesitas? Por ejemplo, !prueba 2 unidades.")
@@ -305,6 +320,13 @@ def _history(catalog,phone,state,page,profile_rut,recommend,allow_demo):
     return Reply(body,state)
 
 
+def _updated(result,notice):
+    cart = result.options['cart']
+    if result.options.get('stage')=='select' and len(cart)>3:
+        notice += '\n'+conversation.recap(result.options)
+    return Reply(notice+'\n\n'+result.body,result.options)
+
+
 def _shop(catalog,text,state,interpreter=None):
     cart = state['cart']
     key = ' '.join(erp._tokens(text))
@@ -312,6 +334,18 @@ def _shop(catalog,text,state,interpreter=None):
         return _recommend(catalog,state)
     if key in CLEAR:
         return Reply("La lista quedó vacía. "+ASK_PRODUCTS,_empty(state))
+    counts = order_text.series(text)
+    if counts is not None:
+        needed = sum(not l['quantity'] for l in cart)
+        updated = conversation.fill(cart,counts)
+        if not updated:
+            if not needed:
+                return Reply("¿A qué productos corresponden esas cantidades? "+ASK_PRODUCTS,state)
+            return Reply(f"Conservé tu lista. Me faltan {needed} cantidades. Envíalas en orden, "
+                         "separadas por comas, y escribe al final «en unidades» o «en cajas».",state)
+        state['cart'] = updated
+        result = _resolve(catalog.load(fresh=True),state)
+        return _updated(result,"Anoté las cantidades en el mismo orden.")
     corrected = conversation.correction(text,state)
     if corrected is not None:
         if not corrected:
@@ -342,6 +376,13 @@ def _shop(catalog,text,state,interpreter=None):
         return _resolve(data,state)
 
     action = closing.classify(text)
+    if state['stage']=='select' and state.get('pos') is not None:
+        current = cart[state['pos']]
+        if (current['quantity'] and current['unit']=='unit' and len(current['refs'])==1
+                and pricing.is_pack({'name':current['refs'][0][1]})
+                and (action=='confirm' or key in ('packs','son packs','si packs'))):
+            current['unit'] = 'pack'
+            return _resolve(catalog.load(fresh=True),state)
     if action in ('total','confirm','finish') or key in {'ver lista','mi lista','lista actual'}:
         if not cart:
             return Reply(ASK_PRODUCTS,state)
@@ -356,6 +397,7 @@ def _shop(catalog,text,state,interpreter=None):
             state['stage']='add'
         return Reply(MORE if cart else ASK_PRODUCTS,state)
 
+    adding = bool(_ADD.match(text))
     text = _ADD.sub('',text)
     picks = state.get('suggestions',[])
     if picks:
@@ -367,6 +409,19 @@ def _shop(catalog,text,state,interpreter=None):
             return _resolve(catalog.load(fresh=True),state)
     pos = state.get('pos')
     count = erp._COUNT.fullmatch(text)
+    if pos is not None and cart[pos].get('narrow') and not adding and not count:
+        line = cart[pos]
+        if (line.get('query') and len(text)<=72 and conversation.safe_text(text)
+                and not intent._AMOUNT.search(key) and not intent._SEPARATOR.search(text)
+                and not intent._OTHER.search(key) and not intent._UNSAFE.search(intent._VOLUME.sub(intent._litres,key))):
+            data = catalog.load(fresh=True)
+            term = intent.parse("precio "+text)
+            if term and term.query and not term.unit:
+                query = ' '.join(dict.fromkeys((line['query']+' '+term.query).split()))
+                refined = conversation.line(data,intent.Request(query,line['quantity'],line['unit']))
+                if refined['refs'] or refined.get('narrow'):
+                    cart[pos] = refined
+                    return _resolve(data,state)
     if count and len(cart)>1 and any(not l['quantity'] for l in cart):
         update = _count(count)
         compatible = [l for l in cart if not l['quantity'] and l['refs']
@@ -398,6 +453,16 @@ def _shop(catalog,text,state,interpreter=None):
         if not plan.orders:
             return Reply(retry,state)
         data = catalog.load(fresh=True)
+        if (not adding and plan.choice is None and state['stage'] in ('select','review')
+                and conversation.same_list(cart,plan.orders)):
+            # The customer rewrote the pending list. Retain any SKU choices and
+            # use only the most recent explicit quantities, never sum both lists.
+            replacing = any(l['quantity'] for l in cart)
+            state['cart'] = [dict(l,quantity=o.quantity,unit=o.unit) for l,o in zip(cart,plan.orders)]
+            result = _resolve(data,state)
+            if replacing:
+                return _updated(result,f"Actualicé los {len(cart)} productos con las cantidades de tu última lista.")
+            return result
         updated = conversation.merge(data,state,plan)
         if not updated:
             return Reply(retry,state)
@@ -449,6 +514,9 @@ def answer(catalog,phone,text,state=None,rut=None,interpreter=None):
             return Reply('Para cotizar por aquí necesito un RUT válido. También puedes pedir atención al equipo de ventas.',
                          dict(verified=None,stage='rut',cart=[]))
         pending = state.get('pending',[])
+        counts = order_text.series(text)
+        if pending and counts is not None:
+            return Reply(ASK_RUT,dict(state,pending=conversation.fill(pending,counts) or pending))
         new = _pending(text)
         if new and len(new)+len(pending)>8:
             return Reply('Puedes cotizar hasta 8 productos. Envíame el RUT y luego la lista completa.',
@@ -526,6 +594,32 @@ def _batch(catalog, phone, texts, state=None, rut=None, interpreter=None):
     asked_history = len(requests)!=len(clean) and bool(requests)
     if asked_history:
         clean = requests
+    # Adjacent messages can arrive in one poll. Keep the boundary between the
+    # product list and a sequence of counts, even before identification.
+    if len(clean)>=2 and order_text.series(clean[-2]) is not None:
+        previous = (_pending(clean[0]) if len(clean)==3 else
+                    (state or {}).get('cart',[]) if len(clean)==2 else [])
+        if not _ADD.match(clean[-1]) and conversation.same_list(previous,order_text.extract(clean[-1]) or []):
+            clean = [clean[-1]]
+    if len(clean)==2 and order_text.series(clean[1]) is not None:
+        names = _pending(clean[0])
+        if len(names)>1 and all(not item['quantity'] for item in names):
+            filled = conversation.fill(names,order_text.series(clean[1]))
+            if not filled:
+                # Keep every item and ask for counts again, never assign a prefix.
+                clean = clean[:1]
+            elif identity.RECEIVED in texts:
+                waiting = dict(verified=None,stage='rut',cart=[],pending=filled)
+                return answer(catalog,phone,identity.RECEIVED,waiting,rut)
+            elif (state or {}).get('verified') is None:
+                return Reply(ASK_RUT,dict(verified=None,stage='rut',cart=[],pending=filled))
+            else:
+                data = catalog.load(fresh=True)
+                orders = [intent.Request(**item) for item in filled]
+                cart = conversation.merge(data,state,conversation.Plan(orders))
+                if not cart or len(cart)>8:
+                    return Reply("Conservé tu lista. Revisa los productos y sus cantidades.",state)
+                return _resolve(data,dict(state,cart=cart))
     finish = len(clean)>1 and closing.classify(clean[-1]) in ('finish','total','confirm')
     if finish:
         clean.pop()

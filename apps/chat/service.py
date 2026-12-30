@@ -19,7 +19,7 @@ import identity
 import luna
 
 LOG = logging.getLogger('uvicorn.error')
-PREFIX = '!prueba '
+PREFIX = re.compile(r'^!prueba[ \t\r\n]+',re.I)
 MAX_CALLS = 20
 SANTIAGO = ZoneInfo("America/Santiago")
 MANUAL, COPILOT, AUTO = "manual", "copilot", "auto"
@@ -238,9 +238,10 @@ class Chat:
                 if row['ts'] < c['since'] or row['ts'] > now()+30 or row['outgoing']:
                     continue
                 raw = row['body']
-                if not raw.lower().startswith(PREFIX):
+                marker = PREFIX.match(raw)
+                if not marker:
                     continue
-                text = raw[len(PREFIX):].strip()
+                text = raw[marker.end():].strip()
                 if not text or len(text.encode()) > luna.LATEST_BYTES or '\0' in text:
                     continue
                 text,rut = identity.protect(text)
@@ -262,7 +263,7 @@ class Chat:
                         batch.append((row['id'],text))
                     if rut and not in_demo:
                         self.identifiers[phone] = (row['id'],now(),rut)
-                        extra = identity.accompanying_order(raw[len(PREFIX):].strip())
+                        extra = identity.accompanying_order(raw[marker.end():].strip())
                         if extra and batch and batch[-1][0]==row['id'] and identity.safe_for_model(extra):
                             batch.append((row['id'],extra))
                     db.run("""UPDATE qc_contacts SET unread=unread+1,status='open',issue=''

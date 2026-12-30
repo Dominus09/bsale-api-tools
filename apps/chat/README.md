@@ -1,4 +1,4 @@
-# Quillotana Chat 3.3 · Piloto Melinka
+# Quillotana Chat 3.4 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
@@ -78,9 +78,17 @@ La API comprueba la autorización del servicio, el número y el vencimiento en c
 
 La interpretación de pedidos complejos usa como máximo una consulta a Luna por turno procesado. Solo recibe el texto apto del turno y un resumen de lo solicitado por el cliente, sin adjuntar fichas, identificadores, notas, precios, existencias ni sugerencias privadas. La respuesta estructurada propone productos y cantidades. El sistema valida los datos, busca las variantes en el ERP y calcula localmente. Con el límite alcanzado o ante una respuesta fallida, intenta reconocer la solicitud con las reglas locales. Si los datos no bastan, pide una aclaración. Las elecciones simples, los cálculos, las sugerencias del ERP y los comandos de cierre no consumen tokens.
 
+### Cantidades en el mismo orden
+
+Prueba con `!prueba necesito mistral de litro, mistral de manzana, cristal lata 470, cristal x12 lata, escudo 470, y aceite`. El chat muestra las seis líneas. Responde `!prueba 12, 24, 240, 20, 120, 12 en unidades`. Las cantidades se asignan en el orden de los productos pendientes. Si falta una cifra o la unidad es ambigua, se conserva la lista para aclararla.
+
+Cuando una línea es un pack y pediste unidades, el asistente solicita confirmación antes de cobrar packs. El tamaño x12 indica el contenido del pack. La cantidad de packs por caja se obtiene del ERP. Para elegir una presentación puedes usar el número del menú, `!prueba la normal` o `!prueba la de 350 cc` cuando identifican una sola opción. Si hay muchas variedades de aceite, responde con la marca y el formato. Se mantiene la cantidad.
+
+Mientras el asistente espera una aclaración, puedes reenviar los mismos productos en el mismo orden con sus cantidades explícitas, uno por línea. El chat usa las nuevas cantidades una sola vez y conserva las presentaciones ya elegidas. Revisa unidades, packs y cajas antes de solicitar el total.
+
 ### Prueba desde WhatsApp
 
-Elige **Automático** solo para el contacto de prueba autorizado. En **Copiloto** solicita el borrador en cada paso y envíalo tal como aparece para que avance la conversación. El piloto exige `!prueba` seguido de un espacio en cada mensaje entrante. Espera la respuesta de cada paso.
+Elige **Automático** solo para el contacto de prueba autorizado. En **Copiloto** solicita el borrador en cada paso y envíalo tal como aparece para que avance la conversación. El piloto exige `!prueba` seguido de un espacio o un salto de línea en cada mensaje entrante. Espera la respuesta de cada paso.
 
 1. Escribe `!prueba Hola`. El asistente pide el RUT del negocio.
 2. Escribe `!prueba` seguido de un espacio y el RUT con dígito verificador. Se aceptan puntos y guion. Si ya indicaste los productos, se retoma esa consulta.

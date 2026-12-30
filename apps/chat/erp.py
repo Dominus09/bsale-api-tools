@@ -37,7 +37,9 @@ def _tokens(text):
 
 def _classic(item):
     name = re.sub(r'\bsec[\s:.-]*\d+\b', ' ', item['name'], flags=re.I)
-    return set(_tokens(name)) in (set('cristal lata 470 cc'.split()),set('cristal lata 470 ml'.split()))
+    tokens = set(_tokens(name))
+    return (len(tokens & {'cristal','escudo'})==1
+            and tokens-{'ml','cc','cristal','escudo'}=={'lata','470'})
 
 
 def matches(items, query, *, assisted=False):
@@ -51,6 +53,8 @@ def matches(items, query, *, assisted=False):
             return []
         query = pricing._PACK_COUNT.sub(' ',query)
     words = [w for w in _tokens(query) if w not in {'ml', 'cc'}]
+    if assisted and 'litro' in words and not any(w.isdigit() for w in words):
+        words = ['1000' if w=='litro' else w for w in words]
     if want_pack:
         words = [w for w in words if w not in ('pack','packs','de','sixpack','multipack')]
     if not words or len(words)>18:
@@ -58,13 +62,20 @@ def matches(items, query, *, assisted=False):
     def match(item):
         if barcode and item['barcode'] == barcode:
             return True
+        # A combo with mixers or ice is a different SKU from the bottle.
+        if assisted and '+' in item['name'] and '+' not in query:
+            return False
         if want_pack:
             if not pricing.is_pack(item) or (inner is not None and pricing.pack_size(item)!=inner):
                 return False
         elif assisted and _PACK.search(item['name']):
             return False
         tokens = _tokens(item['name'])
-        if 'cristal' in tokens and _classic(item):
+        if assisted and words[0]=='aceite' and tokens[:1]!=['aceite']:
+            return False  # e.g. atún en aceite
+        if 'mistral' in words and 'mistral' in tokens and 'apple' in tokens:
+            tokens.append('manzana')
+        if ('cristal' in tokens or 'escudo' in tokens) and _classic(item):
             tokens += ['clasica','clasico','tradicional','normal']
         category = _tokens(item['type'])
         if assisted and not any(w in tokens and not w.isdigit() and w not in ('lata','botella') for w in words):
@@ -140,6 +151,10 @@ def _choice(refs, text):
     if number:
         pos = int(number[1])-1
         return pos if 0 <= pos < len(refs) else None
+    volume = re.fullmatch(r'(?:la\s+)?(?:de\s+)?([1-9]\d{2,3})\s*(?:ml|cc)?[.!]?',text.strip(),re.I)
+    if volume:
+        matches = [i for i,r in enumerate(refs) if volume[1] in _tokens(r[1])]
+        return matches[0] if len(matches)==1 else None
     # Short variety answers are only valid when unique in this exact menu.
     answer = _tokens(text.strip())
     if answer[:1] in (['la'], ['el']):
@@ -148,7 +163,7 @@ def _choice(refs, text):
         answer.pop()
     if not answer or len(answer)>5 or not all(w.isalpha() for w in answer):
         return None
-    if answer in (['normal'], ['tradicional']):
+    if answer in (['normal'], ['tradicional'], ['clasico']):
         answer = ['clasica']
     options = []
     for pos, ref in enumerate(refs):
@@ -177,4 +192,7 @@ def _pending_line(data, order):
     rows = matches(data['items'], query, assisted=True)
     if order.unit=='pack':
         rows = [row for row in rows if pricing.is_pack(row)]
-    return dict(refs=_choices(rows), quantity=order.quantity, unit=order.unit)
+    line = dict(refs=_choices(rows), quantity=order.quantity, unit=order.unit)
+    if rows and not line['refs']:
+        line['narrow'] = True
+    return line
