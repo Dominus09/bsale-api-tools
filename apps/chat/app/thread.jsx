@@ -23,9 +23,12 @@ function CheckoutSummary({checkout}) {
       <small>{count} {count===1?'línea':'líneas'}</small>
     </div>
     <strong>{checkoutStages[stage]}</strong>
-    <small className={verified===true?'verified':''}>
+    {checkout.demo===true ? <>
+      <small><b>Demo · Compras ficticias</b></small>
+      <small>Para salir, envía <b>!prueba salir</b></small>
+    </> : <small className={verified===true?'verified':''}>
       {verified===true?'Cliente verificado':verified===false?'Sin personalización':'Verificación pendiente'}
-    </small>
+    </small>}
   </section>;
 }
 

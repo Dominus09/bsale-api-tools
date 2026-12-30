@@ -23,6 +23,9 @@ TOTAL = {"total","total final","subtotal","dame el total","dame el total final",
          "total porfa","total por favor","si el total final","ver total","calcular total"}
 RESET = {"reiniciar","cambiar rut","otro rut","cambiar cliente","cerrar sesion"}
 CLEAR = {"cancelar","vaciar","vaciar lista","borrar lista","nueva cotizacion","empezar de nuevo"}
+DEMO_PRODUCTS = ("Cristal clásica 470", "Cristal Ultra lata 470", "Escudo Silver lata 470")
+DEMO_LABEL = "*Demo · Compras ficticias*\n"
+DEMO_EXIT = "Para volver a la atención normal, escribe !prueba salir."
 _CHANGE = re.compile(r'(?:producto|cambiar|cambia)\s+([1-8])\s*(?::|a\s)\s*(.+)',re.I)
 _REMOVE = re.compile(r'(?:quitar|quita|eliminar|elimina|saca|sacar)\s+(?:el\s+)?(?:producto\s+)?([1-8])',re.I)
 _ADD = re.compile(r'^(?:(?:y|también|tambien|además|ademas)\s+)?(?:agr[eé]ga(?:me|le)?|agregar|suma(?:me|le)?|a[nñ]ade)\s+',re.I)
@@ -51,28 +54,49 @@ def _start(catalog, phone, rut, state):
         data = catalog.load(fresh=True)
         fresh['cart'] = [erp._pending_line(data,intent.Request(**o)) for o in pending]
         return _resolve(data, fresh)
-    labels, refs = [], []
     if verified and customer['variants']:
-        data = catalog.load(fresh=True)
-        items = {row['id']:row for row in data['items']}
-        for vid in customer['variants']:
-            row = items.get(vid)
-            if not row or not row['price'] or row['stock'] is None:
-                continue
-            size = row['sec'] or row['step']
-            if row['stock']<size or size % row['step']:
-                continue
-            name = pricing.display_name(row)
-            if len(name)>130:
-                continue
-            refs.append(erp._ref(row))
-            labels.append(f"{len(refs)}. {name}\n{pricing.price_label(row)}")
-    if labels and erp._choices([items[ref[0]] for ref in refs]):
+        menu = _suggestions(catalog.load(fresh=True),customer['variants'],fresh)
+        if menu:
+            return menu
+    return Reply("¡Gracias! Usaremos la lista de Melinka. "+ASK_PRODUCTS, fresh)
+
+
+def _suggestions(data, variants, fresh):
+    items = {row['id']:row for row in data['items']}
+    labels, rows = [], []
+    for vid in variants:
+        row = items.get(vid)
+        if not row or not row['price'] or row['stock'] is None:
+            continue
+        size = row['sec'] or row['step']
+        if row['stock']<size or size % row['step']:
+            continue
+        name = pricing.display_name(row)
+        if len(name)>130:
+            continue
+        rows.append(row)
+        labels.append(f"{len(rows)}. {name}\n{pricing.price_label(row)}")
+    refs = erp._choices(rows)
+    if refs:
         fresh.update(suggestions=refs)
         return Reply("¡Gracias! Para reponer en tu negocio te sugiero estos productos con impuestos incluidos.\n\n"
                      +"\n\n".join(labels)+"\n\n¿Te interesa alguno? Escribe !prueba 1 para elegir "
                      "o envíame el producto y la cantidad que necesitas.", fresh)
-    return Reply("¡Gracias! Usaremos la lista de Melinka. "+ASK_PRODUCTS, fresh)
+
+
+def _demo_start(catalog):
+    # Simulate only the ranked variant list. Never resolve an identity for a demo.
+    data = catalog.load(fresh=True)
+    variants = []
+    for query in DEMO_PRODUCTS:
+        matches = erp.matches(data['items'],query,assisted=True)
+        if len(matches)==1 and matches[0]['sec']:
+            variants.append(matches[0]['id'])
+    fresh = dict(verified=False,stage='add',cart=[])
+    menu = _suggestions(data,variants,fresh)
+    body = (menu.body if menu else "No hay sugerencias de ejemplo con presentación, precio y stock confirmados. "
+            +ASK_PRODUCTS)
+    return Reply("Precios de Melinka y stock de Bodega Central según el ERP.\n\n"+body+"\n\n"+DEMO_EXIT,fresh)
 
 
 def _line_hint(pos):
@@ -257,7 +281,32 @@ def answer(catalog,phone,text,state=None,rut=None):
     return result
 
 
-def batch(catalog, phone, texts, state=None, rut=None):
+def batch(catalog, phone, texts, state=None, rut=None, *, allow_demo=False):
+    commands = {text.strip().casefold() for text in texts}
+    active = (state or {}).get('demo') is True
+    if not active and 'demo' not in commands:
+        return _batch(catalog,phone,texts,state,rut)
+    reset = dict(verified=None,stage='rut',cart=[])
+    if not allow_demo:
+        return Reply(ASK_RUT,reset)
+    if active and ('salir' in commands or any(' '.join(erp._tokens(t)) in RESET for t in texts)):
+        return Reply("Demo finalizada. "+ASK_RUT,reset)
+    if 'demo' in commands:
+        # Do not combine a demo command with a separate RUT or pending order.
+        result = _demo_start(catalog)
+    elif identity.RECEIVED in texts or identity.INVALID in texts:
+        result = Reply("En la demo no necesitas enviar un RUT. "+DEMO_EXIT,state)
+    else:
+        result = _batch(catalog,phone,texts,state)
+        if result is None:
+            result = Reply("Puedes practicar una cotización. "+MORE+" "+DEMO_EXIT,state)
+    body = DEMO_LABEL+result.body
+    if len(body)>1950:
+        raise CatalogError('La cotización es demasiado extensa para un mensaje. Divide la lista en dos.')
+    return Reply(body,dict(result.options,demo=True,verified=False))
+
+
+def _batch(catalog, phone, texts, state=None, rut=None):
     """Several new WhatsApp messages can arrive together between two polls.
     Combine complete product lines. Never treat a rapid 'sí' as approval of an
     unseen preview or associate two submitted identities with the same basket.

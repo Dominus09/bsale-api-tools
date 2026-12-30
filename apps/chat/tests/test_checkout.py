@@ -35,7 +35,7 @@ class CheckoutTests(unittest.TestCase):
                                               'CRISTAL ULTRA LATA 470 CC (SEC 24)',
                                               'ESCUDO SILVER LATA 470 CC (SEC 24)'],1)]
         self.catalog.load.return_value = dict(items=self.items,checked_at=STAMP)
-        self.chat = service.Chat(self.db,self.gateway,'local',{P:'Uno',OTHER:'Dos'},self.catalog)
+        self.chat = service.Chat(self.db,self.gateway,'local',{P:'Uno',OTHER:'Dos'},self.catalog,demo_phone=P)
         for p in self.events:
             self.chat.edit(p,mode=service.AUTO)
 
@@ -49,6 +49,90 @@ class CheckoutTests(unittest.TestCase):
 
     def view(self,phone=P):
         return next(c for c in self.chat.snapshot()['contacts'] if c['phone']==phone)
+
+    def test_demo_only_primary_and_default_off(self):
+        settings = dict(GOWA_TEST_PHONE=P,CHAT_EXTRA_TESTS=json.dumps({OTHER:'Dos'}),
+                        CHAT_DATABASE_URL=':memory:',GOWA_URL='http://gowa',GOWA_DEVICE_ID='local')
+        with patch.dict(service.os.environ,settings,clear=True), patch.object(service,'Gowa'):
+            app = service.configured()
+            self.addCleanup(app.db.close)
+            self.assertEqual(app.demo_phone,P)
+            self.assertIn(OTHER,app.contacts)
+        self.assertIn('RUT',self.send('demo',phone=OTHER))
+        self.assertNotIn('demo',self.view(OTHER)['checkout'])
+        self.assertIn('RUT',self.send('1',phone=OTHER))
+        denied = checkout.batch(self.catalog,P,['demo'])
+        self.assertEqual(denied.options['stage'],'rut')
+        stale = checkout.batch(self.catalog,OTHER,['1'],dict(demo=True,verified=False,stage='add',cart=[]))
+        self.assertEqual(stale.options['stage'],'rut')
+        self.catalog.customer.assert_not_called()
+        self.catalog.load.assert_not_called()
+        self.model.assert_not_called()
+
+    def test_demo_uses_erp_prices_then_confirms_total_without_identity_or_ai(self):
+        menu = self.send('DeMo')
+        self.assertIn('Demo · Compras ficticias',menu)
+        self.assertIn('1. Cristal lata',menu)
+        self.assertIn('$701 por unidad',menu)
+        self.assertIn('!prueba salir',menu)
+        self.assertEqual(self.view()['checkout'],dict(demo=True,verified=False,stage='add',count=0))
+        self.assertIn('Cuántas',self.send('1'))
+        self.assertIn('48 unidades',self.send('2 cajas'))
+        self.assertIn('¿Quieres',self.send('listo'))
+        self.items[0].update(price='800')
+        self.assertIn('actualizaron',self.send('sí'))
+        self.assertIn('Total con impuestos $38.400',self.send('sí'))
+        self.assertTrue(self.view()['checkout']['demo'])
+        self.assertIn('Demo finalizada',self.send('salir'))
+        self.assertEqual(self.view()['checkout'],dict(verified=None,stage='rut',count=0))
+        self.assertIn('RUT',self.send('total'))
+        self.assertTrue(all(call.kwargs=={'fresh':True} for call in self.catalog.load.call_args_list))
+        self.catalog.customer.assert_not_called()
+        self.model.assert_not_called()
+        self.assertEqual(self.chat.usage()['calls'],0)
+
+    def test_demo_isolates_baskets_masks_identifiers_and_expires(self):
+        self.assertIn('RUT',self.send('3 cajas de Cristal Ultra 470'))
+        self.send(RUT,'demo')
+        self.assertNotIn(P,self.chat.identifiers)
+        self.assertIn('no necesitas',self.send(RUT))
+        self.assertIn('no necesitas',self.send('12345678-3'))
+        self.assertNotIn(P,self.chat.identifiers)
+        self.assertNotIn(RUT,json.dumps(self.view()))
+        self.assertIn('!prueba salir',self.send('¿Cuándo despachan?'))
+        self.assertIn('48 unidades',self.send('2 cajas de la opción 1'))
+        self.assertEqual(self.view()['checkout']['count'],1)
+        self.assertIn('¿Quieres',self.send('listo'))
+        self.assertIn('Total con impuestos $33.648',self.send('sí'))
+        self.send('vaciar')
+        self.assertTrue(self.view()['checkout']['demo'])
+        self.send('demo')
+        self.time.return_value += checkout.TTL+1
+        self.assertIn('RUT',self.send('1'))
+        self.catalog.customer.assert_not_called()
+        self.model.assert_not_called()
+
+    def test_demo_skips_ambiguous_missing_price_and_insufficient_stock(self):
+        self.items.append(dict(self.items[0],id=40))
+        self.items[1].update(price=None)
+        self.items[2].update(stock=23)
+        message = self.send('demo')
+        self.assertIn('No hay sugerencias',message)
+        self.assertNotIn('$',message)
+        self.assertIn('!prueba salir',message)
+        self.items[2].update(stock=24)
+        self.assertIn('1. Escudo Silver',self.send('demo'))
+        self.assertIn('stock suficiente',self.send('2 cajas de la opción 1'))
+        self.catalog.customer.assert_not_called()
+        self.model.assert_not_called()
+
+    def test_demo_without_catalog_does_not_fall_back_to_ai(self):
+        self.catalog.configured=False
+        with self.assertRaises(service.Conflict):
+            self.send('demo','hola')
+        self.assertEqual(self.chat.usage()['calls'],0)
+        self.model.assert_not_called()
+        self.gateway.send.assert_not_called()
 
     def test_first_prompt_invalid_rut_unverified_and_no_pii(self):
         self.assertIn('RUT',self.send('Hola'))

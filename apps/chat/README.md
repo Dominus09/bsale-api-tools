@@ -68,6 +68,17 @@ El asistente consulta el ERP al calcular. Si cambia el precio después de mostra
 
 Para cambiar una cantidad usa `!prueba producto 1: 3 cajas`. Para reemplazar una presentación usa `!prueba producto 2: 1 caja de Cristal Ultra 470`. Para quitar una línea escribe `!prueba quitar 2`. Puedes escribir `!prueba ver lista`, `!prueba vaciar` o `!prueba cambiar RUT`. El detalle de la conversación indica la etapa, si hay personalización y el número de líneas. La sesión vence a los 15 minutos de inactividad del cotizador. Se reinicia al cambiar el RUT, resolver el chat, pasar a Manual o reiniciar el servicio.
 
+### Demo de sugerencias desde el WhatsApp principal
+
+Solo el número de `GOWA_TEST_PHONE` puede iniciar la demo. Comprueba que sea tu celular de prueba antes de activar **Automático**. Los números adicionales de `CHAT_EXTRA_TESTS` siguen el flujo con RUT. No hace falta cambiar variables ni editar fichas del ERP.
+
+1. Envía `!prueba demo` por separado. Se reemplaza la cotización en curso por una nueva, con la etiqueta **Demo · Compras ficticias**.
+2. El historial de ejemplo incluye Cristal clásica, Cristal Ultra y Escudo Silver en lata de 470. El chat presenta hasta tres sugerencias con presentación inequívoca, precio de Melinka vigente y stock para una caja en Bodega Central. Si no hay opciones disponibles, puedes escribir otro producto con su cantidad.
+3. Si aparece una opción, prueba `!prueba 2 cajas de la opción 1`. Espera la respuesta antes de enviar `!prueba listo` y confirma con `!prueba sí`. Si el precio cambia, el asistente vuelve a pedir confirmación.
+4. Envía `!prueba salir` para descartar la lista y volver al inicio con RUT. También termina al pasar a Manual, resolver, reiniciar el servicio o tras 15 minutos de inactividad.
+
+La demo simula la selección de productos habituales. Usa el catálogo del ERP en modo de solo lectura, sin consultar clientes ni compras reales, crear pedidos, reservar stock o llamar a OpenAI. El número de prueba conserva su estado de verificación en el ERP.
+
 ### Identificación y sugerencias
 
 La API privada recibe RUT y teléfono únicamente por el cuerpo de `POST /api/chat/melinka/customer`. Para personalizar se requiere una coincidencia única con un cliente activo de Melinka de empresa 3 y su teléfono principal validado para WhatsApp en la última edición de la PWA de vendedores. Con un RUT válido sin coincidencia, el asistente cotiza con la misma lista Melinka sin sugerencias personales ni información sobre la cuenta. Si la API falla, revisa el estado del chat antes de continuar. Un 503 en la verificación puede requerir revisar el acceso de la API a la tabla de contactos.

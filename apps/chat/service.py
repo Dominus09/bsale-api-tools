@@ -50,12 +50,13 @@ def configured():
                    os.getenv('GOWA_BASIC_AUTH', ''), os.getenv('GOWA_DEVICE_KEY', ''))
     return Chat(Database(os.getenv('CHAT_DATABASE_URL') or '/data/chat.sqlite3'),
                 gateway, os.getenv('OPENAI_API_KEY', '').strip(), numbers,
-                catalog=Catalog(os.getenv('CHAT_ERP_TOKEN', '')))
+                catalog=Catalog(os.getenv('CHAT_ERP_TOKEN', '')), demo_phone=phone)
 
 
 class Chat:
-    def __init__(self, db, gowa, key, contacts, catalog=None):
+    def __init__(self, db, gowa, key, contacts, catalog=None, *, demo_phone=None):
         self.db, self.gowa, self.key, self.contacts = db, gowa, key, contacts
+        self.demo_phone = demo_phone if demo_phone in contacts else None
         self.catalog = catalog if catalog is not None else Catalog('')
         self.sync = {}
         # Single worker, one short-lived identifier per phone. Never write a RUT
@@ -153,6 +154,8 @@ class Chat:
                 flow = self._session(p)
                 if flow:
                     c['checkout'] = dict(verified=flow['verified'],count=len(flow['cart']),stage=flow['stage'])
+                    if flow.get('demo'):
+                        c['checkout']['demo'] = True
                 for message in c['messages']:
                     if not message['outgoing'] and message['body'] not in (identity.RECEIVED,identity.INVALID):
                         message['body'] = identity.protect(message['body'])[0]
@@ -233,15 +236,17 @@ class Chat:
                                 phone, row['id'], text, row['ts'])
                 if change.rowcount:
                     newest = row
+                    in_demo = False
                     if text in (identity.RECEIVED,identity.INVALID):
                         self.identifiers.pop(phone,None)
                         before = self._session(phone)
-                        if before and before['stage']!='rut':
+                        in_demo = bool(before and before.get('demo'))
+                        if before and before['stage']!='rut' and not in_demo:
                             db.run('DELETE FROM qc_checkout WHERE phone=?',phone)
                         db.run('DELETE FROM qc_quotes WHERE phone=?',phone)
                     if row['ts']>=now()-90 and row['ts']>c['mode_at']:
                         batch.append((row['id'],text))
-                    if rut:
+                    if rut and not in_demo:
                         self.identifiers[phone] = (row['id'],now(),rut)
                         extra = identity.accompanying_order(raw[len(PREFIX):].strip())
                         if extra and batch and batch[-1][0]==row['id'] and identity.safe_for_model(extra):
@@ -250,6 +255,8 @@ class Chat:
                               WHERE phone=?""", phone)
             if newest:
                 self.batches.pop(phone,None)
+                if any(text.casefold()=='demo' for _,text in batch):
+                    self.identifiers.pop(phone,None)
                 if len(batch)>1 and batch[-1][0]==newest['id']:
                     self.batches[phone] = (newest['id'],now(),batch)
             if entries:
@@ -303,7 +310,7 @@ class Chat:
             texts, rut = self._input(phone,source,history)
         # Do not hold the inbox database lock while reading the ERP.
         try:
-            result = checkout.batch(self.catalog,phone,texts,options,rut)
+            result = checkout.batch(self.catalog,phone,texts,options,rut,allow_demo=phone==self.demo_phone)
         except CatalogError as exc:
             raise Conflict(str(exc)) from None
         if result is None:
@@ -327,6 +334,10 @@ class Chat:
                 return response
         with self.db.tx() as db:
             history = self._pending(phone, source, auto)
+            if not self.catalog.configured:
+                texts, _ = self._input(phone,source,history)
+                if any(t.casefold()=='demo' for t in texts):
+                    raise Conflict('Configura el catálogo del ERP para probar la demo.')
             if not identity.safe_for_model(history[-1]['body']):
                 raise Conflict('Recibimos datos de identificación. Revisa el chat con el equipo.')
             existing = db.one('SELECT draft FROM qc_usage WHERE source=?', source)

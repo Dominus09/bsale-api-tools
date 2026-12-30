@@ -55,12 +55,31 @@ class DisplayTests(unittest.TestCase):
             expect(summary).not_to_contain_text("Tienda de prueba")
             expect(summary).not_to_contain_text(next(iter(self.chat.contacts)))
 
+        for verified, count in [(False, 0), (True, 2)]:
+            checkout.update(demo=True, stage="add", verified=verified, count=count)
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            expect(summary.locator("small")).to_have_text([
+                f"{count} líneas", "Demo · Compras ficticias", "Para salir, envía !prueba salir"])
+            expect(summary.locator(".verified")).to_have_count(0)
+        checkout.update(demo=False)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(summary.locator("small")).to_have_text(["2 líneas", "Cliente verificado"])
+
         composer = page.get_by_label("Mensaje", exact=True)
         details.get_by_role("button", name="Saludo", exact=True).click()
         expect(composer).to_have_value(re.compile("RUT de tu negocio"))
         composer.fill("")
         details.get_by_role("button", name="Ofrecer total", exact=True).click()
         expect(composer).to_have_value(re.compile("¿.*total.*[?]"))
+
+        page.set_viewport_size(dict(width=320, height=640))
+        page.locator(".inbox .contact").click()
+        page.get_by_role("button", name="Detalles del chat", exact=True).click()
+        checkout.update(demo=True)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(summary.get_by_text("Demo · Compras ficticias", exact=True)).to_be_visible()
+        expect(summary.get_by_text("!prueba salir", exact=True)).to_be_visible()
+        self.assertTrue(summary.evaluate("el => el.scrollWidth <= el.clientWidth"))
         self.chat.gowa.send.assert_not_called()
 
     def test_takeover_and_quote_formatting(self):
