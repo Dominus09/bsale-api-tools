@@ -200,6 +200,8 @@ class WhatsAppV3(TestCase):
 
     def test_verified_suggestions_never_leave_the_erp_flow(self):
         self.catalog.customer.return_value = dict(verified=True,variants=[3,1])
+        self.catalog.history.return_value = dict(verified=True,purchases=[
+            dict(date='2026-12-10',items=[dict(name='ESCUDO SILVER LATA 470 CC',quantity='48')])])
         self.send(RUT)
         self.assertIn('Escudo Silver',self.send(HISTORY))
         self.assertIn('Cuántas',self.send('1'))

@@ -1,4 +1,4 @@
-# Quillotana Chat 3.0 · Piloto Melinka
+# Quillotana Chat 3.1 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
@@ -54,16 +54,16 @@ El piloto admite **20 intentos de IA al mes** en total, según la hora de Santia
 
 Si ya funciona el catálogo, actualiza **primero la API del ERP** en `main` y después **Quillotana Chat** en `feat/quillotana-chat`. Se conserva `CHAT_ERP_TOKEN`. El chat crea su tabla local de sesiones al iniciar. Los mensajes y los contadores del piloto se mantienen.
 
-### Prueba conversacional 3.0
+### Prueba conversacional 3.1
 
-Si ya instalaste el piloto 2.1 con la identificación del ERP, basta con redesplegar el chat y volver a elegir **Automático** en el contacto de prueba. No cambian las variables ni las tablas. La bandeja muestra las líneas, las cantidades y las presentaciones pendientes para ese WhatsApp. Espera la respuesta de cada paso.
+Desde el piloto 3.0, despliega primero la API con historial en `main` y después el chat en `feat/quillotana-chat`. Vuelve a elegir **Automático** en el contacto de prueba. No cambian las variables ni las tablas. La bandeja muestra las líneas, las cantidades y las presentaciones pendientes para ese WhatsApp. Espera la respuesta de cada paso.
 
 1. Envía `!prueba demo` desde el número principal o completa el saludo y el RUT en modo normal.
-2. Prueba `!prueba que puedes recomendarme de mi pedido anterior?`. Se sugieren productos habituales cuando están disponibles. En modo normal se protege el historial si el teléfono no está verificado. El ERP entrega productos frecuentes, sin el detalle del último pedido.
+2. Prueba `!prueba que puedes recomendarme de mi pedido anterior?`. En la demo verás compras ficticias. En modo normal, el historial requiere el WhatsApp principal verificado para ese RUT.
 3. Envía `!prueba necesito cristal de 470 y cristal pack x12`. El asistente conserva los dos productos mientras espera las cantidades.
 4. Responde `!prueba 10 cajas cristal 470 y 10 packs de cristal x 12 lata 350`. La segunda frase completa la lista. También puedes responder `!prueba 10 cajas y 10 packs`. Cuando el ERP identifica una caja con dos packs de 12 latas, se cotizan diez packs, equivalentes a cinco cajas. Se respeta el múltiplo de venta del ERP.
 5. Si aparece el menú de Cristal, responde `!prueba la normal nomás` o prueba `!prueba la normal nomás y agrégame 5 cajas de escudo`. Aclara las demás presentaciones que indique el catálogo. La disponibilidad real puede cambiar.
-6. Revisa el precio unitario y corrige una cantidad con `!prueba mejor que sean 6 packs` si hay una sola línea de packs. Con varias, usa `!prueba producto 2: 6 packs`. Envía `!prueba listo` y luego `!prueba sí`. Para salir de la demo escribe `!prueba salir`.
+6. Revisa el precio unitario y corrige una cantidad con `!prueba mejor que sean 6 packs` si hay una sola línea de packs. Con varias, usa `!prueba producto 2: 6 packs`. Envía `!prueba listo` y luego `!prueba si dale`. Una respuesta afirmativa solo termina el cálculo si el asistente ya preguntó por el total. También puedes pedir `!prueba total` directamente. Para salir de la demo escribe `!prueba salir`.
 
 La interpretación de pedidos complejos usa como máximo una consulta a Luna por turno procesado. Solo recibe el texto apto del turno y un resumen de lo solicitado por el cliente, sin adjuntar fichas, identificadores, notas, precios, existencias ni sugerencias privadas. La respuesta estructurada propone productos y cantidades. El sistema valida los datos, busca las variantes en el ERP y calcula localmente. Con el límite alcanzado o ante una respuesta fallida, intenta reconocer la solicitud con las reglas locales. Si los datos no bastan, pide una aclaración. Las elecciones simples, los cálculos, las sugerencias del ERP y los comandos de cierre no consumen tokens.
 
@@ -94,11 +94,19 @@ La demo simula la selección de productos habituales. Usa el catálogo del ERP e
 
 ### Identificación y sugerencias
 
-La API privada recibe RUT y teléfono únicamente por el cuerpo de `POST /api/chat/melinka/customer`. Para personalizar se requiere una coincidencia única con un cliente activo de Melinka de empresa 3 y su teléfono principal validado para WhatsApp en la última edición de la PWA de vendedores. Con un RUT válido sin coincidencia, el asistente cotiza con la misma lista Melinka sin sugerencias personales ni información sobre la cuenta. Si la API falla, revisa el estado del chat antes de continuar. Un 503 en la verificación puede requerir revisar el acceso de la API a la tabla de contactos.
+La API privada recibe RUT y teléfono en el cuerpo de las solicitudes POST de identificación e historial. Para personalizar se requiere una coincidencia única con un cliente activo de Melinka de empresa 3 y su teléfono principal validado para WhatsApp en la última edición de la PWA de vendedores. Con un RUT válido sin coincidencia, el asistente cotiza con la misma lista Melinka sin sugerencias personales ni información sobre la cuenta. Si la API falla, revisa el estado del chat antes de continuar. Un 503 en la verificación puede requerir revisar el acceso de la API a la tabla de contactos.
 
-La API devuelve únicamente el estado de verificación y hasta tres IDs de variantes con compras en al menos dos días de los últimos 180 días completos de Bodega Central. Se consideran devoluciones y se priorizan frecuencia y recencia. El chat comprueba precio y stock antes de sugerirlas. No comunica montos históricos, nombres de clientes ni cantidades anteriores.
+El endpoint `/api/chat/melinka/customer` devuelve únicamente el estado de verificación y hasta tres IDs de variantes con compras en al menos dos días de los últimos 180 días completos de Bodega Central. Se consideran devoluciones y se priorizan frecuencia y recencia. El chat comprueba precio y stock antes de sugerirlas. No comunica montos históricos, nombres de clientes ni cantidades anteriores.
 
 El RUT recibido se sustituye por una marca en la bandeja. El chat mantiene el dato en memoria para su verificación durante un máximo de 15 minutos. El mensaje original sigue existiendo en WhatsApp y GOWA. Los pasos de identificación, consulta de compras y cálculo se hacen sin llamadas a OpenAI. Para otras consultas, cuando el ERP está configurado, Luna recibe solo el último mensaje apto.
+
+### Últimas compras facturadas
+
+En modo normal, envía `!prueba historial` para consultar las tres últimas facturas, o `!prueba qué compré la última vez` para ver solo la más reciente. Para páginas largas usa la indicación de continuación, por ejemplo `!prueba historial 2`. El historial conserva la lista que estás cotizando. Para practicar sin una identidad real, entra con `!prueba demo` y luego escribe `!prueba historial`.
+
+Cada consulta real llama a `POST /api/chat/melinka/history` y vuelve a comprobar la coincidencia entre el RUT y el WhatsApp principal. El chat retiene el RUT verificado solo en memoria hasta 15 minutos desde su recepción. Cambiar de cliente, reiniciar la aplicación, pasar a Manual o resolver el chat termina la identificación. Las consultas no llaman a OpenAI. El texto mostrado queda en la conversación de WhatsApp, GOWA y la bandeja del equipo.
+
+Solo se consideran facturas activas de Bodega Central de la empresa 3, tipo de documento 6. Las cantidades corresponden a lo facturado, antes de devoluciones. No se muestran folios, montos, RUT ni datos de contacto. Un detalle incompleto o un error del ERP impide mostrar la consulta parcial. Las pruebas utilizan documentos y contactos ficticios.
 
 ### Cotización manual
 

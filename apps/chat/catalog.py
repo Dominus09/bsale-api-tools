@@ -1,5 +1,6 @@
-"""Private, read-only Melinka catalogue and customer checks."""
+"""Private, read-only Melinka catalogue, customer checks and invoiced purchases."""
 
+from datetime import date
 from decimal import Decimal
 import json
 import re
@@ -11,10 +12,12 @@ import httpx
 
 URL = "https://api.quillotana.cl/api/chat/melinka/catalog"
 CUSTOMER_URL = "https://api.quillotana.cl/api/chat/melinka/customer"
+HISTORY_URL = "https://api.quillotana.cl/api/chat/melinka/history"
 SCOPE = {"company_id": 3, "price_list_id": 16, "office_id": 1}
 FIELDS = {"id", "name", "type", "barcode", "price", "stock", "sec", "step", "price_at", "stock_at"}
 MAX_BYTES = 8 * 1024 * 1024
 MAX_CUSTOMER_BYTES = 1024
+MAX_HISTORY_BYTES = 2 * 1024 * 1024
 CACHE_SECONDS = 30
 SNAPSHOT_SECONDS = 60
 AGES = (("price", 24 * 3600), ("stock", 2 * 3600))
@@ -33,6 +36,38 @@ def _unique(pairs):
 
 def _integer(value, minimum=1):
     return type(value) is int and minimum <= value <= 2**63 - 1
+
+
+def _validate_history(data):
+    if not isinstance(data, dict) or data.keys() != {"verified", "purchases"}:
+        raise ValueError
+    verified, purchases = data["verified"], data["purchases"]
+    if (type(verified) is not bool or not isinstance(purchases, list)
+            or len(purchases) > 3 or (not verified and purchases)):
+        raise ValueError
+    previous = date.max
+    for invoice in purchases:
+        if not isinstance(invoice, dict) or invoice.keys() != {"date", "items"}:
+            raise ValueError
+        issued, items = invoice["date"], invoice["items"]
+        if not isinstance(issued, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", issued):
+            raise ValueError
+        day = date.fromisoformat(issued)
+        if day > previous or not isinstance(items, list) or not 1 <= len(items) <= 500:
+            raise ValueError
+        previous = day
+        for item in items:
+            if not isinstance(item, dict) or item.keys() != {"name", "quantity"}:
+                raise ValueError
+            name, quantity = item["name"], item["quantity"]
+            if (not isinstance(name, str) or not 1 <= len(name) <= 256
+                    or not name.isprintable() or name != name.strip()):
+                raise ValueError
+            if (not isinstance(quantity, str)
+                    or not re.fullmatch(r"(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?", quantity)
+                    or Decimal(quantity) <= 0):
+                raise ValueError
+    return data
 
 
 def _validate(data, now):
@@ -100,11 +135,17 @@ class Catalog:
     def configured(self):
         return bool(self._token)
 
-    def _fetch(self, *, customer=None):
-        # Keep both destinations fixed. Identifiers go in the POST body only.
+    def _fetch(self, *, customer=None, history=False):
+        # Keep all destinations fixed. Identifiers go in the POST body only.
         lookup = customer is not None
-        method, url = ("POST", CUSTOMER_URL) if lookup else ("GET", URL)
-        limit = MAX_CUSTOMER_BYTES if lookup else MAX_BYTES
+        if history:
+            if not lookup:
+                raise ValueError
+            method, url, limit = "POST", HISTORY_URL, MAX_HISTORY_BYTES
+        elif lookup:
+            method, url, limit = "POST", CUSTOMER_URL, MAX_CUSTOMER_BYTES
+        else:
+            method, url, limit = "GET", URL, MAX_BYTES
         headers = {
             "X-Quillotana-Chat-Key": self._token, "Accept": "application/json",
             "Accept-Encoding": "identity", "Cache-Control": "no-cache, no-store",
@@ -115,10 +156,14 @@ class Catalog:
             if reply.status_code == 403:
                 raise CatalogError("ERP 403. Revisa que CHAT_ERP_TOKEN sea idéntico en la API y el chat.")
             if reply.status_code == 404:
+                if history:
+                    raise CatalogError("ERP 404. Comprueba que la API incluya el historial de compras.")
                 if lookup:
                     raise CatalogError("ERP 404. Comprueba que la API incluya la verificación de clientes.")
                 raise CatalogError("ERP 404. Comprueba el despliegue de la API con el catálogo de Melinka.")
             if reply.status_code == 503:
+                if history:
+                    raise CatalogError("ERP 503. El historial de compras no está disponible.")
                 if lookup:
                     raise CatalogError("ERP 503. La verificación de clientes no está disponible.")
                 raise CatalogError("ERP 503. Revisa la lista Melinka, la oficina y la conexión de la API.")
@@ -135,15 +180,27 @@ class Catalog:
                 body.extend(chunk)
         return json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
 
-    def customer(self, rut: str, phone: str) -> dict:
-        """Verify this exact RUT/phone pair without persisting or reusing the result."""
+    def _identifiers(self, rut, phone):
         if not self.configured:
             raise CatalogError("Configura CHAT_ERP_TOKEN en el chat con al menos 32 caracteres.")
         if (not isinstance(rut, str) or not re.fullmatch(r"[1-9][0-9]{0,7}-[0-9K]", rut)
                 or not isinstance(phone, str) or not re.fullmatch(r"569[0-9]{8}", phone)):
             raise CatalogError("Revisa el formato del RUT y del teléfono.")
+        return {"rut": rut, "phone": phone}
+
+    def history(self, rut: str, phone: str) -> dict:
+        """Reverify the pair in the same request that reads invoices. Never cache the response."""
+        identifiers = self._identifiers(rut, phone)
         try:
-            data = self._fetch(customer={"rut": rut, "phone": phone})
+            return _validate_history(self._fetch(customer=identifiers, history=True))
+        except (httpx.HTTPError, OSError, ValueError, RecursionError):
+            raise CatalogError("No se pudo verificar el historial de compras en el ERP.") from None
+
+    def customer(self, rut: str, phone: str) -> dict:
+        """Verify this exact RUT/phone pair without persisting or reusing the result."""
+        identifiers = self._identifiers(rut, phone)
+        try:
+            data = self._fetch(customer=identifiers)
             if not isinstance(data, dict) or data.keys() != {"verified", "variants"}:
                 raise ValueError
             verified, ids = data["verified"], data["variants"]

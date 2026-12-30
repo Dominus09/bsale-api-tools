@@ -13,6 +13,7 @@ from gowa import Gowa, GowaError
 from catalog import Catalog, CatalogError
 import erp
 import checkout
+import purchase_history
 import conversation
 import identity
 import luna
@@ -63,6 +64,9 @@ class Chat:
         # Single worker, one short-lived identifier per phone. Never write a RUT
         # to the inbox, prompt, session JSON, logs or public error messages.
         self.identifiers = {}
+        # Bind an in-memory RUT to the specific accepted identification turn.
+        # Neither the RUT nor raw invoices are serialized into checkout state.
+        self.profiles = {}
         self.batches = {}
         self.alert = {}
         self.stop = threading.Event()
@@ -187,6 +191,7 @@ class Chat:
                 db.run('DELETE FROM qc_checkout')
                 db.run('DELETE FROM qc_quotes')
                 self.identifiers.clear()
+                self.profiles.clear()
                 self.batches.clear()
 
     def edit(self, phone, *, mode=None, status=None, note=None, read=False):
@@ -202,6 +207,7 @@ class Chat:
                 db.run('DELETE FROM qc_checkout WHERE phone=?',phone)
                 db.run('DELETE FROM qc_quotes WHERE phone=?',phone)
                 self.identifiers.pop(phone,None)
+                self.profiles.pop(phone,None)
                 self.batches.pop(phone,None)
             if status is not None:
                 if status not in ('open','resolved'):
@@ -215,7 +221,7 @@ class Chat:
     def ingest(self, phone):
         with self.db.tx() as db:
             c = self.contact(phone)
-            for group in (self.batches,self.identifiers):
+            for group in (self.batches,self.identifiers,self.profiles):
                 if phone in group and group[phone][1] < now()-checkout.TTL:
                     group.pop(phone)
             db.run('DELETE FROM qc_checkout WHERE phone=? AND ts<?',phone,now()-checkout.TTL)
@@ -244,6 +250,7 @@ class Chat:
                     in_demo = False
                     if text in (identity.RECEIVED,identity.INVALID):
                         self.identifiers.pop(phone,None)
+                        self.profiles.pop(phone,None)
                         before = self._session(phone)
                         in_demo = bool(before and before.get('demo'))
                         if before and before['stage']!='rut' and not in_demo:
@@ -262,6 +269,7 @@ class Chat:
                 self.batches.pop(phone,None)
                 if any(text.casefold()=='demo' for _,text in batch):
                     self.identifiers.pop(phone,None)
+                    self.profiles.pop(phone,None)
                 if len(batch)>1 and batch[-1][0]==newest['id']:
                     self.batches[phone] = (newest['id'],now(),batch)
             if entries:
@@ -344,9 +352,15 @@ class Chat:
             options = self._session(phone)
             original = json.dumps(options)
             texts, rut = self._input(phone,source,history)
+            profile = self.profiles.get(phone)
+            profile_rut = None
+            if (options and options['verified'] is True and profile and
+                    options.get('profile')==profile[0] and profile[1]>=now()-checkout.TTL):
+                profile_rut = profile[2]
         # Do not hold the inbox database lock while reading the ERP.
         try:
             result = checkout.batch(self.catalog,phone,texts,options,rut,allow_demo=phone==self.demo_phone,
+                                    verified_rut=profile_rut,
                                     interpreter=lambda msg:self._interpret(phone,source,auto,msg))
         except CatalogError as exc:
             raise Conflict(str(exc)) from None
@@ -357,7 +371,12 @@ class Chat:
             if json.dumps(self._session(phone))!=original:
                 raise Conflict('La sesión cambió. Pide una nueva consulta antes de continuar.')
             if rut:
-                self.identifiers.pop(phone,None)
+                entry = self.identifiers.pop(phone,None)
+                if entry and result.options.get('verified') is True and not result.options.get('demo'):
+                    self.profiles[phone] = (source,entry[1],rut)
+                    result.options['profile'] = source
+            elif result.options.get('verified') is not True:
+                self.profiles.pop(phone,None)
             db.run("""INSERT INTO qc_quotes(source,phone,ts,draft,options) VALUES (?,?,?,?,?)
                       ON CONFLICT(source) DO UPDATE SET ts=excluded.ts,draft=excluded.draft,
                       options=excluded.options""", source, phone, now(), result.body,
@@ -377,6 +396,8 @@ class Chat:
                 texts, _ = self._input(phone,source,history)
                 if any(t.casefold()=='demo' for t in texts):
                     raise Conflict('Configura el catálogo del ERP para probar la demo.')
+                if any(purchase_history.page_for(t) is not None for t in texts):
+                    raise Conflict('Configura la conexión al ERP para consultar el historial.')
             if not conversation.safe_text(history[-1]['body']):
                 raise Conflict('Recibimos datos de identificación. Revisa el chat con el equipo.')
             existing = db.one('SELECT draft FROM qc_usage WHERE source=?', source)
@@ -466,6 +487,7 @@ class Chat:
                         phone,now(),json.dumps(approved,ensure_ascii=False))
                 elif author=='staff':
                     db.run('DELETE FROM qc_checkout WHERE phone=?', phone)
+                    self.profiles.pop(phone,None)
                 db.run("UPDATE qc_sends SET stage='sent' WHERE request_id=?", request_id)
                 db.run("UPDATE qc_contacts SET unread=0,status='open',issue='' WHERE phone=?", phone)
 
@@ -484,6 +506,7 @@ class Chat:
                         db.run('DELETE FROM qc_checkout WHERE phone=?',phone)
                         db.run('DELETE FROM qc_quotes WHERE phone=?',phone)
                         self.identifiers.pop(phone,None)
+                        self.profiles.pop(phone,None)
                         self.batches.pop(phone,None)
                 except Exception as exc:
                     self.alert[phone] = 'No pudimos actualizar la conversación.'

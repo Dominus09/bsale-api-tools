@@ -20,3 +20,5 @@
 !identity.py
 !conversation.py
 !order_text.py
+!closing.py
+!purchase_history.py
