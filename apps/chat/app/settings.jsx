@@ -55,7 +55,9 @@ export function Settings({data,phone,close,run,busy,error}) {
       <label>Instrucciones comerciales
         <textarea required maxLength={1500} value={prompt} rows={5} onChange={e=>setPrompt(e.target.value)}/>
       </label>
-      <small>Se usan hasta seis mensajes por consulta. Las notas internas se quedan en la bandeja.</small>
+      <small>{data.erp_configured
+        ? 'Para interpretar pedidos, Luna recibe la última solicitud y un resumen del pedido, sin RUT, teléfono, precios ni stock del ERP.'
+        : 'Se usan hasta seis mensajes por consulta.'} Las notas internas se quedan en la bandeja.</small>
       {data.preview && error && <p className="alert">{error}</p>}
       <button className="primary" disabled={busy || !prompt.trim()}>{busy?<Busy/>:null}Guardar cambios</button>
     </form>

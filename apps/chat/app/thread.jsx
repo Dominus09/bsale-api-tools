@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, Fragment } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, Fragment } from 'react';
 import { Sparkles, ArrowLeft, Zap, Send, Check, CircleCheck, RotateCcw, Calculator,
   PanelRight, MessageCircle, ArrowDown, StickyNote, Clock3, X } from 'lucide-react';
 import { day,timeOf, modes, IconButton, last, Customer, Modal, Busy, MessageText } from './shared';
@@ -16,7 +16,7 @@ const checkoutStages = {
 };
 
 function CheckoutSummary({checkout}) {
-  const {verified, count, stage}=checkout;
+  const {verified, count, stage, lines}=checkout;
   return <section className="checkout" aria-label="Cotización">
     <div className="row">
       <h4><Calculator/>Cotización</h4>
@@ -29,6 +29,17 @@ function CheckoutSummary({checkout}) {
     </> : <small className={verified===true?'verified':''}>
       {verified===true?'Cliente verificado':verified===false?'Sin personalización':'Verificación pendiente'}
     </small>}
+    {!!lines?.length && <ol className="checkout-lines" aria-label="Productos de la cotización">
+      {lines.map(({name,amount,pending},index)=><li key={index}>
+        <div className="checkout-item">
+          <span>{name}</span>
+          {amount && <b>{amount}</b>}
+        </div>
+        {(pending || !amount) && <span className="checkout-pending">
+          <Clock3 size={12} aria-hidden="true"/>{amount?'Por revisar':'Falta cantidad'}
+        </span>}
+      </li>)}
+    </ol>}
   </section>;
 }
 
@@ -101,6 +112,7 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
   const m=last(c);
   const [quickOpen,setQuickOpen]=useState(false);
   const [quoting,setQuoting]=useState(false);
+  const focusQuote=useRef(false);
   // Thread is keyed by phone. A contact switch unmounts this selection.
   const [quoteSelection,setQuoteSelection]=useState(null);
   useEffect(()=>{
@@ -113,13 +125,19 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
     c.mode==='auto'?'Cambia a Manual o Copiloto para cotizar.':'';
   function addQuote(text,selection){
     if(c.status==='open')setQuoteSelection(selection);
+    focusQuote.current=true;
     setDraft(text);
-    setQuoting(false);
-    requestAnimationFrame(()=>{
-      input.current?.focus();
-      input.current?.setSelectionRange(text.length,text.length)
-    })
+    setQuoting(false)
   }
+  useLayoutEffect(()=>{
+    // Place the caret in the same render as the inserted quote. A later frame
+    // could overwrite a new selection made by the operator on a slow phone.
+    if(!quoting && focusQuote.current){
+      focusQuote.current=false;
+      input.current?.focus();
+      input.current?.setSelectionRange(draft.length,draft.length)
+    }
+  },[quoting,draft]);
   const editMode=mode=>run('contact',{phone:c.phone,mode},()=>confirm(false));
   const insert=body=>{
     setQuickOpen(false);
@@ -169,12 +187,14 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
       </div>}
       <History c={c}/>
       <div className="composer">
-        {show && <div className="suggestion"><div className="row"><h4>{c.erp_draft?<><Calculator/>Cotizador · Sin consumo de IA</>:<><Sparkles/>Borrador de Luna</>}</h4>
+        {show && <div className="suggestion"><div className="row"><h4>{c.erp_draft
+          ? <><Calculator/>{c.interpreted?'Luna · Cotizador ERP':'Cotizador · Sin consumo de IA'}</>
+          : <><Sparkles/>Borrador de Luna</>}</h4>
           <IconButton label="Ocultar borrador" onClick={()=>setSuggestion(null)}><X size={17}/></IconButton></div>
           <p><MessageText body={c.draft}/></p><button className="text-button" onClick={()=>{insert(c.draft);setSuggestion(null)}}>{draft?'Añadir al mensaje':'Usar borrador'}</button></div>}
         <div className="tools">
-          {canAsk && !show ? <button className="ai" disabled={busy || offline || (!ready && (c.attempted || limit))}
-             onClick={suggest}>{busy==='suggest'?<Busy/>:<Sparkles size={15}/>}{ready?'Ver borrador':c.attempted?'Consulta registrada':limit?'Límite de IA':'Sugerir con Luna'}</button>
+          {canAsk && !show ? <button className="ai" disabled={busy || offline || (!ready && (c.attempted || (limit && !data.erp_configured)))}
+             onClick={suggest}>{busy==='suggest'?<Busy/>:<Sparkles size={15}/>}{ready?'Ver borrador':c.attempted?'Consulta registrada':limit?(data.erp_configured?'Consultar ERP':'Límite de IA'):'Sugerir con Luna'}</button>
           : <small>{c.mode==='manual'?'Manual · Sin consumo de IA':c.mode==='auto'?'Luna responde a los mensajes de prueba':show?'Revisa la sugerencia antes de enviar':'Copiloto · Esperando una consulta'}</small>}
           <div className="reply-tools">
             {!data.preview && <button className="quote-open" aria-haspopup="dialog" disabled={!!busy || !!quoteBlock}
@@ -203,7 +223,10 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
       run={run} busy={busy} error={error} blocked={quoteBlock}/>}
     {auto && <Modal title="Activar respuestas automáticas" close={()=>confirm(false)}>
       <p>{data.preview?'En esta vista solo se simula el cambio de modo.': 'Luna enviará mensajes reales por WhatsApp.'} Solo responderá a {c.name} cuando escriba un texto nuevo con el prefijo <b>!prueba</b>.</p>
-      <p>Se enviarán hasta seis mensajes a OpenAI por consulta. Verifica que el bot anterior esté detenido para evitar respuestas dobles.</p>
+      <p>{data.erp_configured
+        ? 'Para interpretar pedidos, Luna recibe la última solicitud y un resumen breve del pedido. El ERP calcula los precios y revisa el stock.'
+        : 'Se enviarán hasta seis mensajes a OpenAI por consulta.'}</p>
+      <p>Verifica que el bot anterior esté detenido para evitar respuestas dobles.</p>
       <div className="actions"><button className="outline" onClick={()=>confirm(false)}>Cancelar</button>
         <button className="primary" disabled={busy} onClick={()=>{confirm(false);editMode('auto')}}>Activar automático</button></div>
     </Modal>}

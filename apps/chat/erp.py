@@ -14,8 +14,8 @@ LIST_HELP = ('Para cotizar juntos hasta 8 productos, escribe la cantidad y el fo
              'Por ejemplo, “!prueba 2 cajas de Cristal clásica 470 y 1 caja de Cristal Ultra 470”.')
 REPEAT = 'Para revisar la cotización, envíame de nuevo el producto, su formato y la cantidad.'
 _NUMBER = re.compile(r'(?:opci[oó]n\s*|la\s+)?([1-9])(?:[.)])?', re.I)
-_COUNT = re.compile(r'([1-9][0-9]{0,3})\s*(cajas?|cjs?|unidades?|unidad|unid|uds?)', re.I)
-_PACK = re.compile(r'\b(?:packs?|sixpack|multipack)\b|\bx\s*\d+\b', re.I)
+_COUNT = re.compile(r'([1-9][0-9]{0,3})\s*(cajas?|cjs?|packs?|unidades?|unidad|unid|uds?)', re.I)
+_PACK = re.compile(r'\b(?:packs?|sixpack|multipack)\b|(?:\bx|×)\s*\d+', re.I)
 
 
 @dataclass(frozen=True)
@@ -42,17 +42,30 @@ def _classic(item):
 
 def matches(items, query, *, assisted=False):
     """Require complete words in assisted mode. Never drop an ambiguous out-of-stock item."""
+    want_pack = assisted and bool(_PACK.search(query))
+    barcode = query.strip() if query.strip().isdigit() else None
+    if want_pack:
+        # Compare the count inside a pack separately from volume and SEC.
+        inner = pricing.pack_size({'name':'pack '+query})
+        if pricing._PACK_COUNT.search(query) and inner is None:
+            return []
+        query = pricing._PACK_COUNT.sub(' ',query)
     words = [w for w in _tokens(query) if w not in {'ml', 'cc'}]
+    if want_pack:
+        words = [w for w in words if w not in ('pack','packs','de','sixpack','multipack')]
     if not words or len(words)>18:
         return []
     def match(item):
-        if query.strip().isdigit() and item['barcode'] == query.strip():
+        if barcode and item['barcode'] == barcode:
             return True
-        tokens = _tokens(item['name'])
-        if assisted and _PACK.search(item['name']) and 'pack' not in words:
+        if want_pack:
+            if not pricing.is_pack(item) or (inner is not None and pricing.pack_size(item)!=inner):
+                return False
+        elif assisted and _PACK.search(item['name']):
             return False
+        tokens = _tokens(item['name'])
         if 'cristal' in tokens and _classic(item):
-            tokens += ['clasica','clasico','tradicional']
+            tokens += ['clasica','clasico','tradicional','normal']
         category = _tokens(item['type'])
         if assisted and not any(w in tokens and not w.isdigit() and w not in ('lata','botella') for w in words):
             return False
@@ -63,7 +76,7 @@ def matches(items, query, *, assisted=False):
                 return False
         return True
     found = [row for row in items if match(row)]
-    return sorted(found, key=lambda r:(r['barcode']!=query.strip(),bool(_PACK.search(r['name'])),
+    return sorted(found, key=lambda r:(r['barcode']!=barcode,bool(_PACK.search(r['name'])),
                                         len(r['name']),r['name'],r['id']))
 
 
@@ -131,6 +144,8 @@ def _choice(refs, text):
     answer = _tokens(text.strip())
     if answer[:1] in (['la'], ['el']):
         answer = answer[1:]
+    if answer[-1:] in (['nomas'], ['porfa']):
+        answer.pop()
     if not answer or len(answer)>5 or not all(w.isalpha() for w in answer):
         return None
     if answer in (['normal'], ['tradicional']):
@@ -149,11 +164,17 @@ def _menu(refs, options, title):
     labels = []
     for index, ref in enumerate(refs, 1):
         name = pricing.display_name(dict(name=ref[1], sec=ref[2]))
-        labels.append(f"{index}. {name}" + (f" · caja de {ref[2]}" if ref[2] else ""))
+        unit = " packs" if pricing.is_pack({'name':ref[1]}) else ""
+        labels.append(f"{index}. {name}" + (f" · caja de {ref[2]}{unit}" if ref[2] else ""))
     body = title+'\n'+'\n'.join(labels)+'\nResponde con la opción, por ejemplo !prueba 1.'
     return Reply(body, options) if len(body)<=1800 else Reply(REPEAT, options)
 
 
 def _pending_line(data, order):
-    rows = matches(data['items'], order.query, assisted=True)
+    query = order.query
+    if order.unit=='pack' and not _PACK.search(query):
+        query = 'pack '+query
+    rows = matches(data['items'], query, assisted=True)
+    if order.unit=='pack':
+        rows = [row for row in rows if pricing.is_pack(row)]
     return dict(refs=_choices(rows), quantity=order.quantity, unit=order.unit)

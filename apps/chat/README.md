@@ -1,4 +1,4 @@
-# Quillotana Chat 2.1 · Piloto Melinka
+# Quillotana Chat 3.0 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
@@ -54,6 +54,19 @@ El piloto admite **20 intentos de IA al mes** en total, según la hora de Santia
 
 Si ya funciona el catálogo, actualiza **primero la API del ERP** en `main` y después **Quillotana Chat** en `feat/quillotana-chat`. Se conserva `CHAT_ERP_TOKEN`. El chat crea su tabla local de sesiones al iniciar. Los mensajes y los contadores del piloto se mantienen.
 
+### Prueba conversacional 3.0
+
+Si ya instalaste el piloto 2.1 con la identificación del ERP, basta con redesplegar el chat y volver a elegir **Automático** en el contacto de prueba. No cambian las variables ni las tablas. La bandeja muestra las líneas, las cantidades y las presentaciones pendientes para ese WhatsApp. Espera la respuesta de cada paso.
+
+1. Envía `!prueba demo` desde el número principal o completa el saludo y el RUT en modo normal.
+2. Prueba `!prueba que puedes recomendarme de mi pedido anterior?`. Se sugieren productos habituales cuando están disponibles. En modo normal se protege el historial si el teléfono no está verificado. El ERP entrega productos frecuentes, sin el detalle del último pedido.
+3. Envía `!prueba necesito cristal de 470 y cristal pack x12`. El asistente conserva los dos productos mientras espera las cantidades.
+4. Responde `!prueba 10 cajas cristal 470 y 10 packs de cristal x 12 lata 350`. La segunda frase completa la lista. También puedes responder `!prueba 10 cajas y 10 packs`. Cuando el ERP identifica una caja con dos packs de 12 latas, se cotizan diez packs, equivalentes a cinco cajas. Se respeta el múltiplo de venta del ERP.
+5. Si aparece el menú de Cristal, responde `!prueba la normal nomás` o prueba `!prueba la normal nomás y agrégame 5 cajas de escudo`. Aclara las demás presentaciones que indique el catálogo. La disponibilidad real puede cambiar.
+6. Revisa el precio unitario y corrige una cantidad con `!prueba mejor que sean 6 packs` si hay una sola línea de packs. Con varias, usa `!prueba producto 2: 6 packs`. Envía `!prueba listo` y luego `!prueba sí`. Para salir de la demo escribe `!prueba salir`.
+
+La interpretación de pedidos complejos usa como máximo una consulta a Luna por turno procesado. Solo recibe el texto apto del turno y un resumen de lo solicitado por el cliente, sin adjuntar fichas, identificadores, notas, precios, existencias ni sugerencias privadas. La respuesta estructurada propone productos y cantidades. El sistema valida los datos, busca las variantes en el ERP y calcula localmente. Con el límite alcanzado o ante una respuesta fallida, intenta reconocer la solicitud con las reglas locales. Si los datos no bastan, pide una aclaración. Las elecciones simples, los cálculos, las sugerencias del ERP y los comandos de cierre no consumen tokens.
+
 ### Prueba desde WhatsApp
 
 Elige **Automático** solo para el contacto de prueba autorizado. En **Copiloto** solicita el borrador en cada paso y envíalo tal como aparece para que avance la conversación. El piloto exige `!prueba` seguido de un espacio en cada mensaje entrante. Espera la respuesta de cada paso.
@@ -61,7 +74,7 @@ Elige **Automático** solo para el contacto de prueba autorizado. En **Copiloto*
 1. Escribe `!prueba Hola`. El asistente pide el RUT del negocio.
 2. Escribe `!prueba` seguido de un espacio y el RUT con dígito verificador. Se aceptan puntos y guion. Si ya indicaste los productos, se retoma esa consulta.
 3. Envía `!prueba 2 cajas de Cristal clásica 470`. Si hay varias presentaciones, elige una con `!prueba 1` o un nombre inequívoco como `!prueba la Ultra`.
-4. Envía `!prueba agrega 1 caja de Cristal Ultra 470`. Revisa el precio por unidad y por caja, y las cantidades. También puedes enviar varias líneas juntas, separadas por saltos de línea, comas, «y» o «+». Cada producto necesita su propia cantidad y unidad de venta. Se admiten hasta ocho presentaciones distintas.
+4. Envía `!prueba agrega 1 caja de Cristal Ultra 470`. Revisa el precio por unidad y por caja, y las cantidades. También puedes enviar varias líneas juntas, separadas por saltos de línea, comas, «y» o «+». Puedes completar cantidades y unidades en el siguiente mensaje. Se admiten hasta ocho presentaciones distintas.
 5. Escribe `!prueba listo`. Cuando el asistente ofrezca calcular el total, responde `!prueba sí`. Si el cliente pide expresamente `!prueba total` o `!prueba subtotal`, también se revisa la cotización completa.
 
 El asistente consulta el ERP al calcular. Si cambia el precio después de mostrarlo, solicita otra confirmación. Si falta precio, disponibilidad o formato, o si el stock es insuficiente, queda pendiente el total. Solo se muestran subtotales y total con impuestos al contar con todos los datos. Se redondea cada subtotal en pesos y se suman los importes mostrados. No se aplican descuentos ni se crean pedidos o reservas.
@@ -77,7 +90,7 @@ Solo el número de `GOWA_TEST_PHONE` puede iniciar la demo. Comprueba que sea tu
 3. Si aparece una opción, prueba `!prueba 2 cajas de la opción 1`. Espera la respuesta antes de enviar `!prueba listo` y confirma con `!prueba sí`. Si el precio cambia, el asistente vuelve a pedir confirmación.
 4. Envía `!prueba salir` para descartar la lista y volver al inicio con RUT. También termina al pasar a Manual, resolver, reiniciar el servicio o tras 15 minutos de inactividad.
 
-La demo simula la selección de productos habituales. Usa el catálogo del ERP en modo de solo lectura, sin consultar clientes ni compras reales, crear pedidos, reservar stock o llamar a OpenAI. El número de prueba conserva su estado de verificación en el ERP.
+La demo simula la selección de productos habituales. Usa el catálogo del ERP en modo de solo lectura, sin consultar clientes ni compras reales, crear pedidos ni reservar stock. Iniciarla y consultar las sugerencias no consume IA. Interpretar mensajes complejos durante la demo sí puede consumir una consulta. El número de prueba conserva su estado de verificación en el ERP.
 
 ### Identificación y sugerencias
 

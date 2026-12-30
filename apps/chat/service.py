@@ -13,6 +13,7 @@ from gowa import Gowa, GowaError
 from catalog import Catalog, CatalogError
 import erp
 import checkout
+import conversation
 import identity
 import luna
 
@@ -154,6 +155,8 @@ class Chat:
                 flow = self._session(p)
                 if flow:
                     c['checkout'] = dict(verified=flow['verified'],count=len(flow['cart']),stage=flow['stage'])
+                    if flow['cart']:
+                        c['checkout']['lines'] = conversation.summary(flow)
                     if flow.get('demo'):
                         c['checkout']['demo'] = True
                 for message in c['messages']:
@@ -164,9 +167,11 @@ class Chat:
                 if c['messages'] and not c['messages'][-1]['outgoing']:
                     source = c['messages'][-1]['seq']
                     job = db.one('SELECT draft,state FROM qc_usage WHERE source=?', source)
-                    if not job and self.catalog.configured:
-                        job = db.one('SELECT draft FROM qc_quotes WHERE source=? AND ts>=?', source, now()-120)
-                        c['erp_draft'] = bool(job)
+                    if self.catalog.configured:
+                        quote = db.one('SELECT draft FROM qc_quotes WHERE source=? AND ts>=?', source, now()-120)
+                        c['erp_draft'] = bool(quote)
+                        c['interpreted'] = bool(quote and job)
+                        job = quote or job
                     c['draft'] = (job or {}).get('draft', '')
                     c['attempted'] = bool(job)
                 items.append(c)
@@ -298,25 +303,59 @@ class Chat:
             rut = entry[2]
         return [body for _,body in incoming],rut
 
+    def _reserve(self, db, phone, source, settings):
+        budget = self.usage()
+        if budget['calls']>=MAX_CALLS or budget['spent']+luna.RESERVE_USD_MICRO>settings['budget']:
+            return False
+        db.run("""INSERT INTO qc_usage(source,month,phone,ts,state,cost)
+                  VALUES (?,?,?,?,'pending',?)""",source,month(),phone,now(),luna.RESERVE_USD_MICRO)
+        return True
+
+    def _interpret(self,phone,source,auto,message):
+        # One reservation per incoming event, shared with free-form replies.
+        # Never put model JSON in a customer-facing draft.
+        with self.db.tx() as db:
+            self._pending(phone,source,auto)
+            if db.one('SELECT 1 FROM qc_usage WHERE source=?',source):
+                raise Conflict('Este mensaje ya fue procesado o está en curso.')
+            if not self._reserve(db,phone,source,db.one('SELECT budget FROM qc_settings')):
+                return None
+        try:
+            parsed = conversation.interpret(self.key,message)
+        except luna.LunaError:
+            with self.db.tx() as db:
+                db.run("UPDATE qc_usage SET state='unknown' WHERE source=?",source)
+            return None
+        with self.db.tx() as db:
+            db.run("""UPDATE qc_usage SET state='done',cost=?,model=?,input_tokens=?,output_tokens=?
+                      WHERE source=?""",parsed['cost_usd_micro'],parsed['model'],parsed['input_tokens'],
+                   parsed['output_tokens'],source)
+            self._pending(phone,source,auto)
+        return parsed['body']
+
     def _erp_reply(self, phone, source, auto):
         with self.db.tx(False) as db:
             history = self._pending(phone, source, auto)
-            if db.one('SELECT 1 FROM qc_usage WHERE source=?', source):
-                return None
             prior = db.one('SELECT draft FROM qc_quotes WHERE source=? AND ts>=?', source, now()-120)
             if prior and not auto:
                 return prior['draft']
+            if db.one('SELECT 1 FROM qc_usage WHERE source=?', source):
+                return None
             options = self._session(phone)
+            original = json.dumps(options)
             texts, rut = self._input(phone,source,history)
         # Do not hold the inbox database lock while reading the ERP.
         try:
-            result = checkout.batch(self.catalog,phone,texts,options,rut,allow_demo=phone==self.demo_phone)
+            result = checkout.batch(self.catalog,phone,texts,options,rut,allow_demo=phone==self.demo_phone,
+                                    interpreter=lambda msg:self._interpret(phone,source,auto,msg))
         except CatalogError as exc:
             raise Conflict(str(exc)) from None
         if result is None:
             return None
         with self.db.tx() as db:
             self._pending(phone, source, auto)
+            if json.dumps(self._session(phone))!=original:
+                raise Conflict('La sesión cambió. Pide una nueva consulta antes de continuar.')
             if rut:
                 self.identifiers.pop(phone,None)
             db.run("""INSERT INTO qc_quotes(source,phone,ts,draft,options) VALUES (?,?,?,?,?)
@@ -338,7 +377,7 @@ class Chat:
                 texts, _ = self._input(phone,source,history)
                 if any(t.casefold()=='demo' for t in texts):
                     raise Conflict('Configura el catálogo del ERP para probar la demo.')
-            if not identity.safe_for_model(history[-1]['body']):
+            if not conversation.safe_text(history[-1]['body']):
                 raise Conflict('Recibimos datos de identificación. Revisa el chat con el equipo.')
             existing = db.one('SELECT draft FROM qc_usage WHERE source=?', source)
             if existing:
@@ -346,17 +385,14 @@ class Chat:
                     return existing['draft']
                 raise Conflict('Este mensaje ya fue procesado o está en curso.')
             settings = db.one('SELECT * FROM qc_settings')
-            budget = self.usage()
-            if budget['calls'] >= MAX_CALLS or budget['spent'] + luna.RESERVE_USD_MICRO > settings['budget']:
+            if not self._reserve(db,phone,source,settings):
                 raise Conflict('Se alcanzó el límite de IA del mes. Puedes responder manualmente.')
-            db.run("""INSERT INTO qc_usage(source,month,phone,ts,state,cost)
-                      VALUES (?,?,?,?,'pending',?)""", source, month(), phone, now(), luna.RESERVE_USD_MICRO)
         try:
             # With ERP enabled, never include earlier requests, a suggested
             # product, the RUT prompt or a manually approved quote in AI context.
             public = history[-1:] if self.catalog.configured else history
             result = luna.generate(self.key, settings['prompt'], [
-                row for row in public if row['author']!='erp' and identity.safe_for_model(row['body'])])
+                row for row in public if row['author']!='erp' and conversation.safe_text(row['body'])])
         except luna.LunaError as error:
             with self.db.tx() as db:
                 db.run("UPDATE qc_usage SET state='unknown' WHERE source=?", source)

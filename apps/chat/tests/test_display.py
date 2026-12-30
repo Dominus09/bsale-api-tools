@@ -64,6 +64,21 @@ class DisplayTests(unittest.TestCase):
         checkout.update(demo=False)
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(summary.locator("small")).to_have_text(["2 líneas", "Cliente verificado"])
+        products = summary.get_by_role("list", name="Productos de la cotización")
+        expect(products).to_have_count(0)
+        checkout.update(stage="select", lines=[
+            dict(name="Cristal 470 cc", amount="10 cajas", pending=True),
+            dict(name="Cristal pack lata 350 cc x12", amount="10 packs", pending=False),
+        ])
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        rows = products.get_by_role("listitem")
+        expect(rows).to_have_count(2)
+        expect(rows.first).to_contain_text("Cristal 470 cc")
+        expect(rows.first).to_contain_text("10 cajas")
+        expect(rows.first).to_contain_text("Por revisar")
+        expect(rows.last).to_contain_text("Cristal pack lata 350 cc x12")
+        expect(rows.last).to_contain_text("10 packs")
+        expect(rows.last).not_to_contain_text("Por revisar")
 
         composer = page.get_by_label("Mensaje", exact=True)
         details.get_by_role("button", name="Saludo", exact=True).click()
@@ -75,11 +90,17 @@ class DisplayTests(unittest.TestCase):
         page.set_viewport_size(dict(width=320, height=640))
         page.locator(".inbox .contact").click()
         page.get_by_role("button", name="Detalles del chat", exact=True).click()
-        checkout.update(demo=True)
+        checkout.update(demo=True, count=3)
+        checkout["lines"].append(dict(name="Producto de nombre largo " + "X"*60, amount="", pending=True))
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(summary.get_by_text("Demo · Compras ficticias", exact=True)).to_be_visible()
         expect(summary.get_by_text("!prueba salir", exact=True)).to_be_visible()
+        expect(rows).to_have_count(3)
+        expect(rows.last).to_contain_text("Falta cantidad")
         self.assertTrue(summary.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        checkout.update(lines=[], count=0, stage="add")
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(products).to_have_count(0)
         self.chat.gowa.send.assert_not_called()
 
     def test_takeover_and_quote_formatting(self):
@@ -150,6 +171,18 @@ class DisplayTests(unittest.TestCase):
         button("Copiloto").click()
         button("Ver borrador").click()
         expect(page.locator(".suggestion p strong")).to_have_text(["Producto de prueba", "Total $7.000"])
+        heading = page.locator(".suggestion h4")
+        expect(heading).to_have_text("Cotizador · Sin consumo de IA")
+        snapshot = self.chat.snapshot
+
+        def interpreted():
+            data = snapshot()
+            data["contacts"][0]["interpreted"] = True
+            return data
+
+        self.enterContext(patch.object(self.chat, "snapshot", side_effect=interpreted))
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(heading).to_have_text("Luna · Cotizador ERP")
         button("Usar borrador").click()
         expect(composer).to_have_value(body)
         self.assertEqual(requests[1:], [(ui.ORIGIN+"/api/contact", dict(phone=phone,mode="copilot"))])

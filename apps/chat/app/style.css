@@ -378,3 +378,9 @@ dialog:has(.quote){width:min(510px,94vw);scrollbar-width:thin;overscroll-behavio
 .details .checkout{display:grid;gap:4px;padding-block:14px}
 .checkout strong{margin-top:4px;font-size:14px;font-weight:550}
 .checkout .verified{color:var(--ok)}
+.checkout-lines{margin:4px 0 0;padding:0 0 0 1.45em;font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.checkout-lines li::marker{color:var(--muted)}
+.checkout-lines li+li{margin-top:7px;padding-top:7px;border-top:1px solid var(--line)}
+.checkout-item{display:grid;grid-template-columns:minmax(0,1fr) fit-content(45%);gap:8px}
+.checkout-item b{text-align:right}
+.checkout-pending{display:flex;align-items:center;gap:4px;margin-top:2px;color:var(--warn);font-size:12px;font-weight:550}

@@ -8,7 +8,7 @@ from typing import Literal
 class Request:
     query: str
     quantity: int | None
-    unit: Literal['box', 'unit'] | None
+    unit: Literal['box', 'unit', 'pack'] | None
 
 
 _CLARIFY = Request('', None, None)

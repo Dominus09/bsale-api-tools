@@ -7,6 +7,27 @@ from zoneinfo import ZoneInfo
 
 
 _SANTIAGO = ZoneInfo("America/Santiago")
+_PACK_NAME = re.compile(r"\b(?:packs?|sixpack|multipack)\b", re.I)
+_PACK_COUNT = re.compile(r"(?:\bx|×)\s*([1-9]\d{0,3})(?:\s*(?:unid(?:ad(?:es)?)?|uds?))?\b", re.I)
+_INNER_SIZE = re.compile(
+    r"\bpacks?\s+(?:de\s+)?([1-9]\d{0,3})\s*(?:unid(?:ad(?:es)?)?|uds?|latas?|botellas?)\b",
+    re.I,
+)
+
+
+def is_pack(item):
+    """Only an explicit commercial pack, never a can with SEC 12."""
+    return bool(_PACK_NAME.search(item.get("name", "")))
+
+
+def pack_size(item):
+    """Number inside the retail pack, used for matching only. Never a case factor."""
+    if not is_pack(item):
+        return None
+    sizes = {int(m[1]) for pattern in (_PACK_COUNT, _INNER_SIZE) for m in pattern.finditer(item["name"])}
+    if re.search(r"\bsixpack\b", item["name"], re.I):
+        sizes.add(6)
+    return next(iter(sizes)) if len(sizes) == 1 else None
 
 
 def _time(stamp: int) -> str:
@@ -38,8 +59,8 @@ def _display(value: Decimal) -> str:
     return _clp(rounded) + (" aprox." if rounded != value else "")
 
 
-def _label(price: Decimal, sec: int | None) -> str:
-    label = f"{_display(price)} por unidad"
+def _label(price: Decimal, sec: int | None, pack=False) -> str:
+    label = f"{_display(price)} por {'pack' if pack else 'unidad'}"
     if sec is not None:
         if type(sec) is not int or sec < 1:
             raise ValueError("Formato de venta inválido.")
@@ -52,10 +73,12 @@ def _label(price: Decimal, sec: int | None) -> str:
 def price_label(item):
     """A price reference from the age-filtered catalog, independent of order size."""
     price = _price(item.get("price"))
-    return _label(price, item.get("sec")) if price is not None else ""
+    return _label(price, item.get("sec"), is_pack(item)) if price is not None else ""
 
 
-def _unit_count(n: int) -> str:
+def _unit_count(n: int, pack=False) -> str:
+    if pack:
+        return "1 pack" if n == 1 else f"{n} packs"
     return f"{n} unidad" if n == 1 else f"{n} unidades"
 
 
@@ -69,16 +92,21 @@ def display_name(item):
         name = re.sub(r"\b(Cc|Ml|Kg|Gr)\b", lambda m: m[0].lower(), name.title())
         name = re.sub(r"\b(Lata|Botella|Pack)\b", lambda m: m[0].lower(), name)
         name = name[:1].upper() + name[1:]
+    if is_pack(item):
+        name = _PACK_COUNT.sub(r"x\1", name)
     return name
 
 
-def _calculate(item: dict, quantity: int, unit: Literal["box", "unit"], checked_at: int) -> dict:
+def _calculate(item: dict, quantity: int, unit: Literal["box", "unit", "pack"], checked_at: int) -> dict:
     """Return a quote or a clarification. Unknown case size maps to zero known units."""
-    if type(quantity) is not int or not 1 <= quantity <= 9999 or unit not in ("box", "unit"):
-        raise ValueError("Indica entre 1 y 9999 cajas o unidades.")
+    if type(quantity) is not int or not 1 <= quantity <= 9999 or unit not in ("box", "unit", "pack"):
+        raise ValueError("Indica entre 1 y 9999 cajas, packs o unidades.")
     _time(checked_at)
     if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
         raise ValueError("Falta el nombre del producto.")
+    pack = is_pack(item)
+    if unit == "pack" and not pack:
+        raise ValueError("La presentación elegida no corresponde a un pack.")
     step, sec = item.get("step"), item.get("sec")
     stock, raw = item.get("stock"), item.get("price")
     if type(step) is not int or step < 1 or (sec is not None and (type(sec) is not int or sec < 1)):
@@ -93,13 +121,16 @@ def _calculate(item: dict, quantity: int, unit: Literal["box", "unit"], checked_
     # A missing SEC cannot become a one-unit case. Never infer SEC from pack labels.
     size = (sec or 0) if unit == "box" else 1
     units = quantity * size
-    count = _unit_count(quantity)
+    count = _unit_count(quantity, pack)
     if unit == "box":
         count = f"{quantity} caja" + ("s" if quantity > 1 else "")
         if size:
-            count += f" de {_unit_count(size)}"
+            count += f" de {_unit_count(size, pack)}"
             if quantity > 1:
-                count += f" ({_unit_count(units)})"
+                count += f" ({_unit_count(units, pack)})"
+    elif pack and sec and quantity % sec == 0:
+        boxes = quantity // sec
+        count += f" ({boxes} {'caja' if boxes == 1 else 'cajas'})"
     name = display_name(item)
 
     def result(text: str, total: int | None = None, label: str = "", prompt: str = "") -> dict:
@@ -111,7 +142,8 @@ def _calculate(item: dict, quantity: int, unit: Literal["box", "unit"], checked_
     if not size:
         return result("El equipo debe confirmar cuántas unidades trae cada caja.")
     if units % step:
-        return result(f"Este producto se vende en múltiplos de {step} unidades.",
+        multiple = "packs" if unit == "pack" else "unidades"
+        return result(f"Este producto se vende en múltiplos de {step} {multiple}.",
                       prompt=" ¿Qué cantidad te sirve?")
 
     # Only disclose coverage of this request and the time of the inventory reading.
@@ -136,7 +168,7 @@ def _calculate(item: dict, quantity: int, unit: Literal["box", "unit"], checked_
     if not total:
         return result(f"{status}\nEl equipo debe confirmar el precio.")
     return result(f"*Total con impuestos {_clp(total)}*\n{status}\nEsta cotización no reserva stock.",
-                  total, _label(price, sec))
+                  total, _label(price, sec, pack))
 
 
 def quote(item, quantity, unit, checked_at):

@@ -172,18 +172,24 @@ def _parse(data: dict) -> dict:
 
 def generate(key: str, prompt: str, history: list[dict]) -> dict:
     """Use one Responses call, no tools, retries, redirects or server-side threads."""
-    headers = _headers(key)
     if len(prompt) > MAX_PROMPT:
         raise LunaError("Las instrucciones exceden el largo permitido.")
+    return _respond(key, _RULES + "\n\n" + (prompt.strip() or DEFAULT_PROMPT), history)
+
+
+def _respond(key, instructions, history, *, output_format=None):
+    headers = _headers(key)
     try:
         payload = {
             "model": MODEL, "service_tier": "default",
-            "instructions": _RULES + "\n\n" + (prompt.strip() or DEFAULT_PROMPT),
+            "instructions": instructions,
             "input": _context(history), "store": False,
             "reasoning": {"effort": "none"}, "max_output_tokens": MAX_OUTPUT_TOKENS,
             # No explicit breakpoints, so changing pilot history generates no writes.
             "prompt_cache_options": {"mode": "explicit"},
         }
+        if output_format:
+            payload["text"] = {"format":output_format}
         response = httpx.post(
             URL, headers=headers, json=payload,
             timeout=httpx.Timeout(25, connect=5), follow_redirects=False, trust_env=False,
