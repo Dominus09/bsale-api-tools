@@ -1,4 +1,4 @@
-# Quillotana Chat 3.4 · Piloto Melinka
+# Quillotana Chat 3.5 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
@@ -82,7 +82,9 @@ La interpretación de pedidos complejos usa como máximo una consulta a Luna por
 
 Prueba con `!prueba necesito mistral de litro, mistral de manzana, cristal lata 470, cristal x12 lata, escudo 470, y aceite`. El chat muestra las seis líneas. Responde `!prueba 12, 24, 240, 20, 120, 12 en unidades`. Las cantidades se asignan en el orden de los productos pendientes. Si falta una cifra o la unidad es ambigua, se conserva la lista para aclararla.
 
-Cuando una línea es un pack y pediste unidades, el asistente solicita confirmación antes de cobrar packs. El tamaño x12 indica el contenido del pack. La cantidad de packs por caja se obtiene del ERP. Para elegir una presentación puedes usar el número del menú, `!prueba la normal` o `!prueba la de 350 cc` cuando identifican una sola opción. Si hay muchas variedades de aceite, responde con la marca y el formato. Se mantiene la cantidad.
+Cuando una línea es un pack y pediste unidades, el asistente solicita confirmación antes de cobrar packs. El tamaño x12 indica el contenido del pack. La cantidad de packs por caja se obtiene del ERP. Para elegir una presentación puedes usar el número del menú, `!prueba la normal` o `!prueba la de 350 cc` cuando identifican una sola opción.
+
+Si hay muchas variedades de aceite, el chat ofrece hasta cinco presentaciones por página con precio de Melinka y stock suficiente en Bodega Central para la cantidad pedida. Prueba `!prueba qué marcas tienes`, `!prueba más` y `!prueba anterior`. Elige por marca y formato o usa `!prueba 1` para la primera opción de la última página mostrada. Al elegir por número, si el precio o la disponibilidad cambiaron, el chat actualiza el menú para que vuelvas a elegir. Se mantienen las cantidades y los demás productos. Estas consultas no consumen OpenAI.
 
 Mientras el asistente espera una aclaración, puedes reenviar los mismos productos en el mismo orden con sus cantidades explícitas, uno por línea. El chat usa las nuevas cantidades una sola vez y conserva las presentaciones ya elegidas. Revisa unidades, packs y cajas antes de solicitar el total.
 

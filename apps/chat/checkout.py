@@ -10,6 +10,7 @@ import order_text
 import identity
 import intent
 import pricing
+import product_options
 from catalog import CatalogError
 from erp import Reply
 
@@ -139,6 +140,7 @@ def _resolve(data, state, *, final=False):
     """Fully revalidate references and prices before preview, and again after confirmation."""
     cart = state['cart']
     state.pop('suggestions',None)
+    state.pop('options_menu',None)
     state.pop('pos',None)
     if not cart:
         return Reply(ASK_PRODUCTS,_empty(state))
@@ -155,10 +157,7 @@ def _resolve(data, state, *, final=False):
         state.update(stage='select',pos=pos)
         if not refs:
             if line.get('narrow') and line.get('query'):
-                item = conversation.summary(state)[pos]
-                requested = (item['amount']+' de ' if item['amount'] else '')+item['name']
-                return Reply(f"Para {requested} hay varias opciones. ¿Qué marca y formato necesitas? "
-                             "Puedes escribirlos después de !prueba sin repetir la cantidad.",state)
+                return product_options.initial(data,state)
             name = line.get('query','')
             detail = f" ({name})" if name else ""
             return Reply(f"Necesito precisar el producto {pos+1} de {len(cart)}{detail}. "+_line_hint(pos),state)
@@ -409,19 +408,9 @@ def _shop(catalog,text,state,interpreter=None):
             return _resolve(catalog.load(fresh=True),state)
     pos = state.get('pos')
     count = erp._COUNT.fullmatch(text)
-    if pos is not None and cart[pos].get('narrow') and not adding and not count:
-        line = cart[pos]
-        if (line.get('query') and len(text)<=72 and conversation.safe_text(text)
-                and not intent._AMOUNT.search(key) and not intent._SEPARATOR.search(text)
-                and not intent._OTHER.search(key) and not intent._UNSAFE.search(intent._VOLUME.sub(intent._litres,key))):
-            data = catalog.load(fresh=True)
-            term = intent.parse("precio "+text)
-            if term and term.query and not term.unit:
-                query = ' '.join(dict.fromkeys((line['query']+' '+term.query).split()))
-                refined = conversation.line(data,intent.Request(query,line['quantity'],line['unit']))
-                if refined['refs'] or refined.get('narrow'):
-                    cart[pos] = refined
-                    return _resolve(data,state)
+    if not adding and not count and product_options.handles(state,text):
+        data = catalog.load(fresh=True)
+        return product_options.answer(data,state,text) or _resolve(data,state)
     if count and len(cart)>1 and any(not l['quantity'] for l in cart):
         update = _count(count)
         compatible = [l for l in cart if not l['quantity'] and l['refs']
