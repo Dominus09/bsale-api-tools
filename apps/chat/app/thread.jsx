@@ -23,7 +23,8 @@ function CheckoutSummary({checkout}) {
       <small>{count} {count===1?'línea':'líneas'}</small>
     </div>
     <strong>{checkoutStages[stage]}</strong>
-    {checkout.demo===true ? <>
+    {checkout.pilot===true ? <small><b>Piloto por RUT · Datos reales</b></small> :
+    checkout.demo===true ? <>
       <small><b>Demo · Compras ficticias</b></small>
       <small>Para salir, envía <b>!prueba salir</b></small>
     </> : <small className={verified===true?'verified':''}>

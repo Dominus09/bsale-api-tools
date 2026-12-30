@@ -45,11 +45,17 @@ def _pending(text):
     return [vars(order) for order in orders]
 
 
+def has_access(state):
+    """A temporary operator grant is distinct from customer verification."""
+    return not state.get('demo') and (state.get('verified') is True or state.get('pilot') is True)
+
+
 def _start(catalog, phone, rut, state):
     customer = catalog.customer(rut,phone)
-    verified = customer["verified"]
-    fresh = dict(verified=verified, stage="add", cart=[])
-    if verified and customer['variants']:
+    fresh = dict(verified=customer["verified"], stage="add", cart=[])
+    if customer.get('pilot') is True:
+        fresh['pilot'] = True
+    if has_access(fresh) and customer['variants']:
         fresh['favorites'] = customer['variants']
     pending = state.get('pending',[]) if state.get('stage')=='rut' else []
     if pending:
@@ -58,8 +64,17 @@ def _start(catalog, phone, rut, state):
         if not fresh['cart']:
             fresh['cart'] = []
             return Reply(ASK_PRODUCTS,fresh)
-        return _resolve(data, fresh)
-    if verified and customer['variants']:
+        order = _resolve(data, fresh)
+        if 'history_page' not in state:
+            return order
+        fresh = order.options
+    if 'history_page' in state:
+        return _history(catalog,phone,fresh,state['history_page'],rut,False,False)
+    if fresh.get('pilot'):
+        # A plain RUT in the operator's pilot shows real invoices and suggestions
+        # immediately. Never replace a product request already waiting for its RUT.
+        return _history(catalog,phone,fresh,1,rut,True,False)
+    if fresh.get('favorites'):
         menu = _suggestions(catalog.load(fresh=True),customer['variants'],fresh)
         if menu:
             return menu
@@ -84,9 +99,9 @@ def _suggestions(data, variants, fresh):
     refs = erp._choices(rows)
     if refs:
         fresh.update(suggestions=refs)
-        return Reply("¡Gracias! Para reponer en tu negocio te sugiero estos productos con impuestos incluidos.\n\n"
+        return Reply("*Opciones para reponer*\nPrecios actuales de Melinka con impuestos.\n\n"
                      +"\n\n".join(labels)+"\n\n¿Te interesa alguno? Escribe !prueba 1 para elegir "
-                     "o envíame el producto y la cantidad que necesitas.", fresh)
+                     "o dime qué producto y cantidad necesitas.", fresh)
 
 
 def _demo_start(catalog):
@@ -185,16 +200,16 @@ def _count(match):
 
 def _empty(state):
     fresh = dict(verified=state['verified'],stage='add',cart=[])
-    if state['verified'] and state.get('profile'):
-        fresh['profile'] = state['profile']
-    if state['verified'] and state.get('favorites'):
-        fresh['favorites'] = state['favorites']
+    if has_access(state):
+        for field in ('pilot','profile','favorites'):
+            if field in state:
+                fresh[field] = state[field]
     return fresh
 
 
 def _recommend(catalog,state):
     # The endpoint returns frequent variants only, never the customer's last invoice.
-    if not state.get('demo') and not state['verified']:
+    if not state.get('demo') and not has_access(state):
         return Reply("Para recomendarte según tus compras necesito que el equipo confirme este WhatsApp. "
                      "Mientras tanto puedo cotizarte con precios de Melinka. ¿Qué productos necesitas?",state)
     if state.get('demo'):
@@ -215,11 +230,16 @@ def _recommend(catalog,state):
 
 def _forget_profile(state):
     state['verified'] = False
-    for field in ('profile','favorites','suggestions'):
+    for field in ('pilot','profile','favorites','suggestions'):
         state.pop(field,None)
 
 
-def _history(catalog,phone,state,page,verified_rut,recommend,allow_demo):
+def _expired(state):
+    _forget_profile(state)
+    return Reply("La identificación venció. Para revisar tus compras, envía de nuevo el RUT con !prueba.",state)
+
+
+def _history(catalog,phone,state,page,profile_rut,recommend,allow_demo):
     demo = bool(state.get('demo') and allow_demo)
     if demo:
         invoices = purchase_history.demo_purchases()
@@ -228,17 +248,18 @@ def _history(catalog,phone,state,page,verified_rut,recommend,allow_demo):
                   "como principal para el RUT. Puedes seguir cotizando con la lista de Melinka.")
         if allow_demo:
             denied += " Para probar con compras ficticias, escribe !prueba demo y luego !prueba historial."
-        if state.get('verified') is not True:
+        if not has_access(state):
             return Reply(denied,state)
-        if not verified_rut:
-            _forget_profile(state)
-            return Reply("La verificación venció. Para ver tus compras, envía de nuevo el RUT con !prueba.",state)
+        if not profile_rut:
+            return _expired(state)
         try:
-            result = catalog.history(verified_rut,phone)
+            result = catalog.history(profile_rut,phone)
         except CatalogError:
             return Reply("El historial no está disponible en este momento. Tu cotización sigue igual. "
                          "Puedes reintentar con !prueba historial.",state)
-        if result['verified'] is not True:
+        if not has_access(result) or result.get('pilot') != state.get('pilot'):
+            if state.get('pilot'):
+                return _expired(state)
             _forget_profile(state)
             return Reply(denied,state)
         invoices = result['purchases']
@@ -249,13 +270,15 @@ def _history(catalog,phone,state,page,verified_rut,recommend,allow_demo):
         body += "\n\nConservé tu lista actual."
         if state['stage']=='confirm':
             body += " "+FINISH
-    elif recommend and page==1:
+    elif recommend and page in (0,1):
         try:
-            menu = _recommend(catalog,state)
+            menu = _recommend(catalog,state.copy())
         except CatalogError:
             menu = None
         if menu and len(body)+len(menu.body)<1850:
-            body += "\n\n*Opciones para reponer*\n"+menu.body
+            if menu.options.get('suggestions'):
+                state['suggestions'] = menu.options['suggestions']
+            body += "\n\n"+menu.body
         else:
             body += "\n\nEscribe !prueba sugerencias para revisar opciones de reposición."
     return Reply(body,state)
@@ -388,7 +411,7 @@ def _shop(catalog,text,state,interpreter=None):
 
 
 def answer(catalog,phone,text,state=None,rut=None,interpreter=None):
-    """Only a valid RUT opens pricing. Only a verified phone can receive suggestions."""
+    """Only a valid RUT opens pricing. Personal data requires an ERP grant."""
     state = state or {}
     key = ' '.join(erp._tokens(text))
     if key in RESET:
@@ -416,7 +439,7 @@ def answer(catalog,phone,text,state=None,rut=None,interpreter=None):
 
 
 def batch(catalog, phone, texts, state=None, rut=None, *, allow_demo=False, interpreter=None,
-          verified_rut=None):
+          profile_rut=None):
     commands = {text.strip().casefold() for text in texts}
     active = (state or {}).get('demo') is True
     if active and not allow_demo:
@@ -426,11 +449,25 @@ def batch(catalog, phone, texts, state=None, rut=None, *, allow_demo=False, inte
         if not state or state.get('verified') is None:
             return Reply(ASK_RUT,dict(state or {},verified=None,stage='rut',cart=[],history_page=page))
         wants_advice = bool(re.search(r'\b(?:recomend\w*|suger\w*)\b',texts[0],re.I))
-        return _history(catalog,phone,state,page,verified_rut,wants_advice,allow_demo)
-    if not active and rut and texts==[identity.RECEIVED] and 'history_page' in (state or {}):
-        fresh = _start(catalog,phone,rut,state).options
-        return _history(catalog,phone,fresh,state['history_page'],rut,False,allow_demo)
+        return _history(catalog,phone,state,page,profile_rut,wants_advice,allow_demo)
     if not active and 'demo' not in commands:
+        if (state or {}).get('pilot') and not rut:
+            # Cart activity cannot prolong access to a customer's recommendations.
+            wants_advice = any(_HISTORY.search(' '.join(erp._tokens(t))) for t in texts)
+            picks = state.get('suggestions',[])
+            selecting = picks and any(_PICK.fullmatch(t) or erp._choice(picks,t) is not None
+                                      for t in (_ADD.sub('',t) for t in texts))
+            if not profile_rut:
+                if wants_advice:
+                    return _expired(state)
+                _forget_profile(state)
+            elif wants_advice or selecting:
+                customer = catalog.customer(profile_rut,phone)
+                if customer.get('pilot') is not True:
+                    return _expired(state)
+                state['favorites'] = customer['variants']
+                if wants_advice:
+                    state.pop('suggestions',None)
         return _batch(catalog,phone,texts,state,rut,interpreter)
     reset = dict(verified=None,stage='rut',cart=[])
     if not allow_demo:
@@ -481,7 +518,8 @@ def _batch(catalog, phone, texts, state=None, rut=None, interpreter=None):
     if finish and result and result.body.endswith(MORE):
         result.options['stage']='confirm'
         result = Reply(result.body[:-len(MORE)] + FINISH, result.options)
-    if asked_history and result and result.options.get('verified') is False and not (state or {}).get('demo'):
+    if (asked_history and result and result.options.get('verified') is False
+            and not result.options.get('pilot') and not (state or {}).get('demo')):
         result = Reply("Para consultar compras anteriores hay que confirmar este WhatsApp. "+result.body,result.options)
     if result and len(result.body)>1950:
         raise CatalogError('La cotización es demasiado extensa para un mensaje. Divide la lista en dos.')

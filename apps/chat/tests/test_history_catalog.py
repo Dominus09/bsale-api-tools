@@ -11,6 +11,8 @@ from catalog import Catalog, CatalogError
 
 TOKEN = "history-test-only-" + "x" * 32
 RUT, PHONE = "12345678-5", "56900000001"
+OTHER = "56900000002"
+PILOT = "X-Quillotana-Pilot"
 ITEM = {"name": "Agua 500 cc (SEC 12)", "quantity": "48"}
 
 
@@ -59,6 +61,61 @@ class HistoryCatalogTests(unittest.TestCase):
             with self.assertRaises(CatalogError):
                 self.erp.history(rut, phone)
         self.stream.assert_not_called()
+
+    def test_pilot_is_per_lookup_and_never_marks_customer_verified(self):
+        erp = Catalog(TOKEN, pilot_phone=PHONE)
+        for method, field, rows in ((erp.customer, "variants", [17]),
+                                    (erp.history, "purchases", [invoice()])):
+            granted = {"verified": False, "pilot": True, field: rows}
+            self.reply(granted)
+            result = method(RUT, PHONE)
+            self.assertEqual(result, granted)
+            self.assertIs(result["verified"], False)
+            self.assertEqual(self.stream.call_args.kwargs["headers"][PILOT], "rut")
+            self.assertEqual(self.stream.call_args.kwargs["json"], {"rut": RUT, "phone": PHONE})
+            self.reply(granted)
+            with self.assertRaises(CatalogError):
+                method(RUT, OTHER)
+            self.assertNotIn(PILOT, self.stream.call_args.kwargs["headers"])
+            # A later request can be denied or verified normally by the ERP.
+            for number in (PHONE, OTHER):
+                for verified in (False, True):
+                    ordinary = {"verified": verified, field: rows if verified else []}
+                    self.reply(ordinary)
+                    self.assertEqual(method(RUT, number), ordinary)
+                    self.assertEqual(PILOT in self.stream.call_args.kwargs["headers"], number == PHONE)
+        self.reply(dict(catalog.SCOPE, checked_at=int(catalog.time()), items=[]))
+        erp.load()
+        self.assertEqual(self.stream.call_args.args[0], "GET")
+        self.assertNotIn(PILOT, self.stream.call_args.kwargs["headers"])
+
+    def test_pilot_default_off_exact_phone_only_and_unsolicited_grants_denied(self):
+        for configured in (None, False, int(PHONE), "", PHONE + "\n", " " + PHONE, "+" + PHONE,
+                           PHONE[2:], OTHER):
+            erp = Catalog(TOKEN, pilot_phone=configured)
+            for method, field in ((erp.customer, "variants"), (erp.history, "purchases")):
+                self.reply({"verified": False, "pilot": True, field: []})
+                with self.subTest(configured=configured, field=field), self.assertRaises(CatalogError):
+                    method(RUT, PHONE)
+                self.assertNotIn(PILOT, self.stream.call_args.kwargs["headers"])
+
+    def test_pilot_needs_explicit_grant_and_preserves_all_validation(self):
+        erp = Catalog(TOKEN, pilot_phone=PHONE)
+        for method, field, rows, bad in (
+            (erp.customer, "variants", [17], [[1, 1], [True], [-1], [1, 2, 3, 4]]),
+            (erp.history, "purchases", [invoice()], [[invoice("bad")], [invoice(items=[])],
+             [invoice(items=[dict(ITEM, quantity="-1")])], [invoice()] * 4]),
+        ):
+            denied = {"verified": False, field: rows}
+            granted = {**denied, "pilot": True}
+            invalid = [denied, {**granted, "verified": True}, {**granted, "verified": 0},
+                       {**granted, "phone": PHONE}, {field: rows, "pilot": True}]
+            invalid += [{**granted, "pilot": value} for value in (False, "true", None, 1)]
+            invalid += [{**granted, field: values} for values in bad]
+            for i, body in enumerate(invalid):
+                self.reply(body)
+                with self.subTest(field=field, i=i), self.assertRaises(CatalogError):
+                    method(RUT, PHONE)
 
     def test_rejects_unverified_content_wrong_fields_and_bad_dates(self):
         invalid = [

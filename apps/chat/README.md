@@ -1,4 +1,4 @@
-# Quillotana Chat 3.1 · Piloto Melinka
+# Quillotana Chat 3.2 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
@@ -54,12 +54,23 @@ El piloto admite **20 intentos de IA al mes** en total, según la hora de Santia
 
 Si ya funciona el catálogo, actualiza **primero la API del ERP** en `main` y después **Quillotana Chat** en `feat/quillotana-chat`. Se conserva `CHAT_ERP_TOKEN`. El chat crea su tabla local de sesiones al iniciar. Los mensajes y los contadores del piloto se mantienen.
 
-### Prueba conversacional 3.1
+### Prueba temporal con compras reales por RUT
 
-Desde el piloto 3.0, despliega primero la API con historial en `main` y después el chat en `feat/quillotana-chat`. Vuelve a elegir **Automático** en el contacto de prueba. No cambian las variables ni las tablas. La bandeja muestra las líneas, las cantidades y las presentaciones pendientes para ese WhatsApp. Espera la respuesta de cada paso.
+La opción está desactivada por defecto. Para probar el flujo habitual con datos reales, usa un celular de prueba bajo tu control. Ese número podrá consultar las compras de cualquier RUT que corresponda a una única ficha activa de Melinka en la empresa 3, aunque la ficha tenga otro WhatsApp. La API solo lee la información. La ficha y su verificación se mantienen intactas.
 
-1. Envía `!prueba demo` desde el número principal o completa el saludo y el RUT en modo normal.
-2. Prueba `!prueba que puedes recomendarme de mi pedido anterior?`. En la demo verás compras ficticias. En modo normal, el historial requiere el WhatsApp principal verificado para ese RUT.
+1. En Coolify, **solo en la API del ERP**, configura estas dos variables de ejecución antes de desplegar. Usa valores sin comillas.
+   - `CHAT_PILOT_RUT_PHONE` debe tener el mismo valor que `GOWA_TEST_PHONE` del chat. Es el celular que escribe al bot, en formato `569XXXXXXXX`.
+   - `CHAT_PILOT_RUT_UNTIL` indica el último día de prueba incluido, con formato `AAAA-MM-DD`, hora de Santiago.
+2. Despliega la API y después el chat. No se necesitan migraciones ni nuevas variables en el chat. Activa **Automático** en tu contacto de prueba.
+3. Envía `!prueba Hola`. Cuando el asistente te lo pida, escribe `!prueba` seguido de un espacio y un RUT de Melinka con dígito verificador. En la bandeja debe aparecer **Piloto por RUT · Datos reales**. El asistente muestra hasta tres facturas con fechas y cantidades y sugiere productos frecuentes con precios vigentes cuando hay stock. Si ya habías pedido productos, retoma la cotización y puedes consultar `!prueba historial` aparte.
+4. Para probar otra ficha escribe `!prueba cambiar rut` y repite la identificación. Para cerrar, vuelve a **Manual**. Los mensajes con compras se conservan en WhatsApp, GOWA y la bandeja. Elige cuidadosamente quién puede acceder a ellos.
+
+La API comprueba la autorización del servicio, el número y el vencimiento en cada consulta. El chat solo solicita esta excepción para el remitente principal de GOWA. Los números de `CHAT_EXTRA_TESTS` conservan la verificación normal. Si falta una variable, hay un error en su formato, los números difieren o ya pasó la fecha, vuelve a regir la verificación habitual. Para desactivar la excepción antes de tiempo, quita las dos variables de la API y redespliega la API. Pasa el chat a Manual para cerrar la sesión.
+
+### Prueba conversacional
+
+1. Completa el saludo y el RUT. Espera la respuesta de cada paso.
+2. Prueba `!prueba que puedes recomendarme de mi pedido anterior?`. Fuera del piloto por RUT, el historial real requiere el WhatsApp principal verificado para ese RUT.
 3. Envía `!prueba necesito cristal de 470 y cristal pack x12`. El asistente conserva los dos productos mientras espera las cantidades.
 4. Responde `!prueba 10 cajas cristal 470 y 10 packs de cristal x 12 lata 350`. La segunda frase completa la lista. También puedes responder `!prueba 10 cajas y 10 packs`. Cuando el ERP identifica una caja con dos packs de 12 latas, se cotizan diez packs, equivalentes a cinco cajas. Se respeta el múltiplo de venta del ERP.
 5. Si aparece el menú de Cristal, responde `!prueba la normal nomás` o prueba `!prueba la normal nomás y agrégame 5 cajas de escudo`. Aclara las demás presentaciones que indique el catálogo. La disponibilidad real puede cambiar.
@@ -94,9 +105,9 @@ La demo simula la selección de productos habituales. Usa el catálogo del ERP e
 
 ### Identificación y sugerencias
 
-La API privada recibe RUT y teléfono en el cuerpo de las solicitudes POST de identificación e historial. Para personalizar se requiere una coincidencia única con un cliente activo de Melinka de empresa 3 y su teléfono principal validado para WhatsApp en la última edición de la PWA de vendedores. Con un RUT válido sin coincidencia, el asistente cotiza con la misma lista Melinka sin sugerencias personales ni información sobre la cuenta. Si la API falla, revisa el estado del chat antes de continuar. Un 503 en la verificación puede requerir revisar el acceso de la API a la tabla de contactos.
+La API privada recibe RUT y teléfono en el cuerpo de las solicitudes POST de identificación e historial. Para personalizar se requiere una coincidencia única con un cliente activo de Melinka de empresa 3. Salvo en la prueba temporal por RUT, también se exige su teléfono principal validado para WhatsApp en la última edición de la PWA de vendedores. Con un RUT válido sin coincidencia, el asistente cotiza con la misma lista Melinka sin sugerencias personales ni información sobre la cuenta. Si la API falla, revisa el estado del chat antes de continuar. Un 503 en la verificación puede requerir revisar el acceso de la API a la tabla de contactos.
 
-El endpoint `/api/chat/melinka/customer` devuelve únicamente el estado de verificación y hasta tres IDs de variantes con compras en al menos dos días de los últimos 180 días completos de Bodega Central. Se consideran devoluciones y se priorizan frecuencia y recencia. El chat comprueba precio y stock antes de sugerirlas. No comunica montos históricos, nombres de clientes ni cantidades anteriores.
+El endpoint `/api/chat/melinka/customer` devuelve el tipo de acceso y hasta tres IDs de variantes con compras en al menos dos días de los últimos 180 días completos de Bodega Central. Se consideran devoluciones y se priorizan frecuencia y recencia. El chat comprueba precio y stock antes de sugerirlas. Esta consulta omite montos históricos, nombres de clientes y cantidades anteriores.
 
 El RUT recibido se sustituye por una marca en la bandeja. El chat mantiene el dato en memoria para su verificación durante un máximo de 15 minutos. El mensaje original sigue existiendo en WhatsApp y GOWA. Los pasos de identificación, consulta de compras y cálculo se hacen sin llamadas a OpenAI. Para otras consultas, cuando el ERP está configurado, Luna recibe solo el último mensaje apto.
 
@@ -104,7 +115,7 @@ El RUT recibido se sustituye por una marca en la bandeja. El chat mantiene el da
 
 En modo normal, envía `!prueba historial` para consultar las tres últimas facturas, o `!prueba qué compré la última vez` para ver solo la más reciente. Para páginas largas usa la indicación de continuación, por ejemplo `!prueba historial 2`. El historial conserva la lista que estás cotizando. Para practicar sin una identidad real, entra con `!prueba demo` y luego escribe `!prueba historial`.
 
-Cada consulta real llama a `POST /api/chat/melinka/history` y vuelve a comprobar la coincidencia entre el RUT y el WhatsApp principal. El chat retiene el RUT verificado solo en memoria hasta 15 minutos desde su recepción. Cambiar de cliente, reiniciar la aplicación, pasar a Manual o resolver el chat termina la identificación. Las consultas no llaman a OpenAI. El texto mostrado queda en la conversación de WhatsApp, GOWA y la bandeja del equipo.
+Cada consulta real llama a `POST /api/chat/melinka/history` y vuelve a comprobar la coincidencia entre el RUT y el WhatsApp principal o el permiso temporal del operador. El chat retiene el RUT solo en memoria hasta 15 minutos desde su recepción. Cambiar de cliente, reiniciar la aplicación, pasar a Manual o resolver el chat termina la identificación. Las consultas no llaman a OpenAI. El texto mostrado queda en la conversación de WhatsApp, GOWA y la bandeja del equipo.
 
 Solo se consideran facturas activas de Bodega Central de la empresa 3, tipo de documento 6. Las cantidades corresponden a lo facturado, antes de devoluciones. No se muestran folios, montos, RUT ni datos de contacto. Un detalle incompleto o un error del ERP impide mostrar la consulta parcial. Las pruebas utilizan documentos y contactos ficticios.
 

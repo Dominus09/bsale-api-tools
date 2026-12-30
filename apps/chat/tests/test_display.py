@@ -61,7 +61,13 @@ class DisplayTests(unittest.TestCase):
             expect(summary.locator("small")).to_have_text([
                 f"{count} líneas", "Demo · Compras ficticias", "Para salir, envía !prueba salir"])
             expect(summary.locator(".verified")).to_have_count(0)
-        checkout.update(demo=False)
+        for verified in (False, True):
+            checkout.update(demo=False, pilot=True, verified=verified)
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            expect(summary.locator("small")).to_have_text(["2 líneas", "Piloto por RUT · Datos reales"])
+            expect(summary.locator(".verified")).to_have_count(0)
+            expect(summary).not_to_contain_text("Demo")
+        checkout.update(pilot=False)
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(summary.locator("small")).to_have_text(["2 líneas", "Cliente verificado"])
         products = summary.get_by_role("list", name="Productos de la cotización")
@@ -98,9 +104,11 @@ class DisplayTests(unittest.TestCase):
         expect(rows).to_have_count(3)
         expect(rows.last).to_contain_text("Falta cantidad")
         self.assertTrue(summary.evaluate("el => el.scrollWidth <= el.clientWidth"))
-        checkout.update(lines=[], count=0, stage="add")
+        checkout.update(demo=False, pilot=True, lines=[], count=0, stage="add")
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(products).to_have_count(0)
+        expect(summary.get_by_text("Piloto por RUT · Datos reales", exact=True)).to_be_visible()
+        self.assertTrue(summary.evaluate("el => el.scrollWidth <= el.clientWidth"))
         self.chat.gowa.send.assert_not_called()
 
     def test_takeover_and_quote_formatting(self):

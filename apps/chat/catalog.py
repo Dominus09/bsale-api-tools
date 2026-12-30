@@ -21,6 +21,7 @@ MAX_HISTORY_BYTES = 2 * 1024 * 1024
 CACHE_SECONDS = 30
 SNAPSHOT_SECONDS = 60
 AGES = (("price", 24 * 3600), ("stock", 2 * 3600))
+_PHONE = re.compile(r"569[0-9]{8}")
 
 
 class CatalogError(Exception):
@@ -38,12 +39,22 @@ def _integer(value, minimum=1):
     return type(value) is int and minimum <= value <= 2**63 - 1
 
 
-def _validate_history(data):
-    if not isinstance(data, dict) or data.keys() != {"verified", "purchases"}:
+def _lookup_allowed(data, field, pilot_requested):
+    """A pilot grant never upgrades the customer to verified."""
+    if not isinstance(data, dict) or type(data.get("verified")) is not bool:
         raise ValueError
-    verified, purchases = data["verified"], data["purchases"]
-    if (type(verified) is not bool or not isinstance(purchases, list)
-            or len(purchases) > 3 or (not verified and purchases)):
+    if data.keys() == {"verified", field}:
+        return data["verified"]
+    if (pilot_requested and data.keys() == {"verified", "pilot", field}
+            and data["verified"] is False and data["pilot"] is True):
+        return True
+    raise ValueError
+
+
+def _validate_history(data, *, pilot_requested=False):
+    allowed = _lookup_allowed(data, "purchases", pilot_requested)
+    purchases = data["purchases"]
+    if not isinstance(purchases, list) or len(purchases) > 3 or (not allowed and purchases):
         raise ValueError
     previous = date.max
     for invoice in purchases:
@@ -125,8 +136,9 @@ def _current(data, now):
 
 
 class Catalog:
-    def __init__(self, token: str):
+    def __init__(self, token: str, *, pilot_phone: str | None = None):
         self._token = token if isinstance(token, str) and re.fullmatch(r"[!-~]{32,}", token) else ""
+        self._pilot_phone = pilot_phone if type(pilot_phone) is str and _PHONE.fullmatch(pilot_phone) else None
         self._lock = Lock()
         self._cache = None
         self._expires = 0.0
@@ -150,6 +162,8 @@ class Catalog:
             "X-Quillotana-Chat-Key": self._token, "Accept": "application/json",
             "Accept-Encoding": "identity", "Cache-Control": "no-cache, no-store",
         }
+        if lookup and self._pilot_phone and customer["phone"] == self._pilot_phone:
+            headers["X-Quillotana-Pilot"] = "rut"
         with httpx.stream(method, url, headers=headers, json=customer, timeout=httpx.Timeout(12, connect=4),
                           trust_env=False, follow_redirects=False) as reply:
             mime = reply.headers.get("content-type", "").partition(";")[0].strip().lower()
@@ -184,7 +198,7 @@ class Catalog:
         if not self.configured:
             raise CatalogError("Configura CHAT_ERP_TOKEN en el chat con al menos 32 caracteres.")
         if (not isinstance(rut, str) or not re.fullmatch(r"[1-9][0-9]{0,7}-[0-9K]", rut)
-                or not isinstance(phone, str) or not re.fullmatch(r"569[0-9]{8}", phone)):
+                or type(phone) is not str or not _PHONE.fullmatch(phone)):
             raise CatalogError("Revisa el formato del RUT y del teléfono.")
         return {"rut": rut, "phone": phone}
 
@@ -192,7 +206,8 @@ class Catalog:
         """Reverify the pair in the same request that reads invoices. Never cache the response."""
         identifiers = self._identifiers(rut, phone)
         try:
-            return _validate_history(self._fetch(customer=identifiers, history=True))
+            data = self._fetch(customer=identifiers, history=True)
+            return _validate_history(data, pilot_requested=phone == self._pilot_phone)
         except (httpx.HTTPError, OSError, ValueError, RecursionError):
             raise CatalogError("No se pudo verificar el historial de compras en el ERP.") from None
 
@@ -201,14 +216,13 @@ class Catalog:
         identifiers = self._identifiers(rut, phone)
         try:
             data = self._fetch(customer=identifiers)
-            if not isinstance(data, dict) or data.keys() != {"verified", "variants"}:
-                raise ValueError
-            verified, ids = data["verified"], data["variants"]
-            if (type(verified) is not bool or not isinstance(ids, list) or len(ids) > 3
-                    or (not verified and ids) or not all(_integer(i) for i in ids)
+            allowed = _lookup_allowed(data, "variants", phone == self._pilot_phone)
+            ids = data["variants"]
+            if (not isinstance(ids, list) or len(ids) > 3
+                    or (not allowed and ids) or not all(_integer(i) for i in ids)
                     or len(set(ids)) != len(ids)):
                 raise ValueError
-            return {"verified": verified, "variants": list(ids)}
+            return data
         except (httpx.HTTPError, OSError, ValueError, RecursionError):
             raise CatalogError("No se pudo verificar al cliente en el ERP. Intenta nuevamente.") from None
 

@@ -52,7 +52,7 @@ def configured():
                    os.getenv('GOWA_BASIC_AUTH', ''), os.getenv('GOWA_DEVICE_KEY', ''))
     return Chat(Database(os.getenv('CHAT_DATABASE_URL') or '/data/chat.sqlite3'),
                 gateway, os.getenv('OPENAI_API_KEY', '').strip(), numbers,
-                catalog=Catalog(os.getenv('CHAT_ERP_TOKEN', '')), demo_phone=phone)
+                catalog=Catalog(os.getenv('CHAT_ERP_TOKEN', ''), pilot_phone=phone), demo_phone=phone)
 
 
 class Chat:
@@ -163,6 +163,8 @@ class Chat:
                         c['checkout']['lines'] = conversation.summary(flow)
                     if flow.get('demo'):
                         c['checkout']['demo'] = True
+                    elif flow.get('pilot') is True:
+                        c['checkout']['pilot'] = True
                 for message in c['messages']:
                     if not message['outgoing'] and message['body'] not in (identity.RECEIVED,identity.INVALID):
                         message['body'] = identity.protect(message['body'])[0]
@@ -354,13 +356,13 @@ class Chat:
             texts, rut = self._input(phone,source,history)
             profile = self.profiles.get(phone)
             profile_rut = None
-            if (options and options['verified'] is True and profile and
+            if (options and checkout.has_access(options) and profile and
                     options.get('profile')==profile[0] and profile[1]>=now()-checkout.TTL):
                 profile_rut = profile[2]
         # Do not hold the inbox database lock while reading the ERP.
         try:
             result = checkout.batch(self.catalog,phone,texts,options,rut,allow_demo=phone==self.demo_phone,
-                                    verified_rut=profile_rut,
+                                    profile_rut=profile_rut,
                                     interpreter=lambda msg:self._interpret(phone,source,auto,msg))
         except CatalogError as exc:
             raise Conflict(str(exc)) from None
@@ -372,10 +374,10 @@ class Chat:
                 raise Conflict('La sesión cambió. Pide una nueva consulta antes de continuar.')
             if rut:
                 entry = self.identifiers.pop(phone,None)
-                if entry and result.options.get('verified') is True and not result.options.get('demo'):
+                if entry and checkout.has_access(result.options):
                     self.profiles[phone] = (source,entry[1],rut)
                     result.options['profile'] = source
-            elif result.options.get('verified') is not True:
+            elif not checkout.has_access(result.options):
                 self.profiles.pop(phone,None)
             db.run("""INSERT INTO qc_quotes(source,phone,ts,draft,options) VALUES (?,?,?,?,?)
                       ON CONFLICT(source) DO UPDATE SET ts=excluded.ts,draft=excluded.draft,
