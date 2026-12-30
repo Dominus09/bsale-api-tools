@@ -4,8 +4,9 @@ import hmac
 import json
 import os
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
@@ -70,18 +71,23 @@ LEFT JOIN bsale_raw.stocks st
 ORDER BY a.id
 """
 
-# Match only the latest seller-confirmed primary WhatsApp number. Neither
-# rutero.phone nor alternate is proof of verification (see sales_contacts).
-# Recheck the unique RUT and the latest approved WhatsApp in the same
-# snapshot as each read. A previous recommendation never grants access.
-_VERIFIED_SQL = """
+# Both access paths recheck the unique active Melinka RUT on each read.
+_CANDIDATE_SQL = """
 WITH candidate AS (
     SELECT min(r.bsale_id) AS id
     FROM bsale.rutero r
     WHERE r.company_id = 3 AND r.activo IS TRUE AND upper(trim(replace(r.rut_clean, '.', ''))) = %s
     HAVING count(*) = 1
        AND bool_and(lower(trim(COALESCE(NULLIF(BTRIM(r.city), ''), r.municipality))) = 'melinka')
-), verified AS (
+)
+"""
+
+# A pilot operator may read a candidate, but never verifies the customer's phone.
+_PILOT_SQL = _CANDIDATE_SQL + ", authorized AS (SELECT id FROM candidate WHERE id IS NOT NULL)\n"
+
+# Normally require the latest seller-confirmed primary WhatsApp number. Neither
+# rutero.phone nor alternate is proof of verification (see sales_contacts).
+_VERIFIED_SQL = _CANDIDATE_SQL + """, authorized AS (
     SELECT c.id
     FROM candidate c
     CROSS JOIN LATERAL (
@@ -95,7 +101,7 @@ WITH candidate AS (
 )
 """
 
-CUSTOMER_SQL = _VERIFIED_SQL + """
+_FREQUENT_SQL = """
 SELECT ARRAY(
     WITH lines AS (
         SELECT d.emission_date AS sold, d.document_type_id AS kind, l.variant_id,
@@ -128,16 +134,16 @@ SELECT ARRAY(
     ORDER BY count(DISTINCT sold) FILTER (WHERE kind <> 9 AND quantity > 0) DESC,
              max(sold) FILTER (WHERE kind <> 9 AND quantity > 0) DESC, variant_id
     LIMIT 3
-) AS variants FROM verified v
+) AS variants FROM authorized v
 """
 
 # Only the last three active invoices, even when two share a date. Select
 # the invoices before checking completeness so a failed sync cannot silently
 # substitute an older purchase. Quantities are as billed, before credit notes.
-HISTORY_SQL = _VERIFIED_SQL + """
+_INVOICES_SQL = """
 SELECT d.bsale_id, d.emission_date, d.details_complete, d.details_count,
        l.bsale_id, p.name, v.description, l.quantity
-FROM verified customer
+FROM authorized customer
 LEFT JOIN LATERAL (
     SELECT x.bsale_id, x.emission_date, x.generation_date, x.version_hash,
            x.details_complete, x.details_count
@@ -159,6 +165,11 @@ ORDER BY d.emission_date DESC, d.generation_date DESC NULLS LAST,
          d.bsale_id DESC, l.line_number, l.bsale_id
 LIMIT 1501
 """
+
+CUSTOMER_SQL = _VERIFIED_SQL + _FREQUENT_SQL
+HISTORY_SQL = _VERIFIED_SQL + _INVOICES_SQL
+PILOT_CUSTOMER_SQL = _PILOT_SQL + _FREQUENT_SQL
+PILOT_HISTORY_SQL = _PILOT_SQL + _INVOICES_SQL
 
 
 def _fresh(value, stamp, checked, max_age):
@@ -254,6 +265,21 @@ def _unique_fields(pairs):
     return fields
 
 
+def _pilot_allowed(request: Request, phone: str):
+    """Explicit temporary opt-in from both services, evaluated after machine auth."""
+    if request.headers.getlist("X-Quillotana-Pilot") != ["rut"]:
+        return False
+    if os.getenv("CHAT_PILOT_RUT_PHONE") != phone:
+        return False
+    until = os.getenv("CHAT_PILOT_RUT_UNTIL", "")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", until):
+        return False
+    try:
+        return datetime.now(ZoneInfo("America/Santiago")).date() <= date.fromisoformat(until)
+    except (ValueError, ZoneInfoNotFoundError):
+        return False
+
+
 async def _identity(request: Request, response: Response):
     _authorize(request, response)
     # Authenticate before parsing. Avoid echoing sensitive input in a FastAPI 422.
@@ -273,24 +299,28 @@ async def _identity(request: Request, response: Response):
     rut, phone = data["rut"], data["phone"]
     if not _valid_rut(rut) or not isinstance(phone, str) or not re.fullmatch(r"569[0-9]{8}", phone):
         return None
-    return rut, phone[2:]
+    if _pilot_allowed(request, phone):
+        return (rut,), {"verified": False, "pilot": True}
+    return (rut, phone[2:]), {"verified": True}
 
 
 @router.post("/chat/melinka/customer", include_in_schema=False)
 async def customer(request: Request, response: Response):
     unknown = {"verified": False, "variants": []}
-    params = await _identity(request, response)
-    if params is None:
+    access = await _identity(request, response)
+    if access is None:
         return unknown
+    params, flags = access
     try:
-        rows = await run_in_threadpool(_read, CUSTOMER_SQL, params)
+        sql = PILOT_CUSTOMER_SQL if flags.get("pilot") else CUSTOMER_SQL
+        rows = await run_in_threadpool(_read, sql, params)
         if len(rows) != 1:
             return unknown
         variants, = rows[0]
         if (not isinstance(variants, list) or len(variants) > 3 or
                 any(type(v) is not int or v <= 0 for v in variants)):
             return unknown
-        return {"verified": True, "variants": variants}
+        return {**flags, "variants": variants}
     except Exception:
         response.status_code = 503
         return unknown
@@ -332,14 +362,16 @@ def _purchases(rows):
 @router.post("/chat/melinka/history", include_in_schema=False)
 async def history(request: Request, response: Response):
     unknown = {"verified": False, "purchases": []}
-    params = await _identity(request, response)
-    if params is None:
+    access = await _identity(request, response)
+    if access is None:
         return unknown
+    params, flags = access
     try:
-        rows = await run_in_threadpool(_read, HISTORY_SQL, params)
+        sql = PILOT_HISTORY_SQL if flags.get("pilot") else HISTORY_SQL
+        rows = await run_in_threadpool(_read, sql, params)
         if not rows:
             return unknown
-        return {"verified": True, "purchases": _purchases(rows)}
+        return {**flags, "purchases": _purchases(rows)}
     except Exception:
         response.status_code = 503
         return unknown
