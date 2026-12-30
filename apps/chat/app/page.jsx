@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Search, SquarePen, LogOut, X, Settings2, LockKeyhole, ArrowRight } from 'lucide-react';
-import {Brand, IconButton, ContactList, last, Modal, Busy, Avatar} from './shared';
+import {Brand, IconButton, ContactList, last, Modal, Busy, Avatar, ThemeButton} from './shared';
 import {Settings,Usage} from './settings';
 import Thread from './thread';
 
@@ -23,7 +23,7 @@ async function request(route,payload){
 function Login({run,busy,error}){
   return <main className="signin">
     <section>
-      <Brand/>
+      <div className="row"><Brand/><ThemeButton/></div>
       <h1>Iniciar sesión</h1>
       <p>Accede a la bandeja de televentas de Melinka.</p>
       <form onSubmit={e=>{
@@ -135,6 +135,7 @@ export default function ChatPage() {
     <header>
       <Brand/><span className="route">Televentas · Melinka</span>
       <div className={'status'+(data.preview||health!=='GOWA conectado'?' checking':'')}><i/>{health}</div>
+      <ThemeButton/>
       <IconButton label="Asistente y consumo" onClick={()=>open('settings')}><Settings2 size={19}/></IconButton>
       <div className="account"><Avatar name={data.username} sm/><b>{data.username}</b></div>
       {!data.preview && <IconButton label="Cerrar sesión" disabled={busy} onClick={()=>run('logout',{})}><LogOut size={18}/></IconButton>}

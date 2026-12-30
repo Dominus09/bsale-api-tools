@@ -1,5 +1,5 @@
-import { useRef, useEffect } from 'react';
-import { X, MessageCircle, Check, CircleCheck, ChevronRight, PencilLine, Sparkles, Zap, Loader2 } from 'lucide-react';
+import { useRef, useEffect, useState } from 'react';
+import { X, MessageCircle, Check, CircleCheck, ChevronRight, PencilLine, Sparkles, Zap, Loader2, Sun, Moon } from 'lucide-react';
 
 export const modes = [
   ['manual','Manual',PencilLine,'Tú escribes y envías. Sin consumo de IA.'],
@@ -20,11 +20,42 @@ export function day(ts,short=false) {
 }
 export function Brand() {
   return <div className="brand">
-    <svg width="36" height="36" viewBox="0 0 40 40" aria-hidden="true">
-      <rect width="40" height="40" rx="12" fill="currentColor"/>
-      <path d="M30 20a10.5 10.5 0 1 1-21 0 10.5 10.5 0 1 1 21 0Z" stroke="white" strokeWidth="4" fill="none"/>
-      <path d="m21 22 10 10h-8l-7-10z" fill="white"/>
-    </svg><span>Quillotana <b>Chat</b></span></div>;
+    <img src="/icon.png" width="48" height="48" alt=""/>
+    <span>Quillotana <b>Chat</b></span></div>;
+}
+export function ThemeButton() {
+  const [dark, setDark] = useState(false);
+  function apply(value) {
+    document.documentElement.dataset.theme = value;
+    setDark(value === 'dark');
+  }
+  useEffect(() => {
+    const system = window.matchMedia('(prefers-color-scheme: dark)');
+    function sync() {
+      let value;
+      try { value = localStorage.getItem('qc.theme'); }
+      catch { value = document.documentElement.dataset.theme; }
+      apply(value === 'dark' || value === 'light' ? value : system.matches ? 'dark' : 'light');
+    }
+    function changed(event) {
+      if (event.key === 'qc.theme' || event.key === null) sync();
+    }
+    sync();
+    system.addEventListener('change', sync);
+    window.addEventListener('storage', changed);
+    return () => {
+      system.removeEventListener('change', sync);
+      window.removeEventListener('storage', changed);
+    };
+  }, []);
+  function toggle() {
+    const value = dark ? 'light' : 'dark';
+    apply(value);
+    try { localStorage.setItem('qc.theme', value); } catch { /* Keep this page usable without storage. */ }
+  }
+  return <IconButton className="icon theme-toggle" label={dark ? 'Activar modo claro' : 'Activar modo oscuro'} onClick={toggle}>
+    {dark ? <Sun size={19}/> : <Moon size={19}/>}
+  </IconButton>;
 }
 export function IconButton({label,children,...rest}) {
   return <button type="button" aria-label={label} title={label} className="icon" {...rest}>{children}</button>;
