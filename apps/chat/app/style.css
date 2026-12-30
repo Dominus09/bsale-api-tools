@@ -296,3 +296,73 @@ dialog::backdrop,.scrim{background:#17111c59;backdrop-filter:blur(2px)}
   .details textarea{height:78px;margin:10px 0 3px}
   .footnote{padding-top:12px}
 }
+
+/* ERP quotation. Keep the right-hand tools together as the thread narrows. */
+.tools{flex-wrap:wrap;row-gap:5px}
+.reply-tools{display:flex;align-items:center;gap:6px;margin-left:auto}
+.quote-open{border-radius:8px;color:var(--wine);font-size:14px;padding:0 9px;min-height:32px}
+.quote-open:hover:enabled{background:var(--pink)}
+.quote-open:disabled{color:var(--muted)}
+dialog:has(.quote){width:min(510px,94vw);scrollbar-width:thin;overscroll-behavior:contain}
+.quote{display:flex;flex-direction:column;gap:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.quote .alert{border-radius:10px;padding:10px 12px}
+.quote form{gap:10px}
+.quote-search,.quote-meta,.product-values,.quote-review .row,.quote .actions{display:flex;align-items:center;gap:8px}
+.quote-search input{height:44px;padding:8px 12px}
+.quote-search .primary{flex:none}
+.quote .primary,.quote .outline{min-height:44px}
+.quote-meta,.product-values{flex-wrap:wrap;justify-content:space-between;font-size:12px;color:var(--muted);line-height:1.5}
+.quote-meta b{color:var(--ink);font-size:13px}
+.quote-results{max-height:min(45dvh,370px);overflow-y:auto;overscroll-behavior:contain;border-block:1px solid var(--line);scrollbar-width:thin}
+.quote-results>button{width:100%;padding:13px 10px;gap:14px;text-align:left;justify-content:space-between}
+.quote-results>button+button{border-top:1px solid var(--line)}
+.quote-results>button:hover:enabled,.quote-results>button:focus-visible{background:var(--sub)}
+.quote-results>button:focus-visible,.quote-amount button:focus-visible,.quote-amount input:focus-visible{outline-offset:-3px}
+.quote-results>button>svg,.quote .empty svg{color:var(--wine)}
+.quote .empty{padding:15px;line-height:1.5}
+.product-info{display:flex;flex:1;min-width:0;flex-direction:column;gap:4px;line-height:1.35}
+.product-info small{letter-spacing:0}
+.product-values{justify-content:flex-start;gap:6px 12px;margin-top:4px}
+.product-values b{color:var(--ink);font-size:13px}
+.product-values .tag{font-size:12px;padding:4px 7px}
+.quote-back{align-self:flex-start;margin:-6px 0 -4px -6px}
+.quote-selected,.quote-review p{background:var(--sub);border:1px solid var(--line);border-radius:12px;padding:14px}
+.quote-units{display:flex;gap:4px;padding:4px;border-radius:11px;background:var(--sub)}
+.quote-units button{flex:1;min-height:36px;border-radius:8px;font-size:13px;color:var(--secondary)}
+.quote-units button[aria-pressed=true]{color:var(--wine);background:var(--lift);box-shadow:0 1px 4px #23121c18;border:1px solid var(--line)}
+.quote-amount{flex-wrap:wrap;gap:7px;margin-top:3px}
+.quote-amount>div{display:flex;align-items:center;border-radius:10px;border:1px solid var(--control);background:var(--field)}
+.quote-amount input,.quote-amount button{height:40px;border:0;border-radius:9px}
+.quote-amount button{width:40px;color:var(--wine)}
+.quote-amount button:hover:enabled{background:var(--pink)}
+.quote-amount input{width:58px;padding:0 3px;text-align:center;font-weight:630;font-variant-numeric:tabular-nums}
+.quote-amount input[aria-invalid=true]{background:var(--warn-bg);color:var(--warn)}
+.quote-review{display:flex;flex-direction:column;gap:10px}
+.quote-review .row{flex-wrap:wrap}
+.quote-review strong{display:flex;align-items:center;gap:6px}
+.quote-review .confirmed{color:var(--ok)}
+.quote-review .unconfirmed{color:var(--warn)}
+.quote-review p{color:var(--ink);white-space:pre-wrap}
+.quote-total{font-size:13px;color:var(--secondary)}
+.quote-total strong{font-size:22px;letter-spacing:-.04em;color:var(--ink)}
+.quote .actions{flex-wrap:wrap}
+@media(max-width:760px){
+  .quote-open{font-size:12px;padding:0 6px;min-height:34px}
+  .reply-tools{gap:3px}
+  .quote-results>button{padding:12px 6px;gap:7px}
+  .quote-amount input,.quote-amount button{height:44px}
+}
+@media(max-width:450px){
+  .reply-tools .quick span{display:none}
+  .reply-tools .quick{min-width:34px;min-height:34px}
+  .reply-tools .quick svg{height:16px;width:16px}
+  .quote .actions .primary{flex:1}
+}
+@media(max-width:370px){
+  .quote .actions .primary,.quote .actions .outline{padding-inline:9px;font-size:13px}
+  .quote .actions .primary svg,.quote-search .primary svg:not(.spin){display:none}
+  .quote-selected,.quote-review p{padding:11px}
+  .quote-search .primary{padding-inline:11px}
+  .quote-amount>div{width:100%}
+  .quote-amount input{flex:1}
+}

@@ -18,6 +18,9 @@ SCHEMA = (
        outgoing INTEGER NOT NULL, body TEXT NOT NULL, ts BIGINT NOT NULL,
        author TEXT NOT NULL, UNIQUE (phone, remote_id))""",
     "CREATE INDEX IF NOT EXISTS qc_thread ON qc_messages(phone, ts, seq)",
+    """CREATE TABLE IF NOT EXISTS qc_quotes (
+       source INTEGER PRIMARY KEY, phone TEXT NOT NULL, ts BIGINT NOT NULL,
+       draft TEXT NOT NULL, options TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS qc_usage (
        source INTEGER PRIMARY KEY, month TEXT NOT NULL, phone TEXT NOT NULL,
        ts BIGINT NOT NULL, state TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',

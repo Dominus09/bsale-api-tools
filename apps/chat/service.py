@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 
 from db import Database
 from gowa import Gowa, GowaError
+from catalog import Catalog, CatalogError
+import erp
 import luna
 
 LOG = logging.getLogger('uvicorn.error')
@@ -45,12 +47,14 @@ def configured():
     gateway = Gowa(os.environ['GOWA_URL'].strip(), os.environ['GOWA_DEVICE_ID'].strip(),
                    os.getenv('GOWA_BASIC_AUTH', ''), os.getenv('GOWA_DEVICE_KEY', ''))
     return Chat(Database(os.getenv('CHAT_DATABASE_URL') or '/data/chat.sqlite3'),
-                gateway, os.getenv('OPENAI_API_KEY', '').strip(), numbers)
+                gateway, os.getenv('OPENAI_API_KEY', '').strip(), numbers,
+                catalog=Catalog(os.getenv('CHAT_ERP_TOKEN', '')))
 
 
 class Chat:
-    def __init__(self, db, gowa, key, contacts):
+    def __init__(self, db, gowa, key, contacts, catalog=None):
         self.db, self.gowa, self.key, self.contacts = db, gowa, key, contacts
+        self.catalog = catalog if catalog is not None else Catalog('')
         self.sync = {}
         self.alert = {}
         self.stop = threading.Event()
@@ -80,7 +84,7 @@ class Chat:
                 try:
                     check()
                     return dict(ok=True, detail=success)
-                except (GowaError, luna.LunaError) as exc:
+                except (GowaError, luna.LunaError, CatalogError) as exc:
                     return dict(ok=False, detail=str(exc))
                 except Exception as exc:
                     LOG.error('Error de diagnóstico (%s)', type(exc).__name__)
@@ -92,10 +96,24 @@ class Chat:
                 device=probe(self.gowa.check_device, 'Sesión de WhatsApp vinculada y conectada.'),
                 chat=probe(lambda: self.gowa.messages(phone, now()), 'GOWA permite leer este chat.'),
                 openai=probe(lambda: luna.check_model(self.key), 'La clave permite consultar GPT-6 Luna.'),
+                erp=probe(self.check_erp, 'Lista Melinka y stock de Bodega Central disponibles.'),
                 checked_at=now(),
             )
         finally:
             self.check_lock.release()
+
+    def check_erp(self):
+        rows = self.catalog.load(fresh=True)['items']
+        if not any(r['price'] and r['stock'] is not None for r in rows):
+            raise CatalogError('Sin variantes con precio y stock vigentes. Revisa la sincronización del ERP.')
+
+    def search(self, phone, query):
+        self.guard(phone)
+        return erp.search(self.catalog, query)
+
+    def quote(self, phone, variant, quantity, unit):
+        self.guard(phone)
+        return erp.quote(self.catalog, variant, quantity, unit)
 
     def contact(self, phone):
         self.guard(phone)
@@ -122,11 +140,16 @@ class Chat:
                 c['last_sync'] = self.sync.get(p)
                 c['sync_error'] = self.alert.get(p)
                 if c['messages'] and not c['messages'][-1]['outgoing']:
-                    job = db.one('SELECT draft,state FROM qc_usage WHERE source=?', c['messages'][-1]['seq'])
+                    source = c['messages'][-1]['seq']
+                    job = db.one('SELECT draft,state FROM qc_usage WHERE source=?', source)
+                    if not job and self.catalog.configured:
+                        job = db.one('SELECT draft FROM qc_quotes WHERE source=? AND ts>=?', source, now()-120)
+                        c['erp_draft'] = bool(job)
                     c['draft'] = (job or {}).get('draft', '')
                     c['attempted'] = bool(job)
                 items.append(c)
             return dict(contacts=items, usage=self.usage(), ai_configured=bool(self.key),
+                        erp_configured=self.catalog.configured,
                         settings=db.one('SELECT prompt,budget FROM qc_settings'), model=luna.MODEL)
 
     def update_settings(self, prompt, cents):
@@ -188,14 +211,59 @@ class Chat:
                     and last['ts'] == newest['ts']):
                 self.suggest(phone, last['seq'], auto=True)
 
-    def suggest(self, phone, source, auto=False):
+    def _pending(self, phone, source, auto):
+        c = self.contact(phone)
+        if not self.key or c['mode'] != (AUTO if auto else COPILOT) or c['status'] != 'open':
+            raise Conflict('Revisa el modo de atención y el estado de la conversación.')
+        history = self.latest(phone, 6)
+        if not history or history[-1]['seq'] != source or history[-1]['outgoing']:
+            raise Conflict('La conversación cambió. Revisa el último mensaje.')
+        return history
+
+    def _options(self, phone, history):
+        # Accept only an unedited menu actually sent to this contact (never
+        # choices typed by the customer or an unapproved copilot draft).
+        if len(history)<3 or not history[-2]['outgoing'] or history[-3]['outgoing']:
+            return None
+        previous = self.db.one('SELECT * FROM qc_quotes WHERE phone=? AND source=? AND ts>=?',
+                               phone, history[-3]['seq'], now()-900)
+        if previous and history[-2]['body'] in (previous['draft'], erp.PREFIX + previous['draft']):
+            return json.loads(previous['options'])
+        return None
+
+    def _erp_reply(self, phone, source, auto):
+        with self.db.tx(False) as db:
+            history = self._pending(phone, source, auto)
+            if db.one('SELECT 1 FROM qc_usage WHERE source=?', source):
+                return None
+            prior = db.one('SELECT draft FROM qc_quotes WHERE source=? AND ts>=?', source, now()-120)
+            if prior and not auto:
+                return prior['draft']
+            options = self._options(phone, history)
+        # Do not hold the inbox database lock while reading the ERP.
+        try:
+            result = erp.answer(self.catalog, history[-1]['body'], options)
+        except CatalogError as exc:
+            raise Conflict(str(exc)) from None
+        if result is None:
+            return None
         with self.db.tx() as db:
-            c = self.contact(phone)
-            if not self.key or c['mode'] != (AUTO if auto else COPILOT) or c['status'] != 'open':
-                raise Conflict('Revisa el modo de atención y el estado de la conversación.')
-            history = self.latest(phone, 6)
-            if not history or history[-1]['seq'] != source or history[-1]['outgoing']:
-                raise Conflict('La conversación cambió. Revisa el último mensaje.')
+            self._pending(phone, source, auto)
+            db.run("""INSERT INTO qc_quotes(source,phone,ts,draft,options) VALUES (?,?,?,?,?)
+                      ON CONFLICT(source) DO UPDATE SET ts=excluded.ts,draft=excluded.draft,
+                      options=excluded.options""", source, phone, now(), result.body,
+                   json.dumps(result.options, ensure_ascii=False))
+        if auto:
+            self._auto_reply(phone, source, history[-1], erp.PREFIX+result.body)
+        return result.body
+
+    def suggest(self, phone, source, auto=False):
+        if self.catalog.configured:
+            response = self._erp_reply(phone, source, auto)
+            if response is not None:
+                return response
+        with self.db.tx() as db:
+            history = self._pending(phone, source, auto)
             existing = db.one('SELECT draft FROM qc_usage WHERE source=?', source)
             if existing:
                 if existing['draft'] and not auto:
@@ -208,7 +276,7 @@ class Chat:
             db.run("""INSERT INTO qc_usage(source,month,phone,ts,state,cost)
                       VALUES (?,?,?,?,'pending',?)""", source, month(), phone, now(), luna.RESERVE_USD_MICRO)
         try:
-            result = luna.generate(self.key, settings['prompt'], history)
+            result = luna.generate(self.key, settings['prompt'], [row for row in history if row['author']!='erp'])
         except luna.LunaError as error:
             with self.db.tx() as db:
                 db.run("UPDATE qc_usage SET state='unknown' WHERE source=?", source)
@@ -224,14 +292,17 @@ class Chat:
         if stale:
             raise Conflict('Hay mensajes más recientes. Revisa la conversación.')
         if auto:
-            # An operator could have answered on the phone while the model worked.
-            recent = self.gowa.messages(phone, history[-1]['ts'])
-            with self.db.tx(False):
-                original = self.db.one('SELECT remote_id FROM qc_messages WHERE seq=?', source)
-            if not recent or recent[-1]['id'] != original['remote_id']:
-                raise Conflict('El chat cambió. Se canceló el envío automático.')
-            self.send(phone, '[Piloto IA] ' + result['body'], 'auto-' + str(source), source)
+            self._auto_reply(phone, source, history[-1], '[Piloto IA] ' + result['body'])
         return result['body']
+
+    def _auto_reply(self, phone, source, incoming, body):
+        # A human may have answered from the phone during generation or ERP lookup.
+        recent = self.gowa.messages(phone, incoming['ts'])
+        with self.db.tx(False) as db:
+            original = db.one('SELECT remote_id FROM qc_messages WHERE seq=? AND phone=?', source, phone)
+        if not recent or not original or recent[-1]['id'] != original['remote_id']:
+            raise Conflict('El chat cambió. Se canceló el envío automático.')
+        self.send(phone, body, 'auto-' + str(source), source)
 
     def send(self, phone, body, request_id, auto_source=None):
         self.guard(phone)
@@ -257,9 +328,10 @@ class Chat:
                     db.run("UPDATE qc_sends SET stage='unknown' WHERE request_id=?", request_id)
                 raise Conflict(str(error) + ' Envío sin confirmar. Revisa WhatsApp antes de repetirlo.') from None
             with self.db.tx() as db:
+                author = ('erp' if body.startswith(erp.PREFIX) else 'ai') if auto_source else 'staff'
                 db.run("""INSERT INTO qc_messages(phone,remote_id,outgoing,body,ts,author)
                           VALUES (?,?,1,?,?,?) ON CONFLICT DO NOTHING""",
-                       phone, mid, body, now(), 'ai' if auto_source else 'staff')
+                       phone, mid, body, now(), author)
                 db.run("UPDATE qc_sends SET stage='sent' WHERE request_id=?", request_id)
                 db.run("UPDATE qc_contacts SET unread=0,status='open',issue='' WHERE phone=?", phone)
 

@@ -22,7 +22,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --uid 10001 --no-create-home chat \
     && install -d -o chat -g chat -m 700 /data
-COPY auth.py service.py gowa.py luna.py db.py main.py ./
+COPY auth.py service.py gowa.py luna.py catalog.py erp.py intent.py pricing.py db.py main.py ./
 COPY --from=web /web/out ./out
 USER chat
 EXPOSE 8000

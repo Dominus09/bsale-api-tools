@@ -11,4 +11,8 @@
 !gowa.py
 !service.py
 !luna.py
+!erp.py
+!intent.py
+!catalog.py
+!pricing.py
 !db.py

@@ -38,9 +38,9 @@ class ThemeTests(unittest.TestCase):
         self.addCleanup(self.browser.close)
         db = Database(":memory:")
         self.addCleanup(db.close)
-        chat = Chat(db, Mock(), "", {"56900000001": "Tienda de prueba"})
+        self.chat = Chat(db, Mock(), "", {"56900000001": "Tienda de prueba"})
         with patch.dict(os.environ, ENV):
-            app = main.create_app(chat, worker=False)
+            app = main.create_app(self.chat, worker=False)
         self.client = self.enterContext(TestClient(app, base_url=ORIGIN, follow_redirects=False))
 
     def local_only(self, route):
@@ -114,3 +114,109 @@ class ThemeTests(unittest.TestCase):
 
     def test_phone(self):
         self.check_theme(390, 844)
+
+    def check_quote(self, width, height):
+        snapshot = self.chat.snapshot
+        self.enterContext(patch.object(self.chat, "snapshot", side_effect=lambda: {
+            **snapshot(), "erp_configured": True,
+        }))
+        calls = []
+        phone = "56900000001"
+        item = dict(id=22, name="Harina sin polvos de hornear", type="1 kg", barcode="0000022",
+                    price="1250.00", stock=48, sec=12, step=4)
+        other = dict(item, id=11, type="500 g", barcode="0000011", sec=None)
+        # The verified price changed after search. Only the ERP response goes into the draft.
+        available = dict(available=True, units=24, total=31920, checked_at=1735689660,
+                         body="Harina 1 kg · 2 cajas\nTotal actualizado $31.920.")
+        unavailable = dict(available=False, units=52, total=None, checked_at=1735689720,
+                           body="Para 52 unidades de harina debo confirmar el stock.")
+
+        def intercept(route):
+            req = route.request
+            if req.url == ORIGIN + "/api/catalog":
+                calls.append(("catalog", req.post_data_json))
+                items = [item] if req.post_data_json["query"] == item["barcode"] else [other, item]
+                return route.fulfill(json={"items": items, "checked_at": 1735689600})
+            if req.url == ORIGIN + "/api/quote":
+                calls.append(("quote", req.post_data_json))
+                return route.fulfill(json=available if req.post_data_json["unit"] == "box" else unavailable)
+            if req.url in (ORIGIN + "/api/send", ORIGIN + "/api/suggest"):
+                calls.append(("unexpected", req.url))
+                return route.abort()
+            return self.local_only(route)
+
+        page = self.browser.new_page(viewport=dict(width=width, height=height), color_scheme="light",
+                                     service_workers="block", reduced_motion="reduce")
+        page.context.route("**/*", intercept)
+        page.set_default_timeout(5000)
+        page.goto(ORIGIN)
+
+        def button(name):
+            return page.get_by_role("button", name=name, exact=True)
+
+        page.get_by_label("Usuario", exact=True).fill(ENV["CHAT_USERNAME"])
+        page.get_by_label("Contraseña", exact=True).fill(ENV["CHAT_PASSWORD"])
+        button("Entrar a la bandeja").click()
+        page.locator(".inbox .contact").click()
+        expect(button("Manual")).to_have_attribute("aria-pressed", "true")
+        composer = page.get_by_label("Mensaje", exact=True)
+        dialog = page.get_by_role("dialog", name="Cotizar para Melinka")
+        draft = "¡Hola! Te dejo la información."
+        composer.fill(draft)
+
+        def fits():
+            self.assertTrue(dialog.evaluate("el => el.scrollWidth <= el.clientWidth"))
+
+        def select(query):
+            button("Cotizar").click()
+            expect(dialog).to_be_visible()
+            dialog.get_by_label("Nombre o código de barras").fill(query)
+            button("Buscar").click()
+            variant = dialog.get_by_role("button").filter(has_text=item["barcode"])
+            expect(variant).to_contain_text("Stock BC 48 un.")
+            fits()
+            variant.click()
+            expect(button("Cajas de 12")).to_have_attribute("aria-pressed", "true")
+            fits()
+
+        expect(page.locator("html")).to_have_attribute("data-theme", "light")
+        select("Harina")
+        dialog.get_by_label("Cantidad de cajas").fill("2")
+        button("Verificar precio y stock").click()
+        expect(dialog.locator(".quote-total")).to_contain_text("$31.920")
+        fits()
+        button("Insertar en mensaje").click()
+        expect(dialog).to_be_hidden()
+        draft += "\n\n" + available["body"]
+        expect(composer).to_have_value(draft)
+        expect(composer).to_be_editable()
+
+        button("Activar modo oscuro").click()
+        if width <= 390:
+            page.set_viewport_size({"width": 320, "height": 568})
+        expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+        select(item["barcode"])
+        button("Unidades").click()
+        quantity = dialog.get_by_label("Cantidad de unidades")
+        quantity.fill("51")
+        expect(button("Verificar precio y stock")).to_be_disabled()
+        quantity.fill("52")
+        button("Verificar precio y stock").click()
+        expect(dialog.get_by_text("Por confirmar", exact=True)).to_be_visible()
+        expect(dialog.locator(".quote-total")).to_have_count(0)
+        fits()
+        button("Insertar en mensaje").click()
+        expect(composer).to_have_value(draft + "\n\n" + unavailable["body"])
+        self.assertEqual(calls, [
+            ("catalog", dict(phone=phone, query="Harina")),
+            ("quote", dict(phone=phone, variant=22, quantity=2, unit="box")),
+            ("catalog", dict(phone=phone, query=item["barcode"])),
+            ("quote", dict(phone=phone, variant=22, quantity=52, unit="unit")),
+        ])
+        self.chat.gowa.send.assert_not_called()
+
+    def test_quote_desktop(self):
+        self.check_quote(1440, 900)
+
+    def test_quote_phone(self):
+        self.check_quote(390, 844)

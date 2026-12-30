@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, Fragment } from 'react';
-import { Sparkles, ArrowLeft, Zap, Send, Check, CircleCheck, RotateCcw,
+import { Sparkles, ArrowLeft, Zap, Send, Check, CircleCheck, RotateCcw, Calculator,
   PanelRight, MessageCircle, ArrowDown, StickyNote, Clock3, X } from 'lucide-react';
 import { day,timeOf, modes, IconButton, last, Customer, Modal, Busy } from './shared';
+import Quote from './quote';
 
 const quick = [
   ['Saludo','¡Hola! Te escribo de Distribuidora La Quillotana. ¿Qué necesitas para tu negocio esta semana?'],
   ['Despacho','Los despachos a Melinka suelen ser jueves o viernes. La fecha exacta está por confirmar.'],
-  ['Cotización','¿Me indicas los productos, formatos y cantidades que necesitas para revisar la cotización?'],
+  ['Pedir cantidades','¿Me indicas los productos, formatos y cantidades que necesitas para revisar la cotización?'],
 ];
 export function Details({c,close,run,busy,insert}) {
   const [note,setNote]=useState(c.note);
@@ -61,6 +62,7 @@ function History({c}) {
         {divider && <div className="date">{date}</div>}
         <div className={'bubble'+(msg.outgoing?' sent':'')+(!divider && msg.outgoing===previous.outgoing?' grouped':'')}>
           {msg.author==='ai' && <span className="sender"><Sparkles size={13}/>Luna</span>}
+          {msg.author==='erp' && <span className="sender"><Calculator size={13}/>Cotizador Melinka</span>}
           {msg.body}<span className="stamp">{timeOf(msg.ts)}{msg.outgoing?<Check aria-label="Aceptado por GOWA" size={14}/>:null}</span>
         </div>
       </Fragment>
@@ -68,12 +70,23 @@ function History({c}) {
   </div>{more && <button className="more" onClick={scroll}><ArrowDown/>Nuevos mensajes</button>}</div>;
 }
 
-export default function Thread({c,data,back,run,busy,details,toggle,draft,setDraft,offline}) {
+export default function Thread({c,data,back,run,busy,details,toggle,draft,setDraft,offline,error}) {
   const input=useRef(null), sendKey=useRef(null);
   const [auto,confirm]=useState(false);
   const [suggestion,setSuggestion]=useState(null);
   const m=last(c);
   const [quickOpen,setQuickOpen]=useState(false);
+  const [quoting,setQuoting]=useState(false);
+  const quoteBlock=offline?'Sin conexión con la bandeja.':!data.erp_configured?'Falta configurar la conexión al ERP.':
+    c.mode==='auto'?'Cambia a Manual o Copiloto para cotizar.':'';
+  function addQuote(text){
+    setDraft(text);
+    setQuoting(false);
+    requestAnimationFrame(()=>{
+      input.current?.focus();
+      input.current?.setSelectionRange(text.length,text.length)
+    })
+  }
   const editMode=mode=>run('contact',{phone:c.phone,mode},()=>confirm(false));
   const insert=body=>{
     setQuickOpen(false);
@@ -119,14 +132,20 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
       {c.mode==='auto' && <div className="alert">Automático activo para este contacto. Vuelve a Manual para intervenir.</div>}
       <History c={c}/>
       <div className="composer">
-        {show && <div className="suggestion"><div className="row"><h4><Sparkles/>Borrador de Luna</h4>
+        {show && <div className="suggestion"><div className="row"><h4>{c.erp_draft?<><Calculator/>Cotizador · Sin consumo de IA</>:<><Sparkles/>Borrador de Luna</>}</h4>
           <IconButton label="Ocultar borrador" onClick={()=>setSuggestion(null)}><X size={17}/></IconButton></div>
           <p>{c.draft}</p><button className="text-button" onClick={()=>{insert(c.draft);setSuggestion(null)}}>{draft?'Añadir al mensaje':'Usar borrador'}</button></div>}
         <div className="tools">
           {canAsk && !show ? <button className="ai" disabled={busy || offline || (!ready && (c.attempted || limit))}
              onClick={suggest}>{busy==='suggest'?<Busy/>:<Sparkles size={15}/>}{ready?'Ver borrador':c.attempted?'Consulta registrada':limit?'Límite de IA':'Sugerir con Luna'}</button>
           : <small>{c.mode==='manual'?'Manual · Sin consumo de IA':c.mode==='auto'?'Luna responde a los mensajes de prueba':show?'Revisa la sugerencia antes de enviar':'Copiloto · Esperando una consulta'}</small>}
-          <button className="quick" aria-expanded={quickOpen} onClick={()=>setQuickOpen(!quickOpen)}><Zap size={14}/>Respuestas rápidas</button>
+          <div className="reply-tools">
+            {!data.preview && <button className="quote-open" aria-haspopup="dialog" disabled={!!busy || !!quoteBlock}
+              title={quoteBlock || 'Consultar precios y stock en el ERP sin usar IA'}
+              onClick={()=>{setQuickOpen(false);setQuoting(true)}}><Calculator size={15}/>Cotizar</button>}
+            <button className="quick" aria-label="Respuestas rápidas" title="Respuestas rápidas" aria-expanded={quickOpen}
+              onClick={()=>setQuickOpen(!quickOpen)}><Zap size={14}/><span>Respuestas rápidas</span></button>
+          </div>
         </div>
         {quickOpen && <div className="templates">{quick.map(([label,value])=><button key={label} onClick={()=>insert(value)}>{label}</button>)}</div>}
         <div className="input">
@@ -142,6 +161,8 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
     </div>
     {details && <><button onClick={toggle} aria-label="Cerrar panel" className="scrim"/>
       <Details c={c} run={run} busy={busy} close={toggle} insert={body=>{insert(body); if(innerWidth<=1120)toggle()}}/></>}
+    {quoting && !data.preview && <Quote phone={c.phone} draft={draft} insert={addQuote} close={()=>setQuoting(false)}
+      run={run} busy={busy} error={error} blocked={quoteBlock}/>}
     {auto && <Modal title="Activar respuestas automáticas" close={()=>confirm(false)}>
       <p>{data.preview?'En esta vista solo se simula el cambio de modo.': 'Luna enviará mensajes reales por WhatsApp.'} Solo responderá a {c.name} cuando escriba un texto nuevo con el prefijo <b>!prueba</b>.</p>
       <p>Se enviarán hasta seis mensajes a OpenAI por consulta. Verifica que el bot anterior esté detenido para evitar respuestas dobles.</p>

@@ -1,0 +1,144 @@
+"""Private, read-only client for the fixed Melinka catalogue."""
+
+from decimal import Decimal
+import json
+import re
+from threading import Lock
+from time import monotonic, time
+
+import httpx
+
+
+URL = "https://api.quillotana.cl/api/chat/melinka/catalog"
+SCOPE = {"company_id": 3, "price_list_id": 16, "office_id": 1}
+FIELDS = {"id", "name", "type", "barcode", "price", "stock", "sec", "step", "price_at", "stock_at"}
+MAX_BYTES = 8 * 1024 * 1024
+CACHE_SECONDS = 30
+SNAPSHOT_SECONDS = 60
+AGES = (("price", 24 * 3600), ("stock", 2 * 3600))
+
+
+class CatalogError(Exception):
+    """Safe for operators. Never include upstream bodies, headers or exception text."""
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _integer(value, minimum=1):
+    return type(value) is int and minimum <= value <= 2**63 - 1
+
+
+def _validate(data, now):
+    if not isinstance(data, dict) or data.keys() != SCOPE.keys() | {"checked_at", "items"}:
+        raise ValueError
+    if any(type(data[k]) is not int or data[k] != v for k, v in SCOPE.items()):
+        raise ValueError
+    checked = data["checked_at"]
+    if not _integer(checked) or not 0 <= now - checked <= SNAPSHOT_SECONDS:
+        raise ValueError
+    if not isinstance(data["items"], list):
+        raise ValueError
+    seen = set()
+    for row in data["items"]:
+        if not isinstance(row, dict) or row.keys() != FIELDS:
+            raise ValueError
+        if not _integer(row["id"]) or row["id"] in seen:
+            raise ValueError
+        seen.add(row["id"])
+        for key in ("name", "type", "barcode"):
+            text = row[key]
+            if not isinstance(text, str) or len(text) > 1024 or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", text):
+                raise ValueError
+        if not row["name"].strip() or not _integer(row["step"]):
+            raise ValueError
+        if row["sec"] is not None and not _integer(row["sec"]):
+            raise ValueError
+        if row["stock"] is not None and not _integer(row["stock"], 0):
+            raise ValueError
+        price = row["price"]
+        if price is not None and not (
+            isinstance(price, str) and len(price) <= 64
+            and re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?", price) and Decimal(price) > 0
+        ):
+            raise ValueError
+        for field, _ in AGES:
+            stamp = row[field + "_at"]
+            if stamp is not None and not _integer(stamp, -(2**63)):
+                raise ValueError
+    return data
+
+
+def _current(data, now):
+    # Re-evaluate each field even on cache hits. An ERP timestamp in the future
+    # at snapshot time must never become trusted just because time has elapsed.
+    items = []
+    for row in data["items"]:
+        item = row.copy()
+        for field, max_age in AGES:
+            stamp = item[field + "_at"]
+            if stamp is None or stamp > data["checked_at"] or now - stamp > max_age:
+                item[field] = None
+        items.append(item)
+    return {**data, "items": items}
+
+
+class Catalog:
+    def __init__(self, token: str):
+        self._token = token if isinstance(token, str) and re.fullmatch(r"[!-~]{32,}", token) else ""
+        self._lock = Lock()
+        self._cache = None
+        self._expires = 0.0
+
+    @property
+    def configured(self):
+        return bool(self._token)
+
+    def _fetch(self):
+        headers = {
+            "X-Quillotana-Chat-Key": self._token, "Accept": "application/json",
+            "Accept-Encoding": "identity", "Cache-Control": "no-cache, no-store",
+        }
+        with httpx.stream("GET", URL, headers=headers, timeout=httpx.Timeout(12, connect=4),
+                          trust_env=False, follow_redirects=False) as reply:
+            mime = reply.headers.get("content-type", "").partition(";")[0].strip().lower()
+            if reply.status_code == 403:
+                raise CatalogError("ERP 403. Revisa que CHAT_ERP_TOKEN sea idéntico en la API y el chat.")
+            if reply.status_code == 404:
+                raise CatalogError("ERP 404. Comprueba el despliegue de la API con el catálogo de Melinka.")
+            if reply.status_code == 503:
+                raise CatalogError("ERP 503. Revisa la lista Melinka, la oficina y la conexión de la API.")
+            if reply.status_code != 200 or mime != "application/json":
+                raise ValueError
+            if reply.headers.get("content-encoding", "identity").lower() not in ("identity", "gzip", "deflate"):
+                raise ValueError
+            if not 0 <= int(reply.headers.get("content-length", "0")) <= MAX_BYTES:
+                raise ValueError
+            body = bytearray()
+            for chunk in reply.iter_bytes(chunk_size=65536):
+                if len(body) + len(chunk) > MAX_BYTES:
+                    raise ValueError
+                body.extend(chunk)
+        return json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
+
+    def load(self, *, fresh=False):
+        if not self.configured:
+            raise CatalogError("Configura CHAT_ERP_TOKEN en el chat con al menos 32 caracteres.")
+        with self._lock:
+            now = int(time())
+            if (not fresh and self._cache is not None and monotonic() < self._expires
+                    and 0 <= now - self._cache["checked_at"] <= SNAPSHOT_SECONDS):
+                return _current(self._cache, now)
+            self._cache = None
+            try:
+                data = self._fetch()
+                now = int(time())
+                self._cache = _validate(data, now)
+            except (httpx.HTTPError, OSError, ValueError, RecursionError):
+                raise CatalogError("No se pudo verificar el catálogo de Melinka. Intenta nuevamente.") from None
+            self._expires = monotonic() + CACHE_SECONDS
+            return _current(self._cache, now)

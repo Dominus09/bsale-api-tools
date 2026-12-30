@@ -133,6 +133,24 @@ class LunaTests(unittest.TestCase):
             "input_tokens": 350, "output_tokens": 42, "cost_usd_micro": 56,
         })
 
+    def test_product_clarification_keeps_quotations_with_erp(self):
+        request = "¿Me cotizas dos cajas de cerveza?"
+        self.post.return_value = httpx.Response(200, json=completed() | {
+            "output": [{"role": "assistant", "type": "message", "content": [
+                {"type": "output_text", "text": "¿Qué marca y formato de cerveza necesitas?"}
+            ]}]
+        })
+        result = luna.generate("dummy", "", [{"body": request, "outgoing": False}])
+        self.assertEqual(result["body"], "¿Qué marca y formato de cerveza necesitas?")
+        payload = self.post.call_args.kwargs["json"]
+        self.assertEqual(payload["input"], [{"role": "user", "content": request}])
+        self.assertNotIn("tools", payload)
+        rules = payload["instructions"]
+        self.assertNotIn("alcohol", rules)
+        self.assertIn("Solo el ERP cotiza", rules)
+        self.assertIn("producto exacto, formato y cantidad", rules)
+        self.assertIn("No confirmes pedidos", rules)
+
     def test_limits_and_default(self):
         self.assertLessEqual(len(luna._RULES.encode()) + 2, 1000)
         self.assertLessEqual(len(luna.DEFAULT_PROMPT), luna.MAX_PROMPT)

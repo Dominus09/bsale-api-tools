@@ -24,14 +24,14 @@ function Connections({phone,run,busy,error}){
     </button>
     <div aria-live="polite">
       {error && <p className="alert">{error}</p>}
-      {report && [['device','Dispositivo GOWA'],['chat','Lectura del chat'],['openai','OpenAI']].map(([id,label])=>
+      {report && [['device','Dispositivo GOWA'],['chat','Lectura del chat'],['openai','OpenAI'],['erp','ERP · Melinka y Bodega Central']].filter(([id])=>report[id]).map(([id,label])=>
         <div key={id} className="check-result">
           {report[id].ok?<CircleCheck size={16} aria-label="Correcto"/>:<CircleAlert size={16} aria-label="Revisar" className="warning"/>}
           <div><strong>{label}</strong><p>{report[id].detail}</p></div>
         </div>)}
     </div>
     <small>{report?'Revisión de las '+timeOf(report.checked_at)+'. Para probar la generación, pide un borrador en Copiloto.':
-      'Comprueba WhatsApp y el acceso al modelo sin enviar mensajes ni generar respuestas.'}</small>
+      'Revisa WhatsApp, OpenAI y el catálogo del ERP sin enviar mensajes ni generar respuestas.'}</small>
   </section>;
 }
 export function Settings({data,phone,close,run,busy,error}) {

@@ -83,7 +83,7 @@ class ApiTests(unittest.TestCase):
 
     def test_api_private_even_before_validation(self):
         self.assertEqual(self.client.get("/api/state").status_code, 401)
-        for route in ("settings", "send", "suggest", "contact", "connections"):
+        for route in ("settings", "send", "suggest", "contact", "connections", "catalog", "quote"):
             self.assertEqual(self.client.post("/api/" + route, json={}).status_code, 401)
         self.login()
         result = self.client.post("/api/contact", json={"phone": PHONE, "mode": "auto"},
@@ -128,6 +128,37 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(report["openai"]["ok"])
         self.gateway.send.assert_not_called()
         self.model.assert_not_called()
+
+    def test_catalog_and_quote_have_fixed_scope_and_recheck(self):
+        self.login()
+        self.chat.catalog = Mock(configured=True)
+        stamp = self.now.return_value
+        row = dict(id=20, name="Cristal Lager lata 470 cc", type="Cerveza", barcode="00112233",
+                   price="1000", stock=480, price_at=stamp, stock_at=stamp, sec=24, step=24)
+        self.chat.catalog.load.return_value = dict(items=[row], checked_at=stamp)
+        before = self.state()
+        quote = dict(phone=PHONE, variant=20, unit="box", quantity=20)
+        for changes in ({"quantity":0},{"quantity":True},{"quantity":"1"},{"quantity":10000},
+                        {"unit":"pack"},{"variant":False},{"price":1},{"office_id":2},{"discount":10}):
+            self.assertEqual(self.client.post("/api/quote",json={**quote,**changes}).status_code,422)
+        for route, payload in (("catalog",dict(query="Cristal")),("quote",quote)):
+            response = self.client.post("/api/"+route,json={**payload,"phone":"56900000002"})
+            self.assertEqual(response.status_code,409)
+            response = self.client.post("/api/"+route,json={**payload,"phone":PHONE,"price_list_id":13})
+            self.assertEqual(response.status_code,422)
+        self.chat.catalog.load.assert_not_called()
+        with patch.object(luna,"check_model"):
+            self.assertTrue(self.post("connections",phone=PHONE)["erp"]["ok"])
+        self.assertEqual(self.post("catalog",phone=PHONE,query="Cristal 470")["items"],[row])
+        row.update(price="1100")
+        result = self.post("quote",**quote)
+        self.assertEqual((result["available"],result["units"],result["total"]), (True,480,528000))
+        self.chat.catalog.load.assert_called_with(fresh=True)
+        row.update(stock=479)
+        self.assertIsNone(self.post("quote",**quote)["total"])
+        self.assertEqual(self.state(),before)
+        self.model.assert_not_called()
+        self.gateway.send.assert_not_called()
 
     def test_manual_contact_settings_and_idempotent_send(self):
         self.login()

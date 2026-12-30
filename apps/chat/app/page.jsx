@@ -144,7 +144,7 @@ export default function ChatPage() {
     <main className="workspace">
       <Inbox data={data} active={c.phone} select={select} open={open}/>
       <Thread key={c.phone} c={c} data={data} back={()=>{setInside(false);if(innerWidth<=1120)setDetails(false)}}
-        run={run} busy={busy} offline={offline} details={details} toggle={()=>setDetails(!details)}
+        run={run} busy={busy} error={error} offline={offline} details={details} toggle={()=>setDetails(!details)}
         draft={drafts[c.phone]||''} setDraft={v=>write(prev=>({...prev,[c.phone]:v}))}/>
     </main>
     {error && !panel && <div role="alert" className="toast">{error}<IconButton label="Descartar aviso" onClick={()=>setError('')}><X size={17}/></IconButton></div>}

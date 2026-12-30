@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, UUID4, field_vali
 
 import auth
 import service
+from catalog import CatalogError
 
 
 OUT = Path(__file__).resolve().parent / "out"
@@ -57,6 +58,16 @@ class Send(Target):
 
 class Suggest(Target):
     source: int = Field(strict=True, gt=0, le=2**63 - 1)
+
+
+class Search(Target):
+    query: str = Field(min_length=2, max_length=80)
+
+
+class Quote(Target):
+    variant: int = Field(strict=True, gt=0, le=2**53 - 1)
+    quantity: int = Field(strict=True, ge=1, le=9999)
+    unit: Literal["box", "unit"]
 
 
 class Settings(Payload):
@@ -136,6 +147,10 @@ def create_app(chat=None, worker=True):
     async def conflict(_request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
+    @app.exception_handler(CatalogError)
+    async def erp_unavailable(_request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
+
     @app.get("/health")
     async def health():
         return {"ok": True}
@@ -147,6 +162,14 @@ def create_app(chat=None, worker=True):
     @app.post("/api/connections")
     def connections(data: Target):
         return chat.check_connections(data.phone)
+
+    @app.post("/api/catalog")
+    def catalog(data: Search):
+        return chat.search(data.phone, data.query)
+
+    @app.post("/api/quote")
+    def quote(data: Quote):
+        return chat.quote(data.phone, data.variant, data.quantity, data.unit)
 
     @app.post("/api/contact")
     def contact(data: Contact):
