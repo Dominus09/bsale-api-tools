@@ -1,0 +1,193 @@
+"""HTTPS tests against in-memory SQLite, a stub gateway and a stub model."""
+
+from base64 import b64encode
+from hashlib import sha256
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from db import Database
+from gowa import Gowa
+import luna
+import main
+import service
+
+
+ORIGIN = "https://chat.example.test"
+PHONE = "56900000001"
+ENV = {
+    "CHAT_USERNAME": "equipo",
+    "CHAT_PASSWORD": "contraseña-ficticia-piloto",
+    "CHAT_ORIGIN": ORIGIN,
+}
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, ENV))
+        self.now = self.enterContext(patch.object(service, "now", return_value=1800000000))
+        self.model = self.enterContext(patch.object(luna, "generate", return_value={
+            "body": "La fecha está por confirmar.", "model": luna.MODEL,
+            "cost_usd_micro": 25, "input_tokens": 150, "output_tokens": 20,
+        }))
+        self.gateway = Mock(spec=Gowa)
+        self.gateway.send.return_value = "id-saliente"
+        db = Database(":memory:")
+        self.addCleanup(db.close)
+        chat = service.Chat(db, self.gateway, "fake-key", {PHONE: "Prueba"})
+        self.chat = chat
+        out = Path(self.enterContext(TemporaryDirectory()))
+        self.script = "self.test = 'Melinka & Quillotana';"
+        (out / "index.html").write_text(
+            f'<script src="/app.js"></script><script>{self.script}</script>', encoding="utf-8"
+        )
+        self.enterContext(patch.object(main, "OUT", out))
+        app = main.create_app(chat, worker=False)
+        self.client = self.enterContext(TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}))
+
+    def login(self):
+        result = self.client.post("/api/login", json={
+            "username": ENV["CHAT_USERNAME"], "password": ENV["CHAT_PASSWORD"],
+        })
+        self.assertEqual(result.json(), {"ok": True})
+
+    def post(self, route, **data):
+        result = self.client.post(f"/api/{route}", json=data)
+        self.assertEqual(result.status_code, 200, result.text)
+        return result.json()
+
+    def state(self):
+        return self.client.get("/api/state").json()
+
+    def test_public_static_and_security_headers(self):
+        self.assertEqual(self.client.get("/health").json(), {"ok": True})
+        html = self.client.get("/")
+        self.assertIn(self.script, html.text)
+        digest = b64encode(sha256(self.script.encode()).digest()).decode()
+        policy = html.headers["content-security-policy"]
+        self.assertIn(f"script-src 'self' 'sha256-{digest}'", policy)
+        self.assertNotIn("'unsafe-inline'", policy.split("script-src ")[1].split(";")[0])
+        self.assertIn("frame-ancestors 'none'", policy)
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            self.assertEqual(self.client.get(path).status_code, 404)
+        for result in (html, self.client.get("/health"), self.client.get("/api/state")):
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            self.assertEqual(result.headers["x-content-type-options"], "nosniff")
+            self.assertEqual(result.headers["x-frame-options"], "DENY")
+
+    def test_api_private_even_before_validation(self):
+        self.assertEqual(self.client.get("/api/state").status_code, 401)
+        for route in ("settings", "send", "suggest", "contact"):
+            self.assertEqual(self.client.post("/api/" + route, json={}).status_code, 401)
+        self.login()
+        result = self.client.post("/api/contact", json={"phone": PHONE, "mode": "auto"},
+                                  headers={"Origin": "https://other.example.test"})
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual(self.state()["contacts"][0]["mode"], "manual")
+        self.gateway.send.assert_not_called()
+        self.model.assert_not_called()
+
+    def test_manual_contact_settings_and_idempotent_send(self):
+        self.login()
+        initial = self.state()
+        self.assertEqual(initial["username"], ENV["CHAT_USERNAME"])
+        self.assertNotIn("fake-key", str(initial))
+        self.assertEqual(self.post("settings", cents=100, prompt="  Mensajes breves. "), {"ok": True})
+        self.assertEqual(self.post("contact", phone=PHONE, note="  nota  ", status="resolved",
+                                   mode="copilot", read=True), {"ok": True})
+        contact = self.state()["contacts"][0]
+        self.assertEqual((contact["note"], contact["mode"], contact["status"]), ("nota", "copilot", "resolved"))
+        self.post("settings", cents=0, prompt="Mensajes breves.")
+        self.assertEqual(self.state()["contacts"][0]["mode"], "manual")
+        request_id = str(uuid4())
+        for _ in range(2):
+            self.assertEqual(self.post("send", phone=PHONE, body=" ¡Hola! ", request_id=request_id), {"ok": True})
+        self.gateway.send.assert_called_once_with(PHONE, "¡Hola!", idempotency_key=request_id)
+        self.assertEqual(self.state()["usage"]["calls"], 0)
+        self.model.assert_not_called()
+
+    def test_draft_and_conflict(self):
+        self.login()
+        self.now.return_value += 2
+        self.gateway.messages.return_value = [{
+            "id": "in-1", "ts": self.now.return_value, "body": "!prueba ¿Cuándo despachan?", "outgoing": False,
+        }]
+        self.chat.ingest(PHONE)
+        self.post("contact", phone=PHONE, mode="copilot")
+        source = self.state()["contacts"][0]["messages"][0]["seq"]
+        for _ in range(2):
+            self.assertEqual(self.post("suggest", phone=PHONE, source=source),
+                             {"draft": "La fecha está por confirmar."})
+        self.model.assert_called_once()
+        self.gateway.send.assert_not_called()
+        bad = self.client.post("/api/contact", json={"phone": "56900000002", "read": True})
+        self.assertEqual(bad.status_code, 409)
+        self.assertEqual(set(bad.json()), {"detail"})
+        self.assertNotIn("56900000002", bad.text)
+
+    def test_strict_validation_and_no_reflection(self):
+        self.login()
+        send = {"phone": PHONE, "body": "texto privado", "request_id": str(uuid4())}
+        cases = {
+            "contact": [
+                {"read": 1}, {"mode": "bot"}, {"note": "x" * 1001}, {"status": "closed"},
+                {"note": "datos\0privados"}, {"phone": "+56 9 0000 0001"}, {"unknown": False},
+            ],
+            "send": [
+                {"body": " "}, {"body": "x" * 2001}, {"request_id": "invalido"},
+                {"request_id": "2124ed16-2278-11ef-9d7c-0242ac120002"}, {"auto_source": 3},
+            ],
+            "suggest": [{"source": x} for x in (False, 0, "3", 1.1)] + [{"source": 1, "auto": True}],
+            "settings": [
+                {"cents": -1}, {"cents": 101}, {"cents": "5"}, {"cents": True}, {"prompt": "   "},
+                {"prompt": "x" * 1501}, {"key": "fake-key"},
+            ],
+        }
+        defaults = {"send": send, "settings": {"prompt": "texto privado", "cents": 10}}
+        for route, invalid in cases.items():
+            for change in invalid:
+                with self.subTest(route=route, field=next(iter(change))):
+                    data = {**defaults.get(route, {"phone": PHONE}), **change}
+                    result = self.client.post("/api/" + route, json=data)
+                    self.assertEqual(result.status_code, 422)
+                    self.assertEqual(result.json(), {"detail": "Revisa los datos enviados."})
+        self.gateway.send.assert_not_called()
+        self.model.assert_not_called()
+
+    def test_unexpected_exception_is_sanitized(self):
+        self.login()
+        with patch.object(self.chat, "snapshot", side_effect=ValueError("dato privado")):
+            with self.assertLogs(main.LOG, level="ERROR") as logs:
+                result = self.client.get("/api/state")
+        self.assertEqual(result.status_code, 500)
+        self.assertNotIn("dato privado", result.text + str(logs.output))
+        self.assertEqual(result.headers["cache-control"], "no-store")
+
+    def test_worker_lifecycle_and_owned_resources(self):
+        owned = Mock()
+        owned.stop = Event()
+        started, stopped = Event(), Event()
+
+        def run():
+            started.set()
+            if owned.stop.wait(5):
+                stopped.set()
+
+        owned.loop.side_effect = run
+        with patch.object(service, "configured", return_value=owned):
+            with TestClient(main.create_app(), base_url=ORIGIN):
+                self.assertTrue(started.wait(2))
+                self.assertFalse(stopped.is_set())
+        self.assertTrue(stopped.is_set())
+        owned.gowa.close.assert_called_once()
+        owned.db.close.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

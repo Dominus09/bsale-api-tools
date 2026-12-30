@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+__pycache__/
+*.py[cod]
+*.log
+.venv/
+.coverage
+.pytest_cache/
