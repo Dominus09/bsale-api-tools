@@ -4,10 +4,13 @@ import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Download, FolderOpen, Printer } from "lucide-react"
 import { date } from "./recovery-model"
+import { CoverageSummary, caution } from "./coverage-report"
 import {
   assign, bands, defaults, direct, filterRows, groups, initial, netTotal, otherGroups, reconcile, rowsFor, rule, validatePlan,
   type Filters, type Plan, type Report, type Row, type Seller,
 } from "./coverage-model"
+
+export { CoverageSummary }
 
 type Props = {
   active: boolean; sellers: Seller[]; today: string
@@ -23,66 +26,12 @@ function total(rows: Row[]) {
   return net == null ? "—" : money.format(net)
 }
 const distinct = (items: string[]) => Array.from(new Set(items)).sort((a,b) => a.localeCompare(b,"es"))
-const caution = (r: Report) => [
-  r.closed < r.expected && "Faltan cierres de ventas ("+r.closed+" de "+r.expected+" días completos).",
-  !r.supplementary_complete && "Falta validar vales o boletas manuales.",
-  r.in_progress && "El día de corte sigue en curso.",
-].filter(Boolean).join(" ")
-
 function netShare(selected: Row[], base: Row[], label: string) {
   if (selected.length === base.length) return ""
   const amount = netTotal(selected), total = netTotal(base)
-  if (amount == null || total == null || total <= 0 || amount < 0) return ""
+  if (amount == null || total == null || total <= 0 || amount < 0 || amount > total) return ""
   const share = (100 * amount / total).toLocaleString("es-CL", {maximumFractionDigits:1})
   return " · " + share + "% del neto de " + label
-}
-
-// Print a separate document outside the fixed-height dashboard. Never print addresses or phone data.
-export function CoverageSummary({report, plan, team, rows, selection, owner, caption, share}: Draft & {
-  team: Seller[]; rows: Row[]; selection: Row[] | null; owner: string
-  caption?: string; share?: string
-}) {
-  return <article id="coverage-report">
-    <style>{`
-      #coverage-report { display:none }
-      @media print {
-        body > *:not(#coverage-report) { display:none !important }
-        html,body { height:auto!important; overflow:visible!important; background:white!important }
-        #coverage-report { display:block; font:10pt/1.4 Arial,sans-serif; color:#202430 }
-        #coverage-report h1 { margin:4mm 0 2mm; font-size:18pt; font-weight:bold }
-        #coverage-report h2 { margin:6mm 0 2mm; color:#91203b; font-size:13pt; font-weight:bold }
-        #coverage-report table { width:100%; font-size:9pt; border-collapse:collapse }
-        #coverage-report tr { break-inside:avoid }
-        #coverage-report td,#coverage-report th { color:#172333; padding:1.6mm 1mm; text-align:left; border-bottom:1px solid #ccd4da; overflow-wrap:break-word }
-        #coverage-report td:first-child { max-width:58mm; overflow-wrap:anywhere }
-        #coverage-report td:nth-last-child(2) { white-space:nowrap }
-        #coverage-report th { color:#81203b }
-        #coverage-report td:last-child,#coverage-report th:last-child { text-align:right; white-space:nowrap }
-        #coverage-report h2 { break-after:avoid }
-        #coverage-report table:last-child { break-before:avoid }
-        #coverage-report p { margin:2mm 0 }
-      }
-    `}</style>
-    La Quillotana · Bodega Central · Propuesta para gerencia
-    <h1>Cobertura de {owner}</h1>
-    <p>Desde el {date(plan.start)} · Regreso {plan.returnDate ? date(plan.returnDate) : "por confirmar"}</p>
-    <p>Compras del {date(report.start)} al {date(report.cutoff)} · {rows.length} fichas · {rows.filter(r=>!r.assignee).length} por definir · Neto {total(rows)}</p>
-    {caution(report) && <strong>Datos preliminares. {caution(report)}</strong>}
-    <h2>Distribución de toda la cartera</h2>
-    <table><thead><tr><th>Responsable y sectores</th><th>Fichas</th>{groups.map(g=><th key={g}>{g}</th>)}<th>Neto</th></tr></thead>
-      <tbody>{team.map(s=>{
-        const group=rows.filter(r=>r.assignee===s.code)
-        return group.length>0 && <tr key={s.code}><td><b>{s.name}</b><br/>{distinct(group.map(r=>r.sector)).join(" · ")}</td>
-          <td>{group.length}</td>{groups.map(g=><td key={g}>{group.filter(r=>r.action===g).length}</td>)}<td>{total(group)}</td></tr>
-      })}</tbody></table>
-    <p>{rule(plan.thresholds)} {otherGroups}</p>
-    <p>Solo contacto agrupa a los demás compradores de los últimos 45 días. Reserva incluye las fichas en pausa o sin compra. El neto descuenta las notas de crédito. El guion indica información incompleta.</p>
-    {selection && <><h2>{caption || "Detalle de la selección"} · {selection.length} fichas</h2>
-      <p>Neto de la selección <b>{total(selection)}</b>{share}</p>
-      <table><thead><tr><th>Cliente</th><th>Sector</th><th>Responsable</th><th>Grupo</th><th>Días de compra</th><th>Última</th><th>Neto</th></tr></thead>
-        <tbody>{selection.map(r=><tr key={r.id}><td>{r.name}</td><td>{r.sector}</td>
-          <td>{team.find(s=>s.code===r.assignee)?.name}</td><td>{r.frequency}{r.byAmount?" · Por monto":""}</td><td>{r.days}</td><td>{r.last?date(r.last):"—"}</td><td>{r.net==null?"—":money.format(r.net)}</td></tr>)}</tbody></table></>}
-  </article>
 }
 
 export function CoverageBoard({active, sellers, today, read}: Props) {
