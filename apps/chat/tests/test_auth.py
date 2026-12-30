@@ -125,8 +125,16 @@ class AuthTests(unittest.TestCase):
             clock.return_value = auth.WINDOW
             self.login()
 
+    def test_eight_character_password_allows_login(self):
+        password = "x" * 8
+        with patch.dict(ENV, CHAT_PASSWORD=password), TestClient(make_app(), base_url=ORIGIN) as client:
+            result = client.post("/api/login", json={**LOGIN, "password": password}, headers=HEADERS)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(client.get("/api/chats").status_code, 200)
+
     def test_reject_invalid_configuration(self):
-        for field, value in (("CHAT_USERNAME", " "), ("CHAT_PASSWORD", "x" * 15),
+        for field, value in (("CHAT_USERNAME", " "), ("CHAT_PASSWORD", "x" * 7),
+                             ("CHAT_PASSWORD", " " + "x" * 7),
                              ("CHAT_PASSWORD", " " * 20), ("CHAT_ORIGIN", "http://chat.example.test"),
                              ("CHAT_ORIGIN", ORIGIN + "/"), ("CHAT_ORIGIN", ORIGIN + "?other=1"),
                              ("CHAT_ORIGIN", "https://user:secret@chat.example.test")):

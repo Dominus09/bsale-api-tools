@@ -22,14 +22,17 @@ WINDOW = 300
 PER_CLIENT = 5
 GLOBAL_LIMIT = 40
 MAX_BODY = 16384
+MIN_PASSWORD_LENGTH = 8
 
 
 def _configuration():
     user = os.getenv("CHAT_USERNAME", "")
     password = os.getenv("CHAT_PASSWORD", "")
     origin = os.getenv("CHAT_ORIGIN", "")
-    if not user.strip() or len(password.strip()) < 16:
-        raise RuntimeError("Configura CHAT_USERNAME y CHAT_PASSWORD de al menos 16 caracteres.")
+    if not user.strip():
+        raise RuntimeError("Configura CHAT_USERNAME.")
+    if len(password.strip()) < MIN_PASSWORD_LENGTH:
+        raise RuntimeError(f"CHAT_PASSWORD debe tener al menos {MIN_PASSWORD_LENGTH} caracteres.")
     # Accept exactly the public HTTPS origin a browser will serialize, without
     # paths, userinfo, or a trailing slash. Never infer it from proxy headers.
     try:

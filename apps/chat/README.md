@@ -28,7 +28,7 @@ En **Environment Variables** agrega los valores solo para ejecución (*Runtime*)
 | Variable | Valor |
 | --- | --- |
 | `CHAT_USERNAME` | Usuario para entrar a la bandeja. |
-| `CHAT_PASSWORD` | Contraseña exclusiva de al menos 16 caracteres. |
+| `CHAT_PASSWORD` | Mínimo 8 caracteres para el piloto. Usa una clave exclusiva. Para atender a clientes reales se recomiendan al menos 15 caracteres. |
 | `CHAT_ORIGIN` | `https://chat.quillotana.cl` sin barra final ni puerto interno. |
 | `CHAT_TEST_NAME` | Nombre visible del contacto de prueba. |
 | `GOWA_TEST_PHONE` | Celular del contacto autorizado que escribe al número vinculado. Formato `569XXXXXXXX`, solo dígitos. |
