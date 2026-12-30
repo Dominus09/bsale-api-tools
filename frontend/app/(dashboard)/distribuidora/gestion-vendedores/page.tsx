@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import {CoverageBoard} from "./coverage"
 import {RecoveryBoard} from "./recovery-board"
 import {OpportunityBoard} from "./opportunities"
 import {Overview} from "./overview"
@@ -169,10 +170,15 @@ function QuellonPanel({date}:{date:string}){
 
 export default function SalesManagement(){
   const [tab,setTab]=useState("Resumen")
-  useEffect(()=>{if(new URLSearchParams(window.location.search).get("tab")==="verificacion")setTab("Verificación")},[])
+  useEffect(()=>{
+    const requested=new URLSearchParams(window.location.search).get("tab")
+    if(requested==="verificacion")setTab("Verificación")
+    if(requested==="coberturas")setTab("Coberturas")
+  },[])
   function open(next:string){
     const url=new URL(window.location.href)
     if(next==="Verificación")url.searchParams.set("tab","verificacion")
+    else if(next==="Coberturas")url.searchParams.set("tab","coberturas")
     else url.searchParams.delete("tab")
     window.history.replaceState(window.history.state,"",url)
     setTab(next)
@@ -230,14 +236,15 @@ export default function SalesManagement(){
   if(meState==="loading")return <p className="p-4 text-sm text-muted-foreground">Verificando acceso…</p>
   if(!permitted)return <p className="p-4">Acceso restringido a gerencia.</p>
   return <div className="mx-auto max-w-6xl space-y-5 pb-8">
-    <header className="flex flex-wrap items-start justify-between gap-3"><div><p className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground"><Users className="size-4"/> Ventas en Ruta · Bodega Central</p><h1 className="text-2xl font-semibold">Gestión de vendedores</h1><p className="text-sm text-muted-foreground">{state?.date} · Bodega Central</p></div><Button variant="outline" size="sm" disabled={loading||!!saving} onClick={()=>void load()}><RefreshCw className={"mr-2 size-4 "+(loading?"animate-spin":"")}/>Actualizar</Button></header>
+    <header className="flex flex-wrap items-start justify-between gap-3"><div><p className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground"><Users className="size-4"/> Ventas en Ruta · Bodega Central</p><h1 className="text-2xl font-semibold">Gestión de vendedores</h1><p className="text-sm text-muted-foreground">{state?.date} · Bodega Central</p></div>{(tab!=="Coberturas"||!state?.can_assign)&&<Button variant="outline" size="sm" disabled={loading||!!saving} onClick={()=>void load()}><RefreshCw className={"mr-2 size-4 "+(loading?"animate-spin":"")}/>Actualizar</Button>}</header>
     {state?.can_assign&&<nav className="flex overflow-x-auto gap-5 border-b" aria-label="Gestión comercial">
-      {["Resumen","Por recuperar","Oportunidades","Equipo y rutas","Cartera","Verificación","Pendientes","Estrategias","Foco semanal","Configuración"].map(t=><button key={t} aria-current={(tab===t||tab==="Cambios"&&t==="Cartera")?"page":undefined} disabled={!!saving} className={"whitespace-nowrap text-sm font-medium pb-3 border-b-2 "+((tab===t||tab==="Cambios"&&t==="Cartera")?"border-rose-700 text-rose-600":"border-transparent text-muted-foreground")} onClick={()=>open(t)}>{t}</button>)}
+      {["Resumen","Por recuperar","Oportunidades","Equipo y rutas","Coberturas","Cartera","Verificación","Pendientes","Estrategias","Foco semanal","Configuración"].map(t=><button key={t} aria-current={(tab===t||tab==="Cambios"&&t==="Cartera")?"page":undefined} disabled={!!saving} className={"whitespace-nowrap text-sm font-medium pb-3 border-b-2 "+((tab===t||tab==="Cambios"&&t==="Cartera")?"border-rose-700 text-rose-600":"border-transparent text-muted-foreground")} onClick={()=>open(t)}>{t}</button>)}
     </nav>}
     {error?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>:null}
     {loading&&!state?<p className="text-sm text-muted-foreground">Consultando…</p>:null}
     {state?<>
     {state.can_assign&&tab==="Resumen"&&!loading&&<Overview sellers={state.items} open={open}/>}
+    {state.can_assign&&<CoverageBoard active={tab==="Coberturas"} sellers={state.items} today={state.date} read={request}/>}
     {state.can_assign&&tab==="Oportunidades"&&<OpportunityBoard sellers={state.items} read={request}/>}
     {state.can_assign&&tab==="Por recuperar"&&!loading&&<RecoveryBoard sellers={state.items}/>}
     {(!state.can_assign||tab==="Equipo y rutas")&&<div className="grid grid-cols-2 gap-3 md:grid-cols-4">

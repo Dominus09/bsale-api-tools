@@ -154,3 +154,24 @@ def test_opportunities_require_seller_or_owner_and_ignore_foreign_scope(monkeypa
     response = client.get(dashboard)
     assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
     report.assert_called_with({"id": 1}, management=True)
+
+
+def test_coverage_is_read_only_and_owner_only(monkeypatch):
+    from datetime import date
+
+    app = FastAPI()
+    app.include_router(r.router)
+    monkeypatch.setenv("AUTH_OWNER_USER_IDS", "1")
+    report = Mock(return_value={"items": []})
+    monkeypatch.setattr(r.sales_coverage, "report", report)
+    client = TestClient(app)
+    url = "/distribuidora/sales-management/coverage/example"
+    app.dependency_overrides[r.require_management_access] = lambda: {"id": 5, "is_owner": True}
+    assert client.get(url).status_code == 403
+    app.dependency_overrides[r.require_management_access] = lambda: {"id": 1}
+    assert client.post(url).status_code == 405
+    assert client.get(url + "?cutoff=invalid").status_code == 422
+    report.assert_not_called()
+    response = client.get(url + "?cutoff=2026-09-30")
+    assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
+    report.assert_called_once_with({"id": 1}, "example", date(2026, 9, 30))

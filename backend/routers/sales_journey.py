@@ -369,3 +369,13 @@ def seller_opportunities(response: Response, user: dict = Depends(require_seller
 def management_opportunities(response: Response, user: dict = Depends(require_management_access)):
     response.headers["Cache-Control"] = "private, no-store"
     return sales_opportunities.report(publication_owner(user), management=True)
+
+
+from backend.services import sales_coverage
+
+
+@router.get("/distribuidora/sales-management/coverage/{seller}")
+def management_coverage(seller: str, response: Response, cutoff: date | None = None,
+                        user: dict = Depends(require_management_access)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return sales_coverage.report(publication_owner(user), seller, cutoff)

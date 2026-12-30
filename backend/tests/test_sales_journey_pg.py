@@ -1314,3 +1314,95 @@ def test_phone_only_progress_and_legacy_pending_changes(service):
     contacts.processed(owner, ticket)
     _, clients = report()
     assert not clients[9202]["phone_pending"] and not clients[9202]["geo_pending"]
+
+
+def test_coverage_current_portfolio_distinct_purchase_days(service, monkeypatch):
+    from backend.services import sales_coverage
+
+    owner = {"id": 1}
+    day = date(2030, 1, 15)
+    monkeypatch.setattr(svc, "today", lambda: day)
+    with closing(service()) as conn, conn.cursor() as cur:
+        conn.autocommit = True
+        cur.execute("""ALTER TABLE bsale_raw.document_details
+                       ADD COLUMN IF NOT EXISTS bsale_id bigint,
+                       ADD COLUMN IF NOT EXISTS related_detail_id bigint""")
+        folder = Path(__file__).resolve().parents[1]/"sql"
+        for script in ("078_sales_contacts_PROPOSED.sql", "084_sales_manual_receipts.sql"):
+            cur.execute((folder/script).read_text())
+        cur.execute("""
+            INSERT INTO bsale.vendedores_app VALUES ('coverage_qa','QA',true,'vendedor');
+            INSERT INTO bsale.rutero(company_id,bsale_id,vendedor,activo,city,tipo_atencion,dia_extra) VALUES
+                (3,9301,' COVERAGE_QA ',true,' Melinka ','telefonico',NULL),
+                (3,9302,'coverage_qa',true,NULL,'terreno','sabado'),
+                (3,9303,'coverage_qa',true,'Ciudad','terreno',NULL),
+                (3,9304,'coverage_qa',false,NULL,NULL,NULL),
+                (1,9305,'coverage_qa',true,NULL,NULL,NULL);
+            INSERT INTO sales.contact_edits
+                (ticket,company_id,client_id,seller_code,author,fingerprint,before_data,after_data,overrides,pending)
+                VALUES ('33333333-2222-1111-0000-000000000009',3,9301,'coverage_qa',1,
+                        'QA','{}','{"phone":"900000003"}','{"phone":"900000003"}',true);
+            INSERT INTO bsale_raw.sales_sync_windows
+                SELECT 3,1,k,'2029-10-01'::date+i,'complete' FROM generate_series(0,105) i
+                CROSS JOIN unnest(ARRAY[1,6,9,10,25]) k;
+            INSERT INTO bsale_raw.documents(company_id,office_id,bsale_id,client_id,document_type_id,
+                emission_date,state,total_amount,number) VALUES
+                (3,1,9401,9301,6,'2029-09-30',0,10,9401),
+                (3,1,9402,9301,6,'2029-10-01',0,10,9402),
+                (3,1,9403,9301,1,'2029-10-01',0,10,9403),
+                (3,1,9404,9301,10,'2029-12-16',0,10,9404),
+                (3,1,9405,9301,25,'2029-12-17',0,10,9405),
+                (3,1,9406,9301,25,'2029-12-29',0,10,9406),
+                (3,1,9407,9301,6,'2030-01-15',0,10,9407),
+                (3,1,9408,9301,6,'2030-01-16',0,10,9408),
+                (3,1,9409,9302,9,'2030-01-10',0,10,9409),
+                (3,1,9410,9302,6,'2030-01-10',0,0,9410),
+                (3,1,9411,9302,6,'2030-01-10',1,10,9411),
+                (3,4,9412,9302,6,'2030-01-10',0,10,9412),
+                (1,1,9413,9302,6,'2030-01-10',0,10,9413),
+                (3,1,9415,9301,9,'2030-01-11',0,10,9415);
+            UPDATE bsale_raw.documents SET payload='{"netAmount":8}'
+                WHERE bsale_id BETWEEN 9401 AND 9415 AND client_id=9301;
+            INSERT INTO bsale_raw.sales_report_precision VALUES
+                (3,1,9402,'a',10,7.5,repeat('a',64)),(3,1,9403,'old',100,80,repeat('a',64));
+            INSERT INTO bsale_raw.document_details(company_id,document_id,bsale_id,quantity,related_detail_id)
+                VALUES(3,9405,9405,1,NULL),(3,9406,9406,1,NULL),(3,9407,9407,1,9406);
+        """)
+
+        report = sales_coverage.report(owner, "coverage_qa")
+        assert report["cutoff"] == day and report["start"] == date(2029, 10, 1)
+        assert report["in_progress"] and report["supplementary_complete"]
+        assert report["closed"] == report["expected"] == 106
+        clients = {c["id"]: c for c in report["items"]}
+        assert set(clients) == {9301, 9302, 9303}
+        a = clients[9301]
+        assert a["city"] == "Melinka" and a["phone_only"] and a["has_phone"]
+        assert "phone" not in a
+        assert a["net"] == 31.5  # five purchases, one NC, precision only for the current revision
+        assert clients[9302]["net"] is None and clients[9303]["net"] == 0
+        assert (a["days"], a["months"], a["days30"]) == (4, 3, 2)
+        assert (a["last"], a["previous"]) == (day, date(2029, 12, 17))
+        assert clients[9302]["day"] == "Sabado" and not clients[9302]["has_phone"]
+        for cid in (9302, 9303):
+            assert clients[cid]["days"] == 0
+            assert clients[cid]["last"] is clients[cid]["previous"] is None
+
+        # A duplicate folio outside this seller's portfolio invalidates both manual receipts.
+        cur.execute("""
+            INSERT INTO bsale_raw.documents(company_id,office_id,bsale_id,client_id,document_type_id,
+                emission_date,state,total_amount,number) VALUES (3,1,9414,104,10,'2029-12-18',0,10,9404);
+            UPDATE bsale_raw.sales_sync_windows SET status='pending'
+                WHERE emission_date='2030-01-14' AND document_type_id=6;
+        """)
+        past = sales_coverage.report(owner, "coverage_qa", date(2030, 1, 14))
+        assert not past["in_progress"] and not past["supplementary_complete"]
+        assert (past["closed"], past["expected"]) == (105, 106)
+        backdated = next(r for r in past["items"] if r["id"] == 9301)
+        assert backdated["days"] == 2 and backdated["net"] is None
+        for user, code, cutoff, status in (({"id": 2}, "coverage_qa", None, 403),
+                                            (owner, "vendedor_3", None, 404),
+                                            (owner, "chofer_1", None, 404),
+                                            (owner, "coverage_qa", date(2030, 1, 16), 422)):
+            with pytest.raises(HTTPException) as err:
+                sales_coverage.report(user, code, cutoff)
+            assert err.value.status_code == status
