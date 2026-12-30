@@ -60,13 +60,67 @@ class OperatorPilotTests(TestCase):
         self.assertNotIn('01/12/2026',last)
         self.catalog.history.assert_called_once()
         advice = self.send('que puedes recomendarme de mi pedido anterior?')
-        self.assertIn('15/12/2026', advice)
+        self.assertNotIn('15/12/2026', advice)
         self.assertIn('Escudo Silver', advice)
         latest = self.send('qué puedes recomendarme de mi última compra?')
-        self.assertIn('15/12/2026',latest)
+        self.assertNotIn('15/12/2026',latest)
         self.assertNotIn('01/12/2026',latest)
         self.assertIn('Escudo Silver',latest)
         self.assertIn('Escudo Silver', self.send('sugerencias'))
+        self.catalog.history.assert_called_once()
+
+    def test_long_history_then_recommendations_never_repeats_invoices(self):
+        lines = [dict(name=f'JUGO DE EJEMPLO {i:02} 500 CC (SEC 24)',quantity='24') for i in range(50)]
+        invoices = [dict(date='2026-12-29',items=lines)] + INVOICES['purchases'][1:]
+        self.catalog.history.return_value = dict(**PILOT,purchases=invoices)
+        greeting = self.send(RUT)
+        for text in ('29/12/2026','10/12/2026','01/12/2026','50 líneas','!prueba historial',
+                     'Opciones para reponer','Escudo Silver','$703 por unidad'):
+            self.assertIn(text,greeting)
+        self.assertLess(len(greeting),700)
+        self.assertNotIn('Ejemplo',greeting)
+        self.items[2].update(price='795')
+        self.items[0].update(stock=0)
+        advice = self.send('que me recomiendas de mis compras anteriores?')
+        for text in ('Compras facturadas','Ejemplo','29/12/2026','Cristal','!prueba historial','24 unidades'):
+            self.assertNotIn(text,advice)
+        self.assertIn('1. Escudo Silver',advice)
+        self.assertIn('$795 por unidad',advice)
+        self.catalog.history.assert_called_once()
+        self.assertIn('Ejemplo 00',self.send('historial'))
+        self.assertIn('Ejemplo 49',self.send('historial 2'))
+        self.assertIn('Escudo Silver',self.send('2 cajas de la opción 1'))
+
+    def test_recommendations_first_or_together_with_rut(self):
+        question = '¿Qué me recomiendas de mis compras anteriores?'
+        self.assertIn('RUT',self.send(question))
+        self.assertIn('Escudo Silver',self.send(RUT))
+        self.assertIn('Escudo Silver',self.send(RUT,question))
+        self.catalog.history.assert_not_called()
+
+    def test_recommend_while_quoting_does_not_renumber_or_duplicate_items(self):
+        self.send(RUT)
+        self.send('2 cajas de la opción 1')
+        self.send('listo')
+        msg = self.send('qué me sugieres de mis últimas compras?')
+        self.assertIn('Conservé tu lista',msg)
+        self.assertIn('Cristal lata',msg)
+        self.assertIn('$701 por unidad',msg)
+        self.assertNotIn('Escudo Silver',msg)
+        self.assertNotIn('facturadas',msg)
+        self.assertIn('Total con impuestos $33.744',self.send('sí dale'))
+
+    def test_advice_requires_renewed_access_and_fresh_availability(self):
+        question = 'que me recomiendas de mis compras anteriores?'
+        self.send(RUT)
+        self.items[0].update(stock=None)
+        self.items[2].update(price=None)
+        self.assertIn('no tengo sugerencias', self.send(question))
+        self.assertNotIn('suggestions', self.chat._session(P))
+        self.catalog.customer.return_value = UNKNOWN
+        self.assertIn('venció',self.send(question))
+        self.assertNotIn(P,self.chat.profiles)
+        self.catalog.history.assert_called_once()
 
     def test_operator_lookup_does_not_swallow_pending_product_request(self):
         self.assertIn('RUT', self.send('2 cajas de Cristal clásica 470'))

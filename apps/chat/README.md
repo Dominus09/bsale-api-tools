@@ -1,4 +1,4 @@
-# Quillotana Chat 3.2 · Piloto Melinka
+# Quillotana Chat 3.3 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
@@ -62,7 +62,7 @@ La opción está desactivada por defecto. Para probar el flujo habitual con dato
    - `CHAT_PILOT_RUT_PHONE` debe tener el mismo valor que `GOWA_TEST_PHONE` del chat. Es el celular que escribe al bot, en formato `569XXXXXXXX`.
    - `CHAT_PILOT_RUT_UNTIL` indica el último día de prueba incluido, con formato `AAAA-MM-DD`, hora de Santiago.
 2. Despliega la API y después el chat. No se necesitan migraciones ni nuevas variables en el chat. Activa **Automático** en tu contacto de prueba.
-3. Envía `!prueba Hola`. Cuando el asistente te lo pida, escribe `!prueba` seguido de un espacio y un RUT de Melinka con dígito verificador. En la bandeja debe aparecer **Piloto por RUT · Datos reales**. El asistente muestra hasta tres facturas con fechas y cantidades y sugiere productos frecuentes con precios vigentes cuando hay stock. Si ya habías pedido productos, retoma la cotización y puedes consultar `!prueba historial` aparte.
+3. Envía `!prueba Hola`. Cuando el asistente te lo pida, escribe `!prueba` seguido de un espacio y un RUT de Melinka con dígito verificador. En la bandeja debe aparecer **Piloto por RUT · Datos reales**. El asistente muestra hasta tres facturas y sugiere productos frecuentes con precios vigentes cuando hay stock. Si el detalle es largo, resume cada factura con su fecha y número de líneas. Si ya pediste productos, retoma la cotización.
 4. Para probar otra ficha escribe `!prueba cambiar rut` y repite la identificación. Para cerrar, vuelve a **Manual**. Los mensajes con compras se conservan en WhatsApp, GOWA y la bandeja. Elige cuidadosamente quién puede acceder a ellos.
 
 La API comprueba la autorización del servicio, el número y el vencimiento en cada consulta. El chat solo solicita esta excepción para el remitente principal de GOWA. Los números de `CHAT_EXTRA_TESTS` conservan la verificación normal. Si falta una variable, hay un error en su formato, los números difieren o ya pasó la fecha, vuelve a regir la verificación habitual. Para desactivar la excepción antes de tiempo, quita las dos variables de la API y redespliega la API. Pasa el chat a Manual para cerrar la sesión.
@@ -70,7 +70,7 @@ La API comprueba la autorización del servicio, el número y el vencimiento en c
 ### Prueba conversacional
 
 1. Completa el saludo y el RUT. Espera la respuesta de cada paso.
-2. Prueba `!prueba que puedes recomendarme de mi pedido anterior?`. Fuera del piloto por RUT, el historial real requiere el WhatsApp principal verificado para ese RUT.
+2. Prueba `!prueba que me recomiendas de mis compras anteriores?`. Debes ver hasta tres productos habituales con precios actuales de Melinka y stock confirmado, o un aviso si faltan opciones. Con una cotización en curso se conservan las cantidades y se excluyen los productos ya elegidos. Para ver fechas, productos y cantidades facturadas, pide `!prueba historial` aparte. Fuera del piloto por RUT se requiere el WhatsApp principal verificado para ese RUT.
 3. Envía `!prueba necesito cristal de 470 y cristal pack x12`. El asistente conserva los dos productos mientras espera las cantidades.
 4. Responde `!prueba 10 cajas cristal 470 y 10 packs de cristal x 12 lata 350`. La segunda frase completa la lista. También puedes responder `!prueba 10 cajas y 10 packs`. Cuando el ERP identifica una caja con dos packs de 12 latas, se cotizan diez packs, equivalentes a cinco cajas. Se respeta el múltiplo de venta del ERP.
 5. Si aparece el menú de Cristal, responde `!prueba la normal nomás` o prueba `!prueba la normal nomás y agrégame 5 cajas de escudo`. Aclara las demás presentaciones que indique el catálogo. La disponibilidad real puede cambiar.

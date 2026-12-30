@@ -94,7 +94,11 @@ def display_name(item):
         name = name[:1].upper() + name[1:]
     if is_pack(item):
         name = _PACK_COUNT.sub(r"x\1", name)
-    return name
+    # ERP descriptions may have a decorative star, or a genuine size multiplier.
+    # Keep stored identifiers and variant matching unchanged.
+    name = re.sub(r'(?<=\d)\s*\*\s*(?=\d)', '×', name)
+    name = re.sub(r'\b(pack)\s*\*\s*(?=\d)', r'\1 x', name, flags=re.I)
+    return ' '.join(name.replace('*',' ').split()) or name
 
 
 def _calculate(item: dict, quantity: int, unit: Literal["box", "unit", "pack"], checked_at: int) -> dict:

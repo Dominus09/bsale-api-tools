@@ -32,11 +32,24 @@ _INTRO = set("""
 """.split())
 _SEC = re.compile(r'\bSEC[\s:.-]*([1-9]\d{0,3})\b\s*\)?\s*$', re.I)
 _SANTIAGO = ZoneInfo('America/Santiago')
+_ADVICE = re.compile(
+    r'\b(?:recom(?:iend|end)\w*|sug(?:ier|er)\w*|que (?:me conviene |deberia |puedo )?reponer|'
+    r'que repongo|lo de siempre|compro siempre)\b'
+)
+
+
+def wants_advice(text: str) -> bool:
+    """In 'qué me recomiendas de mis compras anteriores', the purchases are context."""
+    if not isinstance(text, str) or len(text)>4096:
+        return False
+    normalized = ''.join(c for c in unicodedata.normalize('NFD',text.casefold())
+                         if not unicodedata.combining(c))
+    return bool(_ADVICE.search(' '.join(normalized.split())))
 
 
 def page_for(text: str) -> int | None:
     """0 requests just the last purchase; positive numbers are history pages."""
-    if not isinstance(text, str) or len(text)>4096:
+    if not isinstance(text, str) or len(text)>4096 or wants_advice(text):
         return None
     s = ''.join(c for c in unicodedata.normalize('NFD', text.casefold()) if not unicodedata.combining(c))
     s = ' '.join(re.sub(r'[¿?¡!,.:;]', ' ', s).split()).removeprefix('prueba ')
@@ -71,6 +84,19 @@ def demo_purchases():
             purchase(20,(packs,4),(escudo,48))]
 
 
+def overview(purchases):
+    """Keep automatic greetings short. Offer the explicit history for line details."""
+    if not purchases:
+        return 'No encontré compras facturadas para mostrar.'
+    lines = ['*Compras facturadas*']
+    for purchase in sorted(purchases, key=lambda p:p['date'], reverse=True)[:3]:
+        stamp = date.fromisoformat(purchase['date']).strftime('%d/%m/%Y')
+        count = len(purchase['items'])
+        lines.append(f"• {stamp} · {count} {'línea' if count == 1 else 'líneas'}")
+    lines.append('Para ver el detalle, escribe !prueba historial.')
+    return '\n'.join(lines)
+
+
 def _line(item):
     quantity = Decimal(item['quantity'])
     n = format(quantity, ',f')
@@ -84,7 +110,7 @@ def _line(item):
     # Only remove the technical SEC suffix. No conversion from billed units to cases.
     sec = _SEC.search(item['name'])
     name = pricing.display_name(dict(name=item['name'], sec=int(sec[1]) if sec else None))
-    name = ' '.join(name.translate(str.maketrans('*~_\x60@', '×- \u2019＠')).split())
+    name = ' '.join(name.translate(str.maketrans('*~_\x60@', ' - \u2019＠')).split())
     return f'• {name} · {n} {unit}'
 
 

@@ -398,7 +398,7 @@ class Chat:
                 texts, _ = self._input(phone,source,history)
                 if any(t.casefold()=='demo' for t in texts):
                     raise Conflict('Configura el catálogo del ERP para probar la demo.')
-                if any(purchase_history.page_for(t) is not None for t in texts):
+                if any(purchase_history.wants_advice(t) or purchase_history.page_for(t) is not None for t in texts):
                     raise Conflict('Configura la conexión al ERP para consultar el historial.')
             if not conversation.safe_text(history[-1]['body']):
                 raise Conflict('Recibimos datos de identificación. Revisa el chat con el equipo.')

@@ -11,7 +11,7 @@ class PurchaseHistoryTests(unittest.TestCase):
         for text in (
             'Historial', 'historial de pedidos', 'Quiero ver mi historial de compras porfa',
             '¿Me muestras mis últimas compras?', 'mis 3 últimas compras facturadas',
-            'Qué puedes recomendarme de mi pedido anterior?', 'mi pedido anterior',
+            'mi pedido anterior',
             'Hola! ¿Puedes mostrarme los últimos tres pedidos, por favor?',
             '¿Qué he comprado últimamente?', 'qué compré', 'dame mis facturas anteriores',
         ):
@@ -23,6 +23,16 @@ class PurchaseHistoryTests(unittest.TestCase):
                 self.assertEqual(history.page_for(text),0)
         self.assertEqual(history.page_for('!prueba historial 2'),2)
         self.assertEqual(history.page_for('Historial de compras página 3 porfa'),3)
+
+    def test_advice_uses_past_purchases_as_context_not_a_request_for_full_invoices(self):
+        for text in ('que me recomiendas de mis compras anteriores?',
+                     '¿Qué puedes recomendarme de mi pedido anterior?',
+                     '¿Qué me sugieres según mis últimas compras?',
+                     'Recomiéndame algo de lo que llevo siempre',
+                     'Sugerencias', '¿Qué me conviene reponer?'):
+            with self.subTest(text=text):
+                self.assertTrue(history.wants_advice(text))
+                self.assertIsNone(history.page_for(text))
 
     def test_does_not_swallow_orders_or_disclose_other_accounts(self):
         for text in ('', 'sí, dale', 'total', 'sugerencias', 'qué me recomiendas', '1', '3 cajas',
@@ -51,6 +61,33 @@ class PurchaseHistoryTests(unittest.TestCase):
         self.assertIn('sin descontar devoluciones',result)
         for omitted in ('SEC','caja','$','Demo'):
             self.assertNotIn(omitted,result)
+
+    def test_overview_only_lists_three_dates_and_line_counts(self):
+        item = dict(name='Producto reservado',quantity='7489',price='$9666')
+        invoices = [dict(date=f'2026-12-0{day}',id='id-privado',items=[item]*count)
+                    for day,count in [(1,2),(3,500),(2,12),(4,1)]]
+        summary = history.overview(invoices)
+        self.assertEqual(summary.splitlines()[1:4], [
+            '• 04/12/2026 · 1 línea','• 03/12/2026 · 500 líneas','• 02/12/2026 · 12 líneas'])
+        self.assertIn('!prueba historial',summary)
+        self.assertLess(len(summary),180)
+        for omitted in ('01/12/2026','Producto reservado','7489','$','id-privado'):
+            self.assertNotIn(omitted,summary)
+        self.assertIn('No encontré',history.overview([]))
+        self.assertIn('Producto reservado',history.render(invoices,1))
+
+    def test_decorative_stars_leave_names_and_multipliers_intact(self):
+        names = ['SPRITE* DESECHABLE 3 L (SEC 6)','COCA COLA* ZERO LATA 350 CC',
+                 'COCA COLA* PACK X 12 UNID 350 CC (SEC 2)', 'JUGO 6*200 ML',
+                 'AGUA 4 * 500 ML','BEBIDA* 1,5 L','JUGO PACK * 6 200 ML']
+        result = history.render([dict(date='2026-12-01',
+                                      items=[dict(name=name,quantity='2') for name in names])],1)
+        for expected in ('Sprite Desechable 3 L', 'Coca Cola Zero lata 350 cc',
+                         'Coca Cola pack x12 350 cc · 2 packs','Jugo 6×200 ml',
+                         'Agua 4×500 ml','Bebida 1,5 L','Jugo pack x6 200 ml · 2 packs'):
+            self.assertIn(expected,result)
+        self.assertNotIn('Sprite×',result)
+        self.assertNotIn('Cola×',result)
 
     def test_only_latest_three_and_one_on_singular_request(self):
         invoices = [dict(date=f'2026-11-0{day}',items=[dict(name=f'Producto {day}',quantity='8')])
