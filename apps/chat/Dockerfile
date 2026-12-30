@@ -2,7 +2,15 @@ FROM node:24-alpine AS web
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /web
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# Keep completed packages across builds. A reset mid-stream can still abort
+# npm ci after its HTTP retries, so allow one more install from the same lock.
+RUN --mount=type=cache,id=quillotana-chat-npm,target=/root/.npm,sharing=locked \
+    install_web_deps() { \
+      npm ci --no-audit --no-fund --prefer-offline --maxsockets=4 \
+        --fetch-retries=4 --fetch-retry-factor=2 \
+        --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000; \
+    }; \
+    install_web_deps || { echo 'Reintentando instalación web con la caché de npm…'; sleep 5; install_web_deps; }
 COPY next.config.mjs ./
 COPY app ./app
 RUN npm run build
