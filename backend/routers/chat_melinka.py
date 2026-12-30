@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import re
+from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -71,8 +72,9 @@ ORDER BY a.id
 
 # Match only the latest seller-confirmed primary WhatsApp number. Neither
 # rutero.phone nor alternate is proof of verification (see sales_contacts).
-# The subquery returns IDs only, and runs only for a verified customer.
-CUSTOMER_SQL = """
+# Recheck the unique RUT and the latest approved WhatsApp in the same
+# snapshot as each read. A previous recommendation never grants access.
+_VERIFIED_SQL = """
 WITH candidate AS (
     SELECT min(r.bsale_id) AS id
     FROM bsale.rutero r
@@ -91,6 +93,9 @@ WITH candidate AS (
       AND e.after_data->>'whatsapp' = 'phone' AND e.overrides->>'whatsapp' = 'phone'
       AND e.after_data->>'phone' = %s AND e.overrides->>'phone' = e.after_data->>'phone'
 )
+"""
+
+CUSTOMER_SQL = _VERIFIED_SQL + """
 SELECT ARRAY(
     WITH lines AS (
         SELECT d.emission_date AS sold, d.document_type_id AS kind, l.variant_id,
@@ -124,6 +129,35 @@ SELECT ARRAY(
              max(sold) FILTER (WHERE kind <> 9 AND quantity > 0) DESC, variant_id
     LIMIT 3
 ) AS variants FROM verified v
+"""
+
+# Only the last three active invoices, even when two share a date. Select
+# the invoices before checking completeness so a failed sync cannot silently
+# substitute an older purchase. Quantities are as billed, before credit notes.
+HISTORY_SQL = _VERIFIED_SQL + """
+SELECT d.bsale_id, d.emission_date, d.details_complete, d.details_count,
+       l.bsale_id, p.name, v.description, l.quantity
+FROM verified customer
+LEFT JOIN LATERAL (
+    SELECT x.bsale_id, x.emission_date, x.generation_date, x.version_hash,
+           x.details_complete, x.details_count
+    FROM bsale_raw.documents x
+    WHERE x.company_id = 3 AND x.office_id = 1 AND x.client_id = customer.id
+      AND x.document_type_id = 6 AND x.state = 0 AND x.missing_since IS NULL
+      AND x.emission_date <= (now() AT TIME ZONE 'America/Santiago')::date
+    ORDER BY x.emission_date DESC, x.generation_date DESC NULLS LAST, x.bsale_id DESC
+    LIMIT 3
+) d ON TRUE
+LEFT JOIN bsale_raw.document_details l
+       ON l.company_id = 3 AND l.document_id = d.bsale_id
+      AND l.document_version_hash = d.version_hash
+LEFT JOIN bsale_raw.variants v
+       ON v.company_id = 3 AND v.bsale_id = l.variant_id
+LEFT JOIN bsale_raw.products p
+       ON p.company_id = 3 AND p.bsale_id = v.product_id
+ORDER BY d.emission_date DESC, d.generation_date DESC NULLS LAST,
+         d.bsale_id DESC, l.line_number, l.bsale_id
+LIMIT 1501
 """
 
 
@@ -220,29 +254,36 @@ def _unique_fields(pairs):
     return fields
 
 
-@router.post("/chat/melinka/customer", include_in_schema=False)
-async def customer(request: Request, response: Response):
+async def _identity(request: Request, response: Response):
     _authorize(request, response)
-    unknown = {"verified": False, "variants": []}
     # Authenticate before parsing. Avoid echoing sensitive input in a FastAPI 422.
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
-        return unknown
+        return None
     raw = bytearray()
     async for chunk in request.stream():
         if len(raw) + len(chunk) > 512:
-            return unknown
+            return None
         raw.extend(chunk)
     try:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
-    except ValueError:
-        return unknown
+    except (ValueError, RecursionError):
+        return None
     if not isinstance(data, dict) or data.keys() != {"rut", "phone"}:
-        return unknown
+        return None
     rut, phone = data["rut"], data["phone"]
     if not _valid_rut(rut) or not isinstance(phone, str) or not re.fullmatch(r"569[0-9]{8}", phone):
+        return None
+    return rut, phone[2:]
+
+
+@router.post("/chat/melinka/customer", include_in_schema=False)
+async def customer(request: Request, response: Response):
+    unknown = {"verified": False, "variants": []}
+    params = await _identity(request, response)
+    if params is None:
         return unknown
     try:
-        rows = await run_in_threadpool(_read, CUSTOMER_SQL, (rut, phone[2:]))
+        rows = await run_in_threadpool(_read, CUSTOMER_SQL, params)
         if len(rows) != 1:
             return unknown
         variants, = rows[0]
@@ -250,6 +291,55 @@ async def customer(request: Request, response: Response):
                 any(type(v) is not int or v <= 0 for v in variants)):
             return unknown
         return {"verified": True, "variants": variants}
+    except Exception:
+        response.status_code = 503
+        return unknown
+
+
+def _purchases(rows):
+    if len(rows) == 1 and all(field is None for field in rows[0]):
+        return []
+    purchases, expected, seen = {}, {}, set()
+    for invoice, day, complete, count, detail, product, variant, qty in rows:
+        if (type(invoice) is not int or invoice <= 0 or type(day) is not date
+                or complete is not True or type(count) is not int or not 1 <= count <= 500
+                or type(detail) is not int or detail <= 0 or detail in seen
+                or not isinstance(product, str) or not product.strip()
+                or (variant is not None and not isinstance(variant, str))):
+            raise ValueError
+        seen.add(detail)
+        name = " ".join(f"{product} {variant or ''}".split())
+        if len(name) > 256 or not name.isprintable():
+            raise ValueError
+        amount = Decimal(qty)
+        if not amount.is_finite() or not 0 < amount < 10**12:
+            raise ValueError
+        quantity = format(amount, "f")
+        if "." in quantity:
+            quantity = quantity.rstrip("0").rstrip(".")
+        if len(quantity.partition(".")[2]) > 6:
+            raise ValueError
+        entry = purchases.setdefault(invoice, {"date": day.isoformat(), "items": []})
+        if (len(purchases) > 3 or expected.setdefault(invoice, count) != count
+                or entry["date"] != day.isoformat()):
+            raise ValueError
+        entry["items"].append({"name": name, "quantity": quantity})
+    if any(len(p["items"]) != expected[k] for k, p in purchases.items()):
+        raise ValueError
+    return list(purchases.values())
+
+
+@router.post("/chat/melinka/history", include_in_schema=False)
+async def history(request: Request, response: Response):
+    unknown = {"verified": False, "purchases": []}
+    params = await _identity(request, response)
+    if params is None:
+        return unknown
+    try:
+        rows = await run_in_threadpool(_read, HISTORY_SQL, params)
+        if not rows:
+            return unknown
+        return {"verified": True, "purchases": _purchases(rows)}
     except Exception:
         response.status_code = 503
         return unknown
