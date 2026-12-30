@@ -11,6 +11,8 @@ PHONE = "56900000000"
 JID = PHONE + "@s.whatsapp.net"
 HOST = "http://gowa-test:3000"
 SINCE = 1735689600
+DEVICE = "Demo + uno"
+STATUS = {"device_id": DEVICE, "is_connected": True, "is_logged_in": True}
 TEXT = {
     "chat_jid": JID, "sender_jid": JID, "is_from_me": False,
     "content": "Consulta de prueba", "id": "new", "timestamp": "2025-01-01T00:00:02Z",
@@ -22,7 +24,7 @@ def success(**results):
 
 
 class GowaTest(unittest.TestCase):
-    def adapter(self, response, **options):
+    def adapter(self, response, device=DEVICE, **options):
         requests = []
 
         def handler(request):
@@ -34,11 +36,103 @@ class GowaTest(unittest.TestCase):
         factory = httpx.Client
         transport = httpx.MockTransport(handler)
         with patch("gowa.httpx.Client", side_effect=lambda **kw: factory(transport=transport, **kw)) as cls:
-            client = Gowa(HOST, "Demo + uno", "admin:fake", **options)
+            client = Gowa(HOST, device, "admin:fake", **options)
         self.addCleanup(client.close)
         self.assertFalse(cls.call_args.kwargs["trust_env"])
         self.assertFalse(cls.call_args.kwargs["follow_redirects"])
         return client, requests
+
+    def test_check_device_scoped_path_and_timeout(self):
+        client, requests = self.adapter(success(**STATUS, jid="private", is_business=True))
+        self.assertIsNone(client.check_device())
+        req, = requests
+        self.assertEqual(req.method, "GET")
+        self.assertEqual(req.url.raw_path, b"/devices/Demo%20%2B%20uno/status")
+        self.assertEqual(req.headers["X-Device-Id"], "Demo %2B uno")
+        self.assertTrue(req.headers["Authorization"].startswith("Basic "))
+        self.assertEqual(req.extensions["timeout"]["read"], 6.0)
+
+    def test_check_device_requires_exact_id_and_boolean_flags(self):
+        for changes, hint in [
+            ({"device_id": "other-private"}, "GOWA_DEVICE_ID"),
+            ({"device_id": None}, "GOWA_DEVICE_ID"),
+            ({"is_connected": False}, "desconectado"),
+            ({"is_connected": False, "is_logged_in": False}, "sesión"),
+            ({"is_logged_in": False}, "sesión"),
+            ({"is_logged_in": 1}, "inválido"),
+            ({"is_connected": "true"}, "inválido"),
+            ({"is_connected": None}, "inválido"),
+        ]:
+            with self.subTest(changes=changes):
+                client, requests = self.adapter(success(**(STATUS | changes)))
+                with self.assertRaisesRegex(GowaError, hint) as error:
+                    client.check_device()
+                self.assertEqual(error.exception.status_code, 200)
+                self.assertNotIn("private", str(error.exception))
+                self.assertNotIn(DEVICE, str(error.exception))
+                self.assertEqual(len(requests), 1)
+
+    def test_configuration_hints_do_not_guess_a_device(self):
+        for device, hint in [
+            ('"private"', "comillas"), ("'private'", "comillas"),
+            ("“private”", "comillas"), ("private%20one", "espacios"),
+            ("..", "GOWA_DEVICE_ID"),
+        ]:
+            with self.subTest(device=device):
+                client, requests = self.adapter(success(**STATUS), device=device)
+                with self.assertRaisesRegex(GowaError, hint) as error:
+                    client.check_device()
+                self.assertNotIn("private", str(error.exception))
+                with self.assertRaisesRegex(GowaError, hint):
+                    client.messages(PHONE, SINCE)
+                self.assertFalse(requests)
+
+    def test_safe_http_diagnostics_for_status_and_chat(self):
+        for check in (True, False):
+            for status, code, hint in [
+                (401, "INVALID_DEVICE_API_KEY", "credenciales"),
+                (403, "FORBIDDEN", "permiso"),
+                (404, "DEVICE_NOT_FOUND", "GOWA_DEVICE_ID"),
+                (404, "NOT_FOUND", "GOWA_DEVICE_ID" if check else "ruta"),
+                (404, "private-error", "ruta"),
+                (404, None, "sin JSON"),
+                (409, "DEVICE_NOT_READY", "sesión"),
+            ]:
+                with self.subTest(check=check, status=status, code=code):
+                    data = {"code": code, "message": "private", "results": {"device_id": DEVICE}}
+                    response = (httpx.Response(status, json=data) if code
+                                else httpx.Response(status, html="<p>private</p>"))
+                    client, requests = self.adapter(response)
+                    with self.assertRaisesRegex(GowaError, hint) as error:
+                        if check:
+                            client.check_device()
+                        else:
+                            client.messages(PHONE, SINCE)
+                    self.assertEqual(error.exception.status_code, status)
+                    self.assertIn(str(status), str(error.exception))
+                    for secret in ("private", DEVICE, PHONE, HOST, "fake"):
+                        self.assertNotIn(secret, str(error.exception))
+                    self.assertEqual(len(requests), 1)
+
+    def test_status_timeout_is_sanitized_and_never_retried(self):
+        client, requests = self.adapter(httpx.ReadTimeout("private"), device_key="fake-device-key")
+        with self.assertRaisesRegex(GowaError, "red privada") as error:
+            client.check_device()
+        self.assertNotIn("private", str(error.exception))
+        req, = requests
+        self.assertEqual(req.headers["Authorization"], "Bearer fake-device-key")
+
+    def test_status_requires_gowa_success_without_redirects(self):
+        for response in [
+            httpx.Response(200, html="private"),
+            httpx.Response(200, json={"code": "private", "results": STATUS}),
+            httpx.Response(302, headers={"Location": "https://private.example"}),
+        ]:
+            client, requests = self.adapter(response)
+            with self.assertRaisesRegex(GowaError, "GOWA_URL") as error:
+                client.check_device()
+            self.assertNotIn("private", str(error.exception))
+            self.assertEqual(len(requests), 1)
 
     def test_exact_chat_and_date_without_media_groups_or_other_contacts(self):
         mixed = [TEXT, TEXT | {"id": "sent", "is_from_me": True, "sender_jid": "self",

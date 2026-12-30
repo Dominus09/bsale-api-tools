@@ -28,6 +28,81 @@ class LunaTests(unittest.TestCase):
         self.post = patcher.start()
         self.addCleanup(patcher.stop)
         self.post.return_value = httpx.Response(200, json=completed())
+        self.get = self.enterContext(patch.object(luna.httpx, "get"))
+
+    def test_check_model_only_reads_metadata(self):
+        self.get.return_value = httpx.Response(200, json={"object": "model", "id": "gpt-6-luna"})
+        self.assertIsNone(luna.check_model(" test-key "))
+        self.get.assert_called_once_with(
+            "https://api.openai.com/v1/models/gpt-6-luna",
+            headers={"Authorization": "Bearer test-key"},
+            timeout=6.0, follow_redirects=False, trust_env=False,
+        )
+        self.post.assert_not_called()
+
+    def test_check_model_rejects_bad_key_before_network(self):
+        for key in ("", "  ", None, "test-key\nfoo", "test-key💬"):
+            with self.assertRaises(luna.LunaError) as error:
+                luna.check_model(key)
+            self.assertNotIn("test-key", str(error.exception))
+        self.get.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_check_model_fails_closed_without_leaking_or_retrying(self):
+        for fault in [
+            httpx.ReadTimeout("test-key"), httpx.Response(200, text="test-key"),
+            httpx.Response(302, headers={"Location": "https://example.com/test-key"}),
+            httpx.Response(200, json=[]), httpx.Response(200, json={"id": luna.MODEL}),
+            httpx.Response(200, json={"object": "model", "id": "test-key"}),
+            httpx.Response(200, json={"object": "response", "id": luna.MODEL}),
+            httpx.Response(200, json={"object": "model", "id": luna.MODEL, "error": "test-key"}),
+        ]:
+            self.get.reset_mock()
+            self.get.side_effect = [fault]
+            with self.assertRaises(luna.LunaError) as error:
+                luna.check_model("test-key")
+            self.assertNotIn("test-key", str(error.exception))
+            self.get.assert_called_once()
+        self.post.assert_not_called()
+
+    def test_metadata_and_generation_report_distinct_permissions(self):
+        denied = httpx.Response(403, text="test-key")
+        self.get.return_value = self.post.return_value = denied
+        with self.assertRaises(luna.LunaError) as metadata:
+            luna.check_model("test-key")
+        self.assertIn("lectura de modelos", str(metadata.exception))
+        self.assertIn("no verifica", str(metadata.exception))
+        with self.assertRaises(luna.LunaError) as generation:
+            luna.generate("test-key", "", [LAST])
+        self.assertIn("generar respuestas", str(generation.exception))
+        self.assertNotIn("lectura de modelos", str(generation.exception))
+        for error in (metadata, generation):
+            self.assertNotIn("test-key", str(error.exception))
+        self.get.assert_called_once()
+        self.post.assert_called_once()
+
+    def test_http_faults_give_only_safe_actions(self):
+        for status, fields, hint in [
+            (401, {}, "clave"), (404, {}, "acceso"), (503, {}, "estado del servicio"),
+            (429, {"code": "insufficient_quota"}, "límite de gasto"),
+            (429, {"type": "insufficient_quota"}, "saldo"),
+            (429, {"code": "organization_usage_limit_exceeded"}, "mensual"),
+            (429, {"code": "rate_limit_exceeded"}, "frecuencia"),
+            (429, {"type": "rate_limit_error", "code": "slow_down"}, "frecuencia"),
+            (429, {"code": "test-key"}, "límites de solicitudes"),
+        ]:
+            with self.subTest(status=status, fields=fields):
+                fault = httpx.Response(status, json={"error": {"message": "test-key", **fields}})
+                self.get.return_value = self.post.return_value = fault
+                self.get.reset_mock()
+                self.post.reset_mock()
+                for call, args in [(luna.check_model, ()), (luna.generate, ("", [LAST]))]:
+                    with self.assertRaises(luna.LunaError) as error:
+                        call("test-key", *args)
+                    self.assertIn(hint, str(error.exception))
+                    self.assertNotIn("test-key", str(error.exception))
+                self.get.assert_called_once()
+                self.post.assert_called_once()
 
     def test_one_scoped_call_bounded_and_metered(self):
         history = [{"body": "fuera", "outgoing": 1}] * 10

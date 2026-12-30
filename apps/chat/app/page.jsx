@@ -134,7 +134,8 @@ export default function ChatPage() {
   return <div className={'shell'+(inside?' inside':'')+(details?' expanded':'')}>
     <header>
       <Brand/><span className="route">Televentas · Melinka</span>
-      <div className={'status'+(data.preview||health!=='GOWA conectado'?' checking':'')}><i/>{health}</div>
+      <button className={'status'+(data.preview||health!=='GOWA conectado'?' checking':'')}
+        title="Ver conexiones" onClick={()=>open('settings')}><i/>{health}</button>
       <ThemeButton/>
       <IconButton label="Asistente y consumo" onClick={()=>open('settings')}><Settings2 size={19}/></IconButton>
       <div className="account"><Avatar name={data.username} sm/><b>{data.username}</b></div>
@@ -150,6 +151,6 @@ export default function ChatPage() {
     {panel==='compose' && <Modal title="Nueva conversación" description="Elige un contacto autorizado para la prueba." close={close}>
       <ContactList full contacts={data.contacts} choose={select}/>
     </Modal>}
-    {panel==='settings' && <Settings data={data} close={close} run={run} busy={busy} error={error}/>}
+    {panel==='settings' && <Settings data={data} phone={c.phone} close={close} run={run} busy={busy} error={error}/>}
   </div>;
 }

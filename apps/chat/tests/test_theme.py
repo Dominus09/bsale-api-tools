@@ -93,6 +93,9 @@ class ThemeTests(unittest.TestCase):
             expect(html).to_have_attribute("data-theme", theme)
             button("Asistente y consumo").click()
             expect(page.get_by_role("dialog")).to_be_visible()
+            button("Verificar conexiones").click()
+            expect(page.get_by_text("GOWA permite leer este chat.", exact=True)).to_be_visible()
+            expect(page.get_by_text("Falta configurar la clave de OpenAI.", exact=True)).to_be_visible()
             colors = palette(".inbox"), palette("dialog")
             button("Cerrar").click()
             return colors

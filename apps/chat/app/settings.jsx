@@ -1,6 +1,6 @@
 import {useState} from 'react';
-import { Settings2, Sparkles } from 'lucide-react';
-import {money,Modal,Busy} from './shared';
+import { Settings2, Sparkles, Activity, CircleCheck, CircleAlert } from 'lucide-react';
+import {money,Modal,Busy,timeOf} from './shared';
 
 export function Usage({data,open}) {
   const {usage:u,settings:s} = data;
@@ -11,11 +11,35 @@ export function Usage({data,open}) {
     <small>{s.budget?money(u.spent):'IA apagada'}</small></span>
   </button>;
 }
-export function Settings({data,close,run,busy,error}) {
+function Connections({phone,run,busy,error}){
+  const [report,setReport]=useState(null);
+  const checking=busy==='connections';
+  function check(){
+    setReport(null);
+    run('connections',{phone},setReport);
+  }
+  return <section className="checks">
+    <button type="button" className="outline wide" disabled={!!busy} onClick={check}>
+      {checking?<Busy/>:<Activity size={16}/>}{checking?'Verificando…':'Verificar conexiones'}
+    </button>
+    <div aria-live="polite">
+      {error && <p className="alert">{error}</p>}
+      {report && [['device','Dispositivo GOWA'],['chat','Lectura del chat'],['openai','OpenAI']].map(([id,label])=>
+        <div key={id} className="check-result">
+          {report[id].ok?<CircleCheck size={16} aria-label="Correcto"/>:<CircleAlert size={16} aria-label="Revisar" className="warning"/>}
+          <div><strong>{label}</strong><p>{report[id].detail}</p></div>
+        </div>)}
+    </div>
+    <small>{report?'Revisión de las '+timeOf(report.checked_at)+'. Para probar la generación, pide un borrador en Copiloto.':
+      'Comprueba WhatsApp y el acceso al modelo sin enviar mensajes ni generar respuestas.'}</small>
+  </section>;
+}
+export function Settings({data,phone,close,run,busy,error}) {
   const {settings,usage:u} = data;
   const [prompt,setPrompt]=useState(settings.prompt);
   const [cents,setCents]=useState(settings.budget/10000);
   return <Modal title="Asistente y consumo" close={close}>
+    {!data.preview && <Connections phone={phone} run={run} busy={busy} error={error}/>}
     <form onSubmit={e=>{e.preventDefault(); run('settings',{prompt:prompt.trim(),cents:Number(cents)},close)}}>
       <div className="box">
         <div className="row"><strong>{data.model}</strong><small>{data.preview?'Simulación':data.ai_configured?'Clave configurada':'Sin clave de OpenAI'}</small></div>
@@ -32,7 +56,7 @@ export function Settings({data,close,run,busy,error}) {
         <textarea required maxLength={1500} value={prompt} rows={5} onChange={e=>setPrompt(e.target.value)}/>
       </label>
       <small>Se usan hasta seis mensajes por consulta. Las notas internas se quedan en la bandeja.</small>
-      {error && <p className="alert">{error}</p>}
+      {data.preview && error && <p className="alert">{error}</p>}
       <button className="primary" disabled={busy || !prompt.trim()}>{busy?<Busy/>:null}Guardar cambios</button>
     </form>
   </Modal>

@@ -1,4 +1,4 @@
-"""Single, metered text completion for an already authorized conversation."""
+"""Read-only model diagnostics and single, metered text completions."""
 
 import re
 
@@ -41,6 +41,64 @@ RESERVE_USD_MICRO = 4000
 
 class LunaError(Exception):
     """Sanitized error suitable for the inbox. Keep uncertain attempts reserved."""
+
+
+def _headers(key: str) -> dict:
+    if not isinstance(key, str) or not key.strip():
+        raise LunaError("Falta configurar la clave de OpenAI.")
+    if not re.fullmatch(r"[!-~]+", key.strip()):
+        raise LunaError("Revisa el formato de la clave de OpenAI.")
+    return {"Authorization": "Bearer " + key.strip()}
+
+
+def _ensure_success(response: httpx.Response, *, checking=False) -> None:
+    """Only fixed local text is safe to display or persist in the inbox."""
+    status = response.status_code
+    if status == 200:
+        return
+    if status == 401:
+        raise LunaError("OpenAI 401. Revisa la clave configurada en Coolify y su proyecto de OpenAI.")
+    if status == 403:
+        if checking:
+            raise LunaError("OpenAI 403. Revisa el permiso de lectura de modelos. "
+                            "Esta prueba no verifica el permiso para generar respuestas.")
+        raise LunaError("OpenAI 403. Revisa los permisos del proyecto para generar respuestas con Luna.")
+    if status == 404:
+        raise LunaError("OpenAI 404. Revisa si el proyecto tiene acceso a GPT-6 Luna.")
+    if status == 429:
+        try:
+            error = response.json().get("error")
+            reasons = (error.get("type"), error.get("code"))
+        except (AttributeError, ValueError, RecursionError):
+            reasons = ()
+        if "insufficient_quota" in reasons:
+            raise LunaError("OpenAI 429. Revisa el saldo y el límite de gasto de la cuenta.")
+        if "organization_usage_limit_exceeded" in reasons:
+            raise LunaError("OpenAI 429. Revisa el límite de uso mensual de la organización.")
+        if any(r in ("rate_limit_exceeded", "rate_limit_error", "slow_down") for r in reasons):
+            raise LunaError("OpenAI 429. Espera antes de hacer más solicitudes y reduce la frecuencia.")
+        raise LunaError("OpenAI 429. Revisa el saldo y los límites de solicitudes de la cuenta.")
+    if 500 <= status < 600:
+        raise LunaError("OpenAI no está disponible por ahora. Revisa el estado del servicio.")
+    raise LunaError("OpenAI no confirmó la solicitud. Revisa la integración.")
+
+
+def check_model(key: str) -> None:
+    """Read catalog metadata only. This does not check quota or generation access."""
+    try:
+        response = httpx.get(
+            f"https://api.openai.com/v1/models/{MODEL}", headers=_headers(key),
+            timeout=6.0, follow_redirects=False, trust_env=False,
+        )
+        _ensure_success(response, checking=True)
+        data = response.json()
+    except httpx.HTTPError:
+        raise LunaError("No se pudo consultar OpenAI. Revisa la conexión del servidor.") from None
+    except (ValueError, RecursionError):
+        raise LunaError("Respuesta de OpenAI inválida. Revisa la conexión del servidor.") from None
+    if (not isinstance(data, dict) or data.get("object") != "model"
+            or data.get("id") != MODEL or data.get("error")):
+        raise LunaError("OpenAI no confirmó GPT-6 Luna. Revisa el acceso del proyecto al modelo.")
 
 
 def _context(history: list[dict]) -> list[dict]:
@@ -113,8 +171,7 @@ def _parse(data: dict) -> dict:
 
 def generate(key: str, prompt: str, history: list[dict]) -> dict:
     """Use one Responses call, no tools, retries, redirects or server-side threads."""
-    if not key or not key.strip():
-        raise LunaError("Falta configurar la clave de OpenAI.")
+    headers = _headers(key)
     if len(prompt) > MAX_PROMPT:
         raise LunaError("Las instrucciones exceden el largo permitido.")
     try:
@@ -127,13 +184,12 @@ def generate(key: str, prompt: str, history: list[dict]) -> dict:
             "prompt_cache_options": {"mode": "explicit"},
         }
         response = httpx.post(
-            URL, headers={"Authorization": "Bearer " + key.strip()}, json=payload,
+            URL, headers=headers, json=payload,
             timeout=httpx.Timeout(25, connect=5), follow_redirects=False, trust_env=False,
         )
-        if response.status_code != 200:
-            raise LunaError(f"OpenAI devolvió HTTP {response.status_code}. Revisa la integración.")
+        _ensure_success(response)
         return _parse(response.json())
     except httpx.HTTPError:
         raise LunaError("No se pudo confirmar la respuesta de OpenAI.") from None
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise LunaError("No se pudo validar la respuesta o el consumo de OpenAI.") from None

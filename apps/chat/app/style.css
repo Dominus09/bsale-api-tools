@@ -59,6 +59,14 @@ header{display:flex;align-items:center;gap:10px;padding:0 24px;height:71px;flex:
 .route{font-weight:520;color:var(--muted);border-left:1px solid var(--line);padding:2px 0 2px 19px;margin-left:5px;font-size:13px}
 .status{margin-left:auto;margin-right:6px;color:var(--ok);font-size:12px;font-weight:570;gap:8px;white-space:nowrap}
 .status i{height:7px;width:7px;border-radius:100%;background:#25ad7c;box-shadow:0 0 0 3px var(--ok-bg)}
+button.status{text-align:left;padding:7px 0}
+button.status:hover{text-decoration:underline;text-underline-offset:3px}
+.checks{display:grid;gap:5px}
+.checks .outline svg{color:var(--wine)}
+.check-result{display:flex;align-items:flex-start;gap:9px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}
+.check-result svg{color:var(--ok)}
+.check-result svg.warning{color:var(--warn)}
+.check-result p{font-size:13px;overflow-wrap:anywhere;margin-top:2px}
 .status.checking{color:var(--warn)}
 .status.checking i{background:#d69936;box-shadow:0 0 0 3px var(--warn-bg)}
 .account{border-left:1px solid var(--line);padding-left:22px;gap:9px;font-size:13px}

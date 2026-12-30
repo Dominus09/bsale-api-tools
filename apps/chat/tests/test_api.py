@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from db import Database
-from gowa import Gowa
+from gowa import Gowa, GowaError
 import luna
 import main
 import service
@@ -83,13 +83,49 @@ class ApiTests(unittest.TestCase):
 
     def test_api_private_even_before_validation(self):
         self.assertEqual(self.client.get("/api/state").status_code, 401)
-        for route in ("settings", "send", "suggest", "contact"):
+        for route in ("settings", "send", "suggest", "contact", "connections"):
             self.assertEqual(self.client.post("/api/" + route, json={}).status_code, 401)
         self.login()
         result = self.client.post("/api/contact", json={"phone": PHONE, "mode": "auto"},
                                   headers={"Origin": "https://other.example.test"})
         self.assertEqual(result.status_code, 403)
         self.assertEqual(self.state()["contacts"][0]["mode"], "manual")
+        self.gateway.send.assert_not_called()
+        self.model.assert_not_called()
+
+    def test_connections_read_only_for_allowed_contact(self):
+        self.login()
+        before = self.state()
+        self.gateway.messages.return_value = [{"body": "texto reservado"}]
+        with patch.object(luna, "check_model") as catalog:
+            denied = self.client.post("/api/connections", json={"phone": "56900000002"})
+            self.assertEqual(denied.status_code, 409)
+            self.gateway.check_device.assert_not_called()
+            self.gateway.messages.assert_not_called()
+            catalog.assert_not_called()
+            report = self.post("connections", phone=PHONE)
+            catalog.assert_called_once_with("fake-key")
+        self.gateway.check_device.assert_called_once_with()
+        self.gateway.messages.assert_called_once_with(PHONE, self.now.return_value)
+        for key in ("device", "chat", "openai"):
+            self.assertTrue(report[key]["ok"])
+        self.assertNotIn("fake-key", str(report))
+        self.assertNotIn("texto reservado", str(report))
+        self.assertEqual(self.state(), before)
+        self.gateway.send.assert_not_called()
+        self.model.assert_not_called()
+
+    def test_connections_isolate_errors(self):
+        self.login()
+        self.gateway.check_device.side_effect = GowaError("GOWA HTTP 404. Dispositivo no encontrado.")
+        self.gateway.messages.side_effect = RuntimeError("secreto interno")
+        with patch.object(luna, "check_model"):
+            report = self.post("connections", phone=PHONE)
+        self.assertFalse(report["device"]["ok"])
+        self.assertIn("404", report["device"]["detail"])
+        self.assertFalse(report["chat"]["ok"])
+        self.assertNotIn("secreto interno", str(report))
+        self.assertTrue(report["openai"]["ok"])
         self.gateway.send.assert_not_called()
         self.model.assert_not_called()
 

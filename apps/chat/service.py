@@ -55,6 +55,7 @@ class Chat:
         self.alert = {}
         self.stop = threading.Event()
         self.outbox_lock = threading.RLock()
+        self.check_lock = threading.Lock()
         self.started = now()
         with db.tx():
             db.run('INSERT INTO qc_settings VALUES (1,?,?) ON CONFLICT DO NOTHING', luna.DEFAULT_PROMPT, 100000)
@@ -68,6 +69,33 @@ class Chat:
     def guard(self, phone):
         if phone not in self.contacts:
             raise Conflict('Este número no está autorizado en el piloto.')
+
+    def check_connections(self, phone):
+        """Operator-initiated checks only. Never run ingest, change modes or send."""
+        self.guard(phone)
+        if not self.check_lock.acquire(blocking=False):
+            raise Conflict('Ya hay una comprobación en curso.')
+        try:
+            def probe(check, success):
+                try:
+                    check()
+                    return dict(ok=True, detail=success)
+                except (GowaError, luna.LunaError) as exc:
+                    return dict(ok=False, detail=str(exc))
+                except Exception as exc:
+                    LOG.error('Error de diagnóstico (%s)', type(exc).__name__)
+                    return dict(ok=False, detail='No se pudo verificar esta conexión.')
+
+            # Query the same route as the worker from the current instant. Do not
+            # store, echo or mark any returned records as seen.
+            return dict(
+                device=probe(self.gowa.check_device, 'Sesión de WhatsApp vinculada y conectada.'),
+                chat=probe(lambda: self.gowa.messages(phone, now()), 'GOWA permite leer este chat.'),
+                openai=probe(lambda: luna.check_model(self.key), 'La clave permite consultar GPT-6 Luna.'),
+                checked_at=now(),
+            )
+        finally:
+            self.check_lock.release()
 
     def contact(self, phone):
         self.guard(phone)

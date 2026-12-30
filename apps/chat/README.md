@@ -43,7 +43,7 @@ En **Environment Variables** agrega los valores solo para ejecución (*Runtime*)
 
 ## 3. Probar y controlar el consumo
 
-1. Pulsa **Deploy**, comprueba que `/health` devuelva `200` e inicia sesión por HTTPS.
+1. Pulsa **Deploy**, comprueba que `/health` devuelva `200` e inicia sesión por HTTPS. Abre **Asistente y consumo → Verificar conexiones**. La revisión comprueba el dispositivo, lee el chat autorizado y consulta los datos del modelo sin generar respuestas. Si GOWA indica que no encuentra el dispositivo, revisa que el valor de `GOWA_DEVICE_ID` conserve los espacios y no incluya comillas literales ni `%20`.
 2. En **Manual**, inicia una conversación con el contacto autorizado. Desde ese celular responde `!prueba ¿Cuándo despachan a Melinka?`. Espera unos segundos y revisa que aparezca en la bandeja.
 3. Para probar IA, configura la clave, vuelve a desplegar y elige **Copiloto**. Pide un borrador y revísalo antes de enviarlo. **Automático** puede enviar respuestas reales a mensajes nuevos de prueba. Al reiniciar, los chats automáticos vuelven a Manual.
 

@@ -144,6 +144,10 @@ def create_app(chat=None, worker=True):
     def state():
         return {**chat.snapshot(), "username": username}
 
+    @app.post("/api/connections")
+    def connections(data: Target):
+        return chat.check_connections(data.phone)
+
     @app.post("/api/contact")
     def contact(data: Contact):
         changes = data.model_dump(exclude={"phone"}, exclude_unset=True, exclude_none=True)

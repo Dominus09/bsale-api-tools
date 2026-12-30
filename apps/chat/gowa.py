@@ -20,6 +20,29 @@ class GowaError(Exception):
         super().__init__(message)
 
 
+def _read_error(response: httpx.Response, *, device_status: bool) -> GowaError:
+    """Only interpret known codes. GOWA may echo the selected device in errors."""
+    status = response.status_code
+    hint = {
+        401: "Revisa las credenciales de GOWA.",
+        403: "Verifica el permiso de lectura para el dispositivo en GOWA.",
+        409: "Revisa la sesión de WhatsApp en Devices de GOWA.",
+        429: "Espera un momento antes de volver a comprobar la conexión.",
+    }.get(status, "Revisa GOWA_URL y el estado del servicio.")
+    if status == 404:
+        try:
+            data = response.json()
+        except (ValueError, RecursionError):
+            hint = "Respuesta sin JSON. Revisa GOWA_URL y el puerto interno de GOWA."
+        else:
+            code = data.get("code") if isinstance(data, dict) else None
+            if code == "DEVICE_NOT_FOUND" or (device_status and code == "NOT_FOUND"):
+                hint = "Dispositivo no encontrado. Copia el ID exacto de Devices en GOWA_DEVICE_ID."
+            else:
+                hint = "Revisa GOWA_URL y la ruta de la API de GOWA."
+    return GowaError(f"GOWA HTTP {status}. {hint}", status)
+
+
 def _private_host(host: str) -> bool:
     try:
         address = ipaddress.ip_address(host)
@@ -81,6 +104,7 @@ class Gowa:
     def __init__(self, base_url: str, device: str, auth: str, device_key: str = ""):
         if not device.strip() or any(ord(c) < 32 or ord(c) == 127 for c in device):
             raise GowaError("Falta configurar el dispositivo GOWA.")
+        self._device = device
         headers = {"X-Device-Id": quote(device, safe=" "), "Accept": "application/json"}
         basic = None
         if device_key:
@@ -103,22 +127,54 @@ class Gowa:
     def close(self) -> None:
         self._client.close()
 
+    def _validate_device(self) -> None:
+        # Surface configuration mistakes in the inbox, never guess a different ID.
+        device = self._device
+        if device.startswith(('"', "'", "“", "‘")) or device.endswith(('"', "'", "”", "’")):
+            raise GowaError("Quita las comillas de GOWA_DEVICE_ID en Coolify.")
+        if "%20" in device:
+            raise GowaError("En GOWA_DEVICE_ID usa espacios normales en lugar de %20.")
+        if device in (".", "..") or device != device.strip():
+            raise GowaError("Copia el ID exacto de Devices en GOWA_DEVICE_ID.")
+
     def _request(self, method: str, path: str, **kwargs) -> dict:
+        if method == "GET":
+            self._validate_device()
         try:
             response = self._client.request(method, path, **kwargs)
-        except httpx.RequestError:
+        except (httpx.RequestError, httpx.InvalidURL):
+            if method == "GET":
+                raise GowaError("No se pudo contactar con GOWA. Revisa GOWA_URL y la red privada.") from None
             raise GowaError("No se pudo contactar con GOWA.") from None
         status = response.status_code
         if status != 200:
+            if method == "GET":
+                raise _read_error(response, device_status=path.startswith("/devices/"))
             raise GowaError(f"GOWA HTTP {status}.", status)
+        hint = " Revisa GOWA_URL y la versión de GOWA." if method == "GET" else ""
         try:
             data = response.json()
         except (ValueError, RecursionError):
-            raise GowaError("GOWA no devolvió JSON.", status) from None
+            raise GowaError("GOWA no devolvió JSON." + hint, status) from None
         if (not isinstance(data, dict) or data.get("code") != "SUCCESS"
                 or not isinstance(data.get("results"), dict)):
-            raise GowaError("GOWA no confirmó la operación.", status)
+            raise GowaError("GOWA no confirmó la operación." + hint, status)
         return data["results"]
+
+    def check_device(self) -> None:
+        """Verify one configured device without listing devices or reading chats."""
+        path = f"/devices/{quote(self._device, safe='')}/status"
+        result = self._request("GET", path, timeout=6.0)
+        if result.get("device_id") != self._device:
+            raise GowaError("El ID devuelto por GOWA no coincide. Revisa GOWA_DEVICE_ID.", 200)
+        connected = result.get("is_connected")
+        logged_in = result.get("is_logged_in")
+        if not isinstance(connected, bool) or not isinstance(logged_in, bool):
+            raise GowaError("Estado de dispositivo inválido. Revisa la versión de GOWA.", 200)
+        if not logged_in:
+            raise GowaError("WhatsApp sin sesión activa. Revisa el vínculo en Devices de GOWA.", 200)
+        if not connected:
+            raise GowaError("WhatsApp desconectado. Revisa la conexión en Devices de GOWA.", 200)
 
     def messages(self, phone: str, since: int) -> list[dict]:
         """Read the newest 100 rows from a single direct chat, oldest first."""
