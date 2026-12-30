@@ -1,11 +1,13 @@
 """Restricted, read-only Melinka snapshot. No seller identity or public fallback."""
 
 import hmac
+import json
 import os
 import re
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from backend.db import get_connection
 from backend.utils.sale_quantity import build_commercial_rules
@@ -67,6 +69,63 @@ LEFT JOIN bsale_raw.stocks st
 ORDER BY a.id
 """
 
+# Match only the latest seller-confirmed primary WhatsApp number. Neither
+# rutero.phone nor alternate is proof of verification (see sales_contacts).
+# The subquery returns IDs only, and runs only for a verified customer.
+CUSTOMER_SQL = """
+WITH candidate AS (
+    SELECT min(r.bsale_id) AS id
+    FROM bsale.rutero r
+    WHERE r.company_id = 3 AND r.activo IS TRUE AND upper(trim(replace(r.rut_clean, '.', ''))) = %s
+    HAVING count(*) = 1
+       AND bool_and(lower(trim(COALESCE(NULLIF(BTRIM(r.city), ''), r.municipality))) = 'melinka')
+), verified AS (
+    SELECT c.id
+    FROM candidate c
+    CROSS JOIN LATERAL (
+        SELECT x.after_data, x.overrides FROM sales.contact_edits x
+        WHERE x.company_id = 3 AND x.client_id = c.id
+        ORDER BY x.version DESC LIMIT 1
+    ) e
+    WHERE e.after_data->'verified' = 'true'::jsonb
+      AND e.after_data->>'whatsapp' = 'phone' AND e.overrides->>'whatsapp' = 'phone'
+      AND e.after_data->>'phone' = %s AND e.overrides->>'phone' = e.after_data->>'phone'
+)
+SELECT ARRAY(
+    WITH lines AS (
+        SELECT d.emission_date AS sold, d.document_type_id AS kind, l.variant_id,
+               l.quantity, d.details_complete, d.details_count,
+               count(l.document_id) OVER (PARTITION BY d.bsale_id) AS line_count,
+               n.price_adjustment OR n.edit_texts AS correction
+        FROM bsale_raw.documents d
+        LEFT JOIN bsale_raw.document_details l
+               ON l.company_id = d.company_id AND l.document_id = d.bsale_id
+              AND l.document_version_hash = d.version_hash
+        LEFT JOIN bsale_raw.sales_nc_flags n
+               ON d.document_type_id = 9 AND n.company_id = 3 AND n.office_id = 1
+              AND n.document_id = d.bsale_id AND n.version_hash = d.version_hash
+        WHERE d.company_id = 3 AND d.office_id = 1 AND d.client_id = v.id
+          AND d.state = 0 AND d.missing_since IS NULL AND d.document_type_id IN (1, 6, 9)
+          AND d.emission_date >= (now() AT TIME ZONE 'America/Santiago')::date - 180
+          AND d.emission_date < (now() AT TIME ZONE 'America/Santiago')::date
+    )
+    SELECT variant_id FROM lines
+    WHERE NOT (kind = 9 AND correction IS TRUE)
+      AND details_complete IS TRUE AND details_count = line_count AND variant_id > 0
+      AND NOT EXISTS (
+          SELECT 1 FROM lines WHERE kind = 9 AND correction IS NOT TRUE
+          AND (correction IS NULL OR details_complete IS NOT TRUE
+               OR details_count IS DISTINCT FROM line_count OR variant_id IS NULL OR quantity IS NULL)
+      )
+    GROUP BY variant_id
+    HAVING sum(CASE WHEN kind = 9 THEN -abs(quantity) ELSE quantity END) > 0
+       AND count(DISTINCT sold) FILTER (WHERE kind <> 9 AND quantity > 0) >= 2
+    ORDER BY count(DISTINCT sold) FILTER (WHERE kind <> 9 AND quantity > 0) DESC,
+             max(sold) FILTER (WHERE kind <> 9 AND quantity > 0) DESC, variant_id
+    LIMIT 3
+) AS variants FROM verified v
+"""
+
 
 def _fresh(value, stamp, checked, max_age):
     if value is None or stamp is None or not 0 <= checked - stamp <= max_age:
@@ -98,19 +157,26 @@ def _item(row):
     }
 
 
-def _snapshot():
+def _read(sql, params=None):
     conn = get_connection()
     try:
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '8s'")
-            cur.execute(CATALOG_SQL)
-            rows = cur.fetchall()
+            if params is None:
+                cur.execute(sql)
+            else:
+                cur.execute(sql, params)
+            return cur.fetchall()
     finally:
         try:
             conn.rollback()
         finally:
             conn.close()
+
+
+def _snapshot():
+    rows = _read(CATALOG_SQL)
     if not rows:
         raise ValueError("Catálogo inactivo")
     return {
@@ -120,8 +186,7 @@ def _snapshot():
     }
 
 
-@router.get("/chat/melinka/catalog", include_in_schema=False)
-def catalog(request: Request, response: Response):
+def _authorize(request: Request, response: Response):
     token = os.getenv("CHAT_ERP_TOKEN", "")
     keys = request.headers.getlist("X-Quillotana-Chat-Key")
     if (not re.fullmatch(r"[!-~]{32,}", token) or len(keys) != 1 or
@@ -130,7 +195,61 @@ def catalog(request: Request, response: Response):
     if request.scope.get("query_string"):
         raise HTTPException(400, "Esta consulta no admite parámetros.", headers=HEADERS)
     response.headers.update(HEADERS)
+
+
+@router.get("/chat/melinka/catalog", include_in_schema=False)
+def catalog(request: Request, response: Response):
+    _authorize(request, response)
     try:
         return _snapshot()
     except Exception:
         raise HTTPException(503, "Catálogo de Melinka no disponible.", headers=HEADERS) from None
+
+
+def _valid_rut(rut):
+    if not isinstance(rut, str) or not re.fullmatch(r"[1-9][0-9]{0,7}-[0-9K]", rut):
+        return False
+    total = sum(int(d) * (2 + i % 6) for i, d in enumerate(reversed(rut[:-2])))
+    return rut[-1] == "0123456789K"[-total % 11]
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Campo duplicado")
+    return fields
+
+
+@router.post("/chat/melinka/customer", include_in_schema=False)
+async def customer(request: Request, response: Response):
+    _authorize(request, response)
+    unknown = {"verified": False, "variants": []}
+    # Authenticate before parsing. Avoid echoing sensitive input in a FastAPI 422.
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        return unknown
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 512:
+            return unknown
+        raw.extend(chunk)
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+    except ValueError:
+        return unknown
+    if not isinstance(data, dict) or data.keys() != {"rut", "phone"}:
+        return unknown
+    rut, phone = data["rut"], data["phone"]
+    if not _valid_rut(rut) or not isinstance(phone, str) or not re.fullmatch(r"569[0-9]{8}", phone):
+        return unknown
+    try:
+        rows = await run_in_threadpool(_read, CUSTOMER_SQL, (rut, phone[2:]))
+        if len(rows) != 1:
+            return unknown
+        variants, = rows[0]
+        if (not isinstance(variants, list) or len(variants) > 3 or
+                any(type(v) is not int or v <= 0 for v in variants)):
+            return unknown
+        return {"verified": True, "variants": variants}
+    except Exception:
+        response.status_code = 503
+        return unknown

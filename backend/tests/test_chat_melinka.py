@@ -7,11 +7,15 @@ from unittest.mock import call, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg2.errors import InsufficientPrivilege
 
 from backend.routers import chat_melinka as channel
 
 
 PATH = "/api/chat/melinka/catalog"
+CUSTOMER = "/api/chat/melinka/customer"
+CONTACT = {"rut": "12345678-5", "phone": "56900000000"}
+UNKNOWN = {"verified": False, "variants": []}
 KEY = "test-only-not-a-real-credential-" + "x" * 16
 HEADER = "X-Quillotana-Chat-Key"
 NOW = Decimal("1800000000.50")
@@ -42,6 +46,78 @@ class ChatMelinkaTests(unittest.TestCase):
 
     def get(self, path=PATH):
         return self.http.get(path, headers={HEADER: KEY})
+
+    def customer(self, **changes):
+        return self.http.post(CUSTOMER, json={**CONTACT, **changes}, headers={HEADER: KEY})
+
+    def test_customer_requires_private_post_before_reading_or_accessing_data(self):
+        for headers in ({}, {HEADER: "wrong"}, [(HEADER, KEY), (HEADER, KEY)]):
+            denied = self.http.post(CUSTOMER, content=b"{", headers=headers)
+            self.assertEqual(denied.status_code, 403)
+            self.assertIn("no-store", denied.headers["cache-control"])
+        self.assertEqual(self.get(CUSTOMER).status_code, 405)
+        self.assertEqual(self.http.post(CUSTOMER + "?office_id=2", json=CONTACT,
+                                        headers={HEADER: KEY}).status_code, 400)
+        self.assertNotIn(CUSTOMER, self.http.get("/openapi.json").json()["paths"])
+        self.connect.assert_not_called()
+
+    def test_customer_rejects_invalid_rut_check_digits_phone_and_extra_fields(self):
+        for rut in ("12345678-6", "6-k", "123456785", "12.345.678-5", "01-9", "0-0",
+                    "123456789-0", "1-9\n", True, None, 123456785, {}):
+            self.assertEqual(self.customer(rut=rut).json(), UNKNOWN)
+        for phone in ("+56900000000", "900000000", "5690000000", "569000000000",
+                      "56200000000", "56900000000\n", None, 56900000000, []):
+            self.assertEqual(self.customer(phone=phone).json(), UNKNOWN)
+        self.assertEqual(self.customer(office_id=2).json(), UNKNOWN)
+        self.connect.assert_not_called()
+
+    def test_customer_malformed_or_duplicate_input_is_never_echoed(self):
+        for body in (b"[", b"[]", b"{}", b"\xff", b'{"rut":"12345678-5"}',
+                     b'{"rut":"12345678-5","rut":"1-9","phone":"56900000000"}',
+                     b'{"rut":"1-9","phone":"56900000000"}' + b" " * 512):
+            result = self.http.post(CUSTOMER, content=body,
+                                    headers={HEADER: KEY, "content-type": "application/json"})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json(), UNKNOWN)
+            self.assertIn("no-store", result.headers["cache-control"])
+        self.connect.assert_not_called()
+
+    def test_customer_private_read_returns_only_variant_ids(self):
+        self.cursor.fetchall.return_value = [([47, 11, 28],)]
+        result = self.customer()
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("no-store", result.headers["cache-control"])
+        self.assertEqual(result.json(), {"verified": True, "variants": [47, 11, 28]})
+        self.assertEqual(self.cursor.execute.call_args_list, [
+            call("SET TRANSACTION READ ONLY"), call("SET LOCAL statement_timeout = '8s'"),
+            call(channel.CUSTOMER_SQL, (CONTACT["rut"], "900000000")),
+        ])
+        self.conn.commit.assert_not_called()
+        self.conn.rollback.assert_called_once()
+        self.conn.close.assert_called_once()
+
+    def test_customer_unknown_and_no_history_are_distinct(self):
+        self.cursor.fetchall.return_value = []
+        self.assertEqual(self.customer().json(), UNKNOWN)
+        self.cursor.fetchall.return_value = [([],)]
+        for rut in ("1-9", "6-K", "10000013-K"):
+            self.assertEqual(self.customer(rut=rut).json(), {"verified": True, "variants": []})
+
+    def test_customer_ambiguous_or_malformed_result_fails_closed(self):
+        for rows in ([([45],), ([3],)], [([1, 2, 3, 4],)], [(None,)], [([True],)],
+                     [([CONTACT["rut"]],)], [([-1],)], [([0],)]):
+            self.cursor.fetchall.return_value = rows
+            self.assertEqual(self.customer().json(), UNKNOWN)
+
+    def test_customer_db_failure_or_permission_denial_discloses_nothing(self):
+        for error in (InsufficientPrivilege("sales.contact_edits"), RuntimeError(str(CONTACT))):
+            self.cursor.fetchall.side_effect = error
+            result = self.customer()
+            self.assertEqual(result.status_code, 503)
+            self.assertEqual(result.json(), UNKNOWN)
+            self.assertIn("no-store", result.headers["cache-control"])
+        self.assertEqual(self.conn.rollback.call_count, 2)
+        self.assertEqual(self.conn.close.call_count, 2)
 
     def test_denied_before_database_even_if_secret_is_unset_or_invalid(self):
         for headers in ({}, {HEADER: "wrong"}, [(HEADER, KEY), (HEADER, KEY)]):
