@@ -12,6 +12,8 @@ from catalog import Catalog, CatalogError
 
 
 TOKEN = "fixture-only-" + "x" * 32
+RUT = "12345678-5"
+PHONE = "56900000001"
 NOW = 1800000000
 
 
@@ -44,6 +46,70 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(CatalogError):
                 Catalog(key).load()
         self.stream.assert_not_called()
+
+    def test_customer_checks_use_post_body_and_no_cache(self):
+        self.reply(snapshot())
+        before = self.erp.load()
+        self.stream.reset_mock()
+        for verified, ids in ((True, [11, 2, 3]), (True, []), (False, [])):
+            body = {"verified": verified, "variants": ids}
+            self.reply(body)
+            self.assertEqual(self.erp.customer(RUT, PHONE), body)
+        self.assertEqual(self.erp.load(), before)
+        self.assertEqual(self.stream.call_count, 3)
+        for args, kwargs in self.stream.call_args_list:
+            self.assertEqual(args, ("POST", "https://api.quillotana.cl/api/chat/melinka/customer"))
+            self.assertEqual(kwargs["json"], {"rut": RUT, "phone": PHONE})
+            self.assertFalse(kwargs["trust_env"])
+            self.assertFalse(kwargs["follow_redirects"])
+            self.assertEqual(kwargs["headers"]["X-Quillotana-Chat-Key"], TOKEN)
+            self.assertIn("no-store", kwargs["headers"]["Cache-Control"])
+            self.assertNotIn(RUT, repr(kwargs["headers"]))
+            self.assertNotIn(PHONE, repr(kwargs["headers"]))
+            self.assertNotIn("params", kwargs)
+
+    def test_customer_requires_token_and_canonical_input_before_lookup(self):
+        with self.assertRaises(CatalogError):
+            Catalog("").customer(RUT, PHONE)
+        for rut, phone in ((None, PHONE), ("01234567-8", PHONE), ("123456789-1", PHONE),
+                           ("12.345.678-5", PHONE), ("12345678-k", PHONE), (RUT, 1),
+                           (RUT, "+56 9 0000 0001"), (RUT, PHONE + "\n"), (RUT, "")):
+            with self.assertRaises(CatalogError):
+                self.erp.customer(rut, phone)
+        self.stream.assert_not_called()
+
+    def test_customer_rejects_extra_fields_and_malformed_variant_ids(self):
+        invalid = [None, [], {}, {"verified": True}, {"variants": []},
+                   {"verified": True, "variants": [], "rut": RUT},
+                   {"verified": False, "variants": [1]},
+                   {"verified": 1, "variants": []}, {"verified": "false", "variants": []}]
+        invalid += [{"verified": True, "variants": ids}
+                    for ids in (None, {}, 1, [1, 2, 3, 4], [3, 3], [-1], [0], [True],
+                                [None], [{}], ["2"], [2.5], [2**63])]
+        for index, document in enumerate(invalid):
+            self.reply(document)
+            with self.subTest(index=index), self.assertRaises(CatalogError) as failure:
+                self.erp.customer(RUT, PHONE)
+            self.assertNotIn(RUT, str(failure.exception))
+
+    def test_customer_limits_responses_and_never_echoes_private_values(self):
+        self.reply({"verified": True, "variants": [123]})
+        self.erp.customer(RUT, PHONE)
+        sensitive = f"{RUT} {PHONE} {TOKEN}"
+        headers = {"Content-Type": "application/json"}
+        oversized = b'{"verified":true,"variants":[]}' + b" " * 1024
+        duplicate = '{"verified":false,"verified":true,"variants":[]}'
+        responses = [httpx.Response(code, text=sensitive) for code in (200, 301, 403, 404, 500, 503)]
+        responses += [httpx.Response(200, headers=headers, content=oversized),
+                      httpx.Response(200, headers=headers, stream=httpx.ByteStream(oversized)),
+                      httpx.Response(200, headers=headers, content=duplicate)]
+        self.stream.side_effect = [nullcontext(r) for r in responses] + [httpx.ReadTimeout(sensitive)]
+        for index in range(len(responses)+1):
+            with self.subTest(index=index), self.assertRaises(CatalogError) as failure:
+                self.erp.customer(RUT, PHONE)
+            for secret in (TOKEN, PHONE, RUT):
+                self.assertNotIn(secret, str(failure.exception))
+        self.assertEqual(self.stream.call_count, len(responses)+2)
 
     def test_fixed_destination_exact_contract_and_no_mutable_cache_alias(self):
         data = snapshot(items=[item(), item(id=18, sec=50000, step=50000),

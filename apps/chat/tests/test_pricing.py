@@ -2,7 +2,7 @@
 from decimal import localcontext
 import unittest
 
-from pricing import quote
+from pricing import basket, preview, price_label, quote
 
 
 NOW = 1800000000
@@ -11,12 +11,87 @@ ITEM = dict(id=8, name="Cristal Clásica Lata 470 cc SEC 24", type="Cerveza", ba
 
 
 class PricingTests(unittest.TestCase):
+    def test_price_reference_in_units_then_cases(self):
+        self.assertEqual(price_label(dict(ITEM, price="765")), "$765 por unidad · $18.360 por caja")
+        self.assertEqual(price_label(dict(ITEM, price="765", sec=None)), "$765 por unidad")
+        self.assertEqual(price_label(dict(ITEM, price=None)), "")
+        with localcontext() as ctx:
+            ctx.prec = 4
+            self.assertEqual(price_label(ITEM), "$1.235 aprox. por unidad · $29.629 aprox. por caja")
+            self.assertEqual(price_label(dict(ITEM, price="0.25")), "$0,25 por unidad · $6 por caja")
+
+    def test_single_preview_shows_prices_before_quantity_and_holds_total(self):
+        item = dict(ITEM, price="765", price_at=NOW-86400)
+        first = preview([(item, 20, "box")], NOW)
+        final = quote(item, 20, "box", NOW)
+        self.assertTrue(first["available"])
+        for text in (first["body"], final["body"]):
+            self.assertIn("$765 por unidad · $18.360 por caja\n20 cajas de 24 unidades (480 unidades)", text)
+            self.assertIn("con impuestos", text)
+        self.assertNotIn("total", first["body"].lower())
+        self.assertNotIn("$367.200", first["body"])
+        self.assertNotIn("?", first["body"])
+        self.assertIn("Total con impuestos $367.200", final["body"])
+
+    def test_basket_preview_and_confirmation_share_lines_and_round_each_subtotal_once(self):
+        second = dict(ITEM, id=2, name="Agua", price="50.5", sec=None, step=1)
+        selections = [(ITEM, 20, "box"), (second, 3, "unit")]
+        first = preview(selections, NOW)
+        final = basket(selections, NOW)
+        self.assertEqual(first["lines"], final["lines"])
+        self.assertTrue(first["available"])
+        for text in (first["body"], final["body"]):
+            self.assertIn("$1.235 aprox. por unidad · $29.629 aprox. por caja\n20 cajas", text)
+            self.assertIn("2. Agua\n$51 aprox. por unidad\n3 unidades", text)
+            self.assertNotIn("50671", text)
+        self.assertNotIn("total", first["body"].lower())
+        self.assertEqual(first["body"].count("$"), 3)
+        self.assertIn("Subtotal $592.589", final["body"])
+        self.assertIn("Subtotal $152", final["body"])
+        self.assertIn("Total con impuestos $592.741", final["body"])
+        self.assertEqual(final["total"], 592741)
+
+    def test_preview_flags_only_unavailable_lines_without_asking_a_question(self):
+        good = dict(ITEM, id=2, name="Agua", price="765")
+        for changes, reason in [
+            ({"price_at": None}, "confirmar el precio"),
+            ({"price_at": NOW-86401}, "confirmar el precio"),
+            ({"price_at": NOW+1}, "confirmar el precio"),
+            ({"stock": 47}, "No hay stock suficiente"),
+            ({"stock_at": NOW-7201}, "confirmar la disponibilidad"),
+            ({"step": 50}, "múltiplos de 50"),
+            ({"sec": None}, "cuántas unidades"),
+        ]:
+            with self.subTest(changes=changes):
+                selections = [(good, 3, "box"), (ITEM | changes, 2, "box")]
+                first = preview(selections, NOW)
+                final = basket(selections, NOW)
+                self.assertEqual(first["lines"], final["lines"])
+                self.assertFalse(first["available"])
+                self.assertIn(price_label(good), first["body"])
+                self.assertEqual(first["body"].count("$"), 2)
+                self.assertIn(reason, first["body"])
+                self.assertNotIn("?", first["body"])
+                self.assertNotIn("total", first["body"].lower())
+                self.assert_unquoted(final)
+
+    def test_preview_keeps_eight_lines_compact_and_validates_the_same_limits(self):
+        selections = [(dict(ITEM, id=i, name=f"Producto {i} lata 470 cc"), 20, "box")
+                      for i in range(1, 9)]
+        first = preview(selections, NOW)
+        self.assertIn("8. Producto 8", first["body"])
+        self.assertLess(len(first["body"]), 1750)
+        for invalid in ([], [selections[0]] * 2, selections + [(dict(ITEM, id=9), 2, "box")]):
+            with self.assertRaises(ValueError):
+                preview(invalid, NOW)
+
     def test_box_multiply_before_rounding_and_show_source_stock_time(self):
         result = quote(ITEM, 20, "box", NOW)
         self.assertEqual(result, dict(body=result["body"], available=True,
                                       total=592589, units=480, checked_at=NOW))
         text = result["body"]
-        for expected in (ITEM["name"], "20 cajas de 24 unidades", "480 unidades",
+        self.assertNotIn("SEC",text)
+        for expected in ("Cristal Clásica Lata 470 cc", "20 cajas de 24 unidades", "480 unidades",
                          "$29.629", "por caja", "Total con impuestos $592.589",
                          "Bodega Central", "15/01 a las 04:59", "no reserva stock"):
             self.assertIn(expected, text)
@@ -83,7 +158,7 @@ class PricingTests(unittest.TestCase):
                 result = quote(ITEM | changes, 20, "box", NOW)
                 self.assert_unquoted(result)
                 self.assertEqual(result["units"], 480)
-                for expected in (ITEM["name"], "20 cajas", "Bodega Central", phrase):
+                for expected in ("Cristal Clásica Lata 470 cc", "20 cajas", "Bodega Central", phrase):
                     self.assertIn(expected, result["body"])
                 self.assertNotIn("479", result["body"])
 

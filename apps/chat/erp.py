@@ -4,13 +4,14 @@ from decimal import Decimal
 import re
 import unicodedata
 
-import intent
 import pricing
 from catalog import CatalogError
 
-PREFIX = '[Piloto ERP] '
-CLARIFY = ('¿Me indicas un producto por mensaje, con su formato y cantidad? '
+PREFIX = '[Cotizador automático] '
+CLARIFY = ('¿Me indicas el producto, su formato y la cantidad? '
            'Por ejemplo, “2 cajas de Cristal lata 470 cc”.')
+LIST_HELP = ('Para cotizar juntos hasta 8 productos, escribe la cantidad y el formato de cada uno. '
+             'Por ejemplo, “!prueba 2 cajas de Cristal clásica 470 y 1 caja de Cristal Ultra 470”.')
 REPEAT = 'Para revisar la cotización, envíame de nuevo el producto, su formato y la cantidad.'
 _NUMBER = re.compile(r'(?:opci[oó]n\s*|la\s+)?([1-9])(?:[.)])?', re.I)
 _COUNT = re.compile(r'([1-9][0-9]{0,3})\s*(cajas?|cjs?|unidades?|unidad|unid|uds?)', re.I)
@@ -50,7 +51,7 @@ def matches(items, query, *, assisted=False):
         tokens = _tokens(item['name'])
         if assisted and _PACK.search(item['name']) and 'pack' not in words:
             return False
-        if _classic(item):
+        if 'cristal' in tokens and _classic(item):
             tokens += ['clasica','clasico','tradicional']
         category = _tokens(item['type'])
         if assisted and not any(w in tokens and not w.isdigit() and w not in ('lata','botella') for w in words):
@@ -84,68 +85,75 @@ def quote(catalog, variant, quantity, unit):
     item = _item(data, variant)
     # Only the message body is inserted in WhatsApp. The fresh quantity is
     # solely for staff and may differ from the older search result.
-    return {**pricing.quote(item, quantity, unit, data['checked_at']), 'stock':item['stock']}
+    result = pricing.quote(item,quantity,unit,data['checked_at'])
+    return _preview({**result,'stock':item['stock']},[(item,quantity,unit)])
+
+
+def _preview(result,rows):
+    if result['available']:
+        result['preview_body'] = (pricing.preview(rows,result['checked_at'])['body']+
+                                  "\n\n¿Quieres el total final con impuestos o agregamos algo más?")
+    return result
 
 
 def _ref(item):
     return [item['id'], item['name'], item['sec'], item['barcode']]
 
 
-def _one(data, item, quantity, unit):
-    if quantity is None or unit is None:
-        prompt = "¿Cuántas unidades necesitas? Ejemplo: !prueba 2 unidades"
-        if item['sec']:
-            prompt = f"¿Cuántas cajas necesitas? Cada caja trae {item['sec']} unidades. Ejemplo: !prueba 2 cajas"
-        status = ('Disponibilidad por confirmar.' if item['stock'] is None else
-                  'Hay stock en Bodega Central.' if item['stock']>=item['step'] else
-                  'Sin stock suficiente en Bodega Central.')
-        return Reply(f"{item['name']}\n{status}\n{prompt}",
-                     dict(refs=[_ref(item)], quantity=None, unit=None))
-    if not 1 <= quantity <= 9999:
-        return Reply(CLARIFY)
-    return Reply(pricing.quote(item, quantity, unit, data['checked_at'])['body'])
+def _summary(data, items):
+    rows = [(_item(data, i["variant"]), i["quantity"], i["unit"]) for i in items]
+    result = pricing.basket(rows, data['checked_at'])
+    if len(result['body']) > 1950:
+        raise CatalogError('La cotización es demasiado extensa para un mensaje. Divide la lista en dos.')
+    return _preview(result,rows)
 
 
-def answer(catalog, text, options=None):
-    """Re-validate a selection against its original variant and current ERP values."""
+def basket(catalog, items):
+    """Verify a complete operator selection against one new ERP snapshot."""
+    if not 1 <= len(items) <= 8 or len({r['variant'] for r in items}) != len(items):
+        raise CatalogError('Revisa la lista. Se admiten hasta 8 presentaciones distintas.')
+    return _summary(catalog.load(fresh=True), items)
+
+
+def _choices(rows):
+    labels = [pricing.display_name(row) for row in rows]
+    if len(rows)>6 or len({v.casefold() for v in labels}) != len(rows):
+        return []
+    return [_ref(row) for row in rows]
+
+
+def _choice(refs, text):
     number = _NUMBER.fullmatch(text.strip())
-    count = _COUNT.fullmatch(text.strip())
-    if options and (number or count):
-        refs = options['refs']
-        if len(refs)>1 and number:
-            position = int(number[1])-1
-            if not 0<=position<len(refs):
-                return Reply(REPEAT)
-            amount, unit = options['quantity'], options['unit']
-        elif len(refs)==1 and count:
-            position=0
-            amount=int(count[1])
-            unit='box' if count[2].lower().startswith('c') else 'unit'
-        else:
-            return Reply(REPEAT)
-        expected = refs[position]
-        data = catalog.load(fresh=True)
-        item = _item(data,expected[0])
-        if _ref(item)!=expected:
-            return Reply(REPEAT)
-        return _one(data, item, amount, unit)
-    if number or count:
-        return Reply(REPEAT)
-    order = intent.parse(text)
-    if order is None:
+    if number:
+        pos = int(number[1])-1
+        return pos if 0 <= pos < len(refs) else None
+    # Short variety answers are only valid when unique in this exact menu.
+    answer = _tokens(text.strip())
+    if answer[:1] in (['la'], ['el']):
+        answer = answer[1:]
+    if not answer or len(answer)>5 or not all(w.isalpha() for w in answer):
         return None
-    if not order.query or (order.quantity is not None and order.quantity>9999):
-        return Reply(CLARIFY)
-    data = catalog.load(fresh=True)
+    if answer in (['normal'], ['tradicional']):
+        answer = ['clasica']
+    options = []
+    for pos, ref in enumerate(refs):
+        tokens = _tokens(ref[1])
+        if _classic({'name':ref[1]}):
+            tokens.append('clasica')
+        if all(w in tokens for w in answer):
+            options.append(pos)
+    return options[0] if len(options) == 1 else None
+
+
+def _menu(refs, options, title):
+    labels = []
+    for index, ref in enumerate(refs, 1):
+        name = pricing.display_name(dict(name=ref[1], sec=ref[2]))
+        labels.append(f"{index}. {name}" + (f" · caja de {ref[2]}" if ref[2] else ""))
+    body = title+'\n'+'\n'.join(labels)+'\nResponde con la opción, por ejemplo !prueba 1.'
+    return Reply(body, options) if len(body)<=1800 else Reply(REPEAT, options)
+
+
+def _pending_line(data, order):
     rows = matches(data['items'], order.query, assisted=True)
-    if not rows:
-        return Reply('No pude identificar ese producto con seguridad. ¿Me confirmas marca, formato y cantidad?')
-    if len(rows)==1:
-        return _one(data, rows[0], order.quantity, order.unit)
-    if len(rows)>6 or len({r['name'].casefold() for r in rows})!=len(rows):
-        return Reply('Hay varias presentaciones. ¿Me indicas el producto, la variedad, el tamaño y la cantidad?')
-    labels = [f"{index}. {row['name']}" for index,row in enumerate(rows,1)]
-    body = '¿Qué presentación necesitas?\n'+'\n'.join(labels)+'\nResponde con el número de la opción, por ejemplo !prueba 1.'
-    if len(body)>1500:
-        return Reply(CLARIFY)
-    return Reply(body, dict(refs=[_ref(r) for r in rows],quantity=order.quantity,unit=order.unit))
+    return dict(refs=_choices(rows), quantity=order.quantity, unit=order.unit)

@@ -366,3 +366,15 @@ dialog:has(.quote){width:min(510px,94vw);scrollbar-width:thin;overscroll-behavio
   .quote-amount>div{width:100%}
   .quote-amount input{flex:1}
 }
+
+.takeover{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-block:6px}
+.takeover button{flex:none;min-height:32px;border:1px solid currentColor;border-radius:8px;padding:0 12px;color:inherit;font-size:13px}
+.takeover button:hover:enabled{background:var(--paper)}
+.bubble strong,.suggestion p strong{font-weight:710}
+@media(max-width:760px){
+  .takeover{padding:5px 13px;font-size:12px}
+  .takeover button{min-height:38px}
+}
+.details .checkout{display:grid;gap:4px;padding-block:14px}
+.checkout strong{margin-top:4px;font-size:14px;font-weight:550}
+.checkout .verified{color:var(--ok)}

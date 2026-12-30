@@ -1,4 +1,4 @@
-"""Private, read-only client for the fixed Melinka catalogue."""
+"""Private, read-only Melinka catalogue and customer checks."""
 
 from decimal import Decimal
 import json
@@ -10,9 +10,11 @@ import httpx
 
 
 URL = "https://api.quillotana.cl/api/chat/melinka/catalog"
+CUSTOMER_URL = "https://api.quillotana.cl/api/chat/melinka/customer"
 SCOPE = {"company_id": 3, "price_list_id": 16, "office_id": 1}
 FIELDS = {"id", "name", "type", "barcode", "price", "stock", "sec", "step", "price_at", "stock_at"}
 MAX_BYTES = 8 * 1024 * 1024
+MAX_CUSTOMER_BYTES = 1024
 CACHE_SECONDS = 30
 SNAPSHOT_SECONDS = 60
 AGES = (("price", 24 * 3600), ("stock", 2 * 3600))
@@ -98,32 +100,60 @@ class Catalog:
     def configured(self):
         return bool(self._token)
 
-    def _fetch(self):
+    def _fetch(self, *, customer=None):
+        # Keep both destinations fixed. Identifiers go in the POST body only.
+        lookup = customer is not None
+        method, url = ("POST", CUSTOMER_URL) if lookup else ("GET", URL)
+        limit = MAX_CUSTOMER_BYTES if lookup else MAX_BYTES
         headers = {
             "X-Quillotana-Chat-Key": self._token, "Accept": "application/json",
             "Accept-Encoding": "identity", "Cache-Control": "no-cache, no-store",
         }
-        with httpx.stream("GET", URL, headers=headers, timeout=httpx.Timeout(12, connect=4),
+        with httpx.stream(method, url, headers=headers, json=customer, timeout=httpx.Timeout(12, connect=4),
                           trust_env=False, follow_redirects=False) as reply:
             mime = reply.headers.get("content-type", "").partition(";")[0].strip().lower()
             if reply.status_code == 403:
                 raise CatalogError("ERP 403. Revisa que CHAT_ERP_TOKEN sea idéntico en la API y el chat.")
             if reply.status_code == 404:
+                if lookup:
+                    raise CatalogError("ERP 404. Comprueba que la API incluya la verificación de clientes.")
                 raise CatalogError("ERP 404. Comprueba el despliegue de la API con el catálogo de Melinka.")
             if reply.status_code == 503:
+                if lookup:
+                    raise CatalogError("ERP 503. La verificación de clientes no está disponible.")
                 raise CatalogError("ERP 503. Revisa la lista Melinka, la oficina y la conexión de la API.")
             if reply.status_code != 200 or mime != "application/json":
                 raise ValueError
             if reply.headers.get("content-encoding", "identity").lower() not in ("identity", "gzip", "deflate"):
                 raise ValueError
-            if not 0 <= int(reply.headers.get("content-length", "0")) <= MAX_BYTES:
+            if not 0 <= int(reply.headers.get("content-length", "0")) <= limit:
                 raise ValueError
             body = bytearray()
-            for chunk in reply.iter_bytes(chunk_size=65536):
-                if len(body) + len(chunk) > MAX_BYTES:
+            for chunk in reply.iter_bytes(chunk_size=min(65536, limit)):
+                if len(body) + len(chunk) > limit:
                     raise ValueError
                 body.extend(chunk)
         return json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
+
+    def customer(self, rut: str, phone: str) -> dict:
+        """Verify this exact RUT/phone pair without persisting or reusing the result."""
+        if not self.configured:
+            raise CatalogError("Configura CHAT_ERP_TOKEN en el chat con al menos 32 caracteres.")
+        if (not isinstance(rut, str) or not re.fullmatch(r"[1-9][0-9]{0,7}-[0-9K]", rut)
+                or not isinstance(phone, str) or not re.fullmatch(r"569[0-9]{8}", phone)):
+            raise CatalogError("Revisa el formato del RUT y del teléfono.")
+        try:
+            data = self._fetch(customer={"rut": rut, "phone": phone})
+            if not isinstance(data, dict) or data.keys() != {"verified", "variants"}:
+                raise ValueError
+            verified, ids = data["verified"], data["variants"]
+            if (type(verified) is not bool or not isinstance(ids, list) or len(ids) > 3
+                    or (not verified and ids) or not all(_integer(i) for i in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError
+            return {"verified": verified, "variants": list(ids)}
+        except (httpx.HTTPError, OSError, ValueError, RecursionError):
+            raise CatalogError("No se pudo verificar al cliente en el ERP. Intenta nuevamente.") from None
 
     def load(self, *, fresh=False):
         if not self.configured:

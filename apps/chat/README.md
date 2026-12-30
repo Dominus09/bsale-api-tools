@@ -1,4 +1,4 @@
-# Quillotana Chat 2.0 · Piloto Melinka
+# Quillotana Chat 2.1 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
@@ -52,16 +52,38 @@ El piloto admite **20 intentos de IA al mes** en total, según la hora de Santia
 
 ## 4. Cotizar para Melinka
 
-Abre **Asistente y consumo → Verificar conexiones** y revisa el indicador del ERP. En **Manual** o **Copiloto**, pulsa **Cotizar**, busca por nombre o código de barras y elige la presentación. Ingresa la cantidad y pulsa **Verificar precio y stock**. Puedes **Insertar en mensaje** y editar el borrador sin enviarlo. Vuelve a verificar si lo dejas pendiente. El cliente ve si alcanza el stock para lo pedido. El inventario completo queda en la vista del operador.
+Si ya funciona el catálogo, actualiza **primero la API del ERP** en `main` y después **Quillotana Chat** en `feat/quillotana-chat`. Se conserva `CHAT_ERP_TOKEN`. El chat crea su tabla local de sesiones al iniciar. Los mensajes y los contadores del piloto se mantienen.
 
-Desde el número autorizado prueba `!prueba quiero 20 cajas de Cristal 470`. En Copiloto pide la sugerencia y revisa el borrador. Para responder a un menú ya enviado, usa por ejemplo `!prueba 1`. El chat conserva la cantidad y comprueba de nuevo la variante seleccionada. Las opciones duran 15 minutos, solo en el mismo chat y mientras el mensaje enviado coincida con el menú original. El piloto automático atiende una presentación por consulta. Actívalo únicamente si quieres que envíe respuestas reales.
+### Prueba desde WhatsApp
 
-El servidor consulta `GET https://api.quillotana.cl/api/chat/melinka/catalog` con una credencial de solo lectura. El alcance es la empresa 3, lista Melinka 16 y disponibilidad de Bodega Central 1. La búsqueda usa una copia de hasta 30 segundos. Cada cotización nueva vuelve a consultar el ERP. Los datos provienen de la sincronización con Bsale. Se admite una antigüedad máxima de 24 horas para el precio y 2 horas para el stock. Si un dato falta o está vencido, o si no hay existencias suficientes, el cliente no recibe un total. El precio bruto incluye impuestos. Se multiplica por unidades de venta y se redondea el total en pesos. No se aplican descuentos ni se crean pedidos o reservas.
+Elige **Automático** solo para el contacto de prueba autorizado. En **Copiloto** solicita el borrador en cada paso y envíalo tal como aparece para que avance la conversación. El piloto exige `!prueba` seguido de un espacio en cada mensaje entrante. Espera la respuesta de cada paso.
 
-La búsqueda, los cálculos y las consultas que reconoce el cotizador no usan tokens. El resto de la conversación sigue usando la configuración de Luna. Si el diagnóstico devuelve 403, revisa que ambas variables sean idénticas. Ante un 404 comprueba la versión de la API. Ante un 503 revisa su estado y la sincronización. Para desconectar el cotizador, quita la variable de ambos servicios y vuelve a desplegarlos.
+1. Escribe `!prueba Hola`. El asistente pide el RUT del negocio.
+2. Escribe `!prueba` seguido de un espacio y el RUT con dígito verificador. Se aceptan puntos y guion. Si ya indicaste los productos, se retoma esa consulta.
+3. Envía `!prueba 2 cajas de Cristal clásica 470`. Si hay varias presentaciones, elige una con `!prueba 1` o un nombre inequívoco como `!prueba la Ultra`.
+4. Envía `!prueba agrega 1 caja de Cristal Ultra 470`. Revisa el precio por unidad y por caja, y las cantidades. También puedes enviar varias líneas juntas, separadas por saltos de línea, comas, «y» o «+». Cada producto necesita su propia cantidad y unidad de venta. Se admiten hasta ocho presentaciones distintas.
+5. Escribe `!prueba listo`. Cuando el asistente ofrezca calcular el total, responde `!prueba sí`. Si el cliente pide expresamente `!prueba total` o `!prueba subtotal`, también se revisa la cotización completa.
+
+El asistente consulta el ERP al calcular. Si cambia el precio después de mostrarlo, solicita otra confirmación. Si falta precio, disponibilidad o formato, o si el stock es insuficiente, queda pendiente el total. Solo se muestran subtotales y total con impuestos al contar con todos los datos. Se redondea cada subtotal en pesos y se suman los importes mostrados. No se aplican descuentos ni se crean pedidos o reservas.
+
+Para cambiar una cantidad usa `!prueba producto 1: 3 cajas`. Para reemplazar una presentación usa `!prueba producto 2: 1 caja de Cristal Ultra 470`. Para quitar una línea escribe `!prueba quitar 2`. Puedes escribir `!prueba ver lista`, `!prueba vaciar` o `!prueba cambiar RUT`. El detalle de la conversación indica la etapa, si hay personalización y el número de líneas. La sesión vence a los 15 minutos de inactividad del cotizador. Se reinicia al cambiar el RUT, resolver el chat, pasar a Manual o reiniciar el servicio.
+
+### Identificación y sugerencias
+
+La API privada recibe RUT y teléfono únicamente por el cuerpo de `POST /api/chat/melinka/customer`. Para personalizar se requiere una coincidencia única con un cliente activo de Melinka de empresa 3 y su teléfono principal validado para WhatsApp en la última edición de la PWA de vendedores. Con un RUT válido sin coincidencia, el asistente cotiza con la misma lista Melinka sin sugerencias personales ni información sobre la cuenta. Si la API falla, revisa el estado del chat antes de continuar. Un 503 en la verificación puede requerir revisar el acceso de la API a la tabla de contactos.
+
+La API devuelve únicamente el estado de verificación y hasta tres IDs de variantes con compras en al menos dos días de los últimos 180 días completos de Bodega Central. Se consideran devoluciones y se priorizan frecuencia y recencia. El chat comprueba precio y stock antes de sugerirlas. No comunica montos históricos, nombres de clientes ni cantidades anteriores.
+
+El RUT recibido se sustituye por una marca en la bandeja. El chat mantiene el dato en memoria para su verificación durante un máximo de 15 minutos. El mensaje original sigue existiendo en WhatsApp y GOWA. Los pasos de identificación, consulta de compras y cálculo se hacen sin llamadas a OpenAI. Para otras consultas, cuando el ERP está configurado, Luna recibe solo el último mensaje apto.
+
+### Cotización manual
+
+En **Manual** o **Copiloto** pulsa **Cotizar** para trabajar directamente como vendedor. Busca por nombre o código de barras y elige la presentación. Pulsa **Agregar otro producto** para armar una lista, edita o quita productos y verifica la cotización. El mensaje propuesto parte en **Precio unitario**. El total interno y las existencias se muestran al operador. **Insertar en mensaje** prepara un borrador para que tú lo envíes. Si el cliente pide el total, vuelve a **Cotizar → Volver a verificar → Total final**. La selección manual se conserva en memoria al insertar el borrador hasta cambiar de chat, resolverlo, recargar o elegir **Nueva cotización**.
+
+El catálogo usa `GET https://api.quillotana.cl/api/chat/melinka/catalog` con empresa 3, lista Melinka 16 y Bodega Central 1. La búsqueda usa una copia de hasta 30 segundos. Cada cotización nueva consulta al ERP los datos sincronizados con Bsale. Se admiten 24 horas de antigüedad para el precio y 2 horas para el stock. Si el diagnóstico falla, revisa `CHAT_ERP_TOKEN` en ambos servicios ante un 403 y la versión de la API ante un 404.
 
 ## Alcance y vuelta atrás
 
-La bandeja recibe solo textos nuevos de contactos autorizados que comiencen con `!prueba` y un espacio. Excluye grupos, adjuntos y mensajes enviados desde el teléfono vinculado. Cada consulta revisa hasta 100 mensajes por contacto de las últimas 24 horas. Una interrupción larga puede dejar mensajes fuera. Al usar IA, la aplicación envía las instrucciones y hasta seis mensajes a OpenAI. Usa datos de prueba y contactos que hayan aceptado participar.
+La bandeja recibe solo textos nuevos de contactos autorizados que comiencen con `!prueba` y un espacio. Excluye grupos, adjuntos y mensajes enviados desde el teléfono vinculado. Cada consulta revisa hasta 100 mensajes por contacto de las últimas 24 horas. Una interrupción larga puede dejar mensajes fuera. Sin ERP, la IA puede recibir las instrucciones y hasta seis mensajes aptos. Usa datos de prueba y contactos que hayan aceptado participar.
 
 Si un envío queda sin confirmar, revisa WhatsApp antes de repetirlo. Para volver al piloto anterior, deja los chats en Manual, detén esta aplicación y respalda el volumen o la base. Confirma que se detuvo antes de iniciar el bot anterior. Conserva el almacenamiento para recuperar conversaciones y contadores.

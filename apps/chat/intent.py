@@ -1,4 +1,4 @@
-"""Conservative, local extraction of one Spanish quotation request."""
+"""Conservative, local extraction of Spanish quotation requests."""
 from dataclasses import dataclass
 import re
 from typing import Literal
@@ -58,11 +58,17 @@ def _litres(match: re.Match) -> str:
     return str(1000 * int(whole) + int((fraction or '').ljust(3, '0'))) + 'ml'
 
 
+_VOLUME = re.compile(r'\b([0-9]{1,3})(?:[.,]([0-9]{1,3}))?\s*(?:l|lts?|litros?)\b')
+_PRICE_AND_STOCK = re.compile(
+    r'\b(?:precio|valor|stock|disponibilidad) y (?=precio|valor|stock|disponibilidad)'
+)
+
+
 def parse(text: str) -> Request | None:
     """None routes non-sales chat elsewhere. An empty request asks for clarification."""
     s = text.lower().translate(_ACCENTS).strip()
     s = re.sub(r'[¿?¡!]+', ' ', s)
-    s = re.sub(r'\b([0-9]{1,3})(?:[.,]([0-9]{1,3}))?\s*(?:l|lts?|litros?)\b', _litres, s)
+    s = _VOLUME.sub(_litres, s)
     matches = list(_AMOUNT.finditer(s))
     explicit = _QUOTE.search(s) or matches
     if not (explicit or _BUY.search(s)) or _OTHER.search(s):
@@ -71,7 +77,7 @@ def parse(text: str) -> Request | None:
             r'\b(?:cuando|como|donde|quien|saber|consulta|pregunta|problema|informacion)\b', s):
         return None
 
-    s = re.sub(r'\b(?:precio|valor|stock|disponibilidad) y (?=precio|valor|stock|disponibilidad)', '', s)
+    s = _PRICE_AND_STOCK.sub('', s)
     if _UNSAFE.search(s) or re.search(r'\b(?:y|o|ademas|tambien|mas)\b', s):
         return _CLARIFY
 
@@ -111,3 +117,57 @@ def parse(text: str) -> Request | None:
         return _CLARIFY
     query = ' '.join(_SINGULAR.get(w, w) for w in words)
     return Request(query, quantity, unit)
+
+
+# Keep commas between digits intact. Volumes have already been normalized, so
+# a remaining decimal quantity must fail validation, never turn into two items.
+_SEPARATOR = re.compile(r'(?<!\d),|,(?!\d)|[+;\n]|\b(?:y|e|mas|ademas|tambien)\b')
+_MARKER = re.compile(r'^(?:([1-8])(?:\.-?|\))|[•*])\s+')
+_HEADING = re.compile(r'(?:esto|siguiente|estos productos|siguientes productos|lista)')
+_THANKS = re.compile(r'(?:por fa(?:vor)?|porfa(?:vor)?|gracias|muchas gracias)')
+
+
+def parse_many(text: str) -> list[Request] | None:
+    """Return None for single/non-sales input, [] for an incomplete list.
+
+    Every item requires its own explicit count and selling unit. Never infer
+    quantities from volume, inherit units, or silently drop a failed line.
+    """
+    s = text.lower().translate(_ACCENTS).replace('\r', '\n').strip()
+    if _OTHER.search(s) or not (_QUOTE.search(s) or _AMOUNT.search(s)):
+        return None
+    s = _PRICE_AND_STOCK.sub('', _VOLUME.sub(_litres, s))
+    if not _SEPARATOR.search(s):
+        return [] if len(_AMOUNT.findall(s)) > 1 else None
+    if len(_AMOUNT.findall(s)) < 2:
+        single = parse(text)
+        return [] if single == _CLARIFY else None
+
+    parts = [part.strip(' \t¿?¡!:').rstrip('.') for part in _SEPARATOR.split(s) if part.strip()]
+    # A greeting, a separate quote heading, or a thank-you can have a line
+    # of its own. Only remove recognized framing at the edges of the list.
+    while parts:
+        intro = _FILLER.sub('', _BUY.sub('', _QUOTE.sub('', parts[0]))).strip()
+        if intro and not _HEADING.fullmatch(intro):
+            break
+        parts.pop(0)
+    while parts and _THANKS.fullmatch(parts[-1]):
+        parts.pop()
+    if not 2 <= len(parts) <= 8 or re.search(r'(?:\+|\by|\bmas)\s*$', s):
+        return []
+    # A hyphen can be a minus sign. Only treat it as a bullet in a full list.
+    if all(re.match(r'-\s+', p) for p in parts) and len(re.findall(r'(?m)^[ \t]*-\s+', s)) == len(parts):
+        parts = [p[1:].strip() for p in parts]
+    orders = []
+    for index, part in enumerate(parts, 1):
+        marker = _MARKER.match(part)
+        if marker:
+            if marker[1] and int(marker[1]) != index:
+                return []
+            part = part[marker.end():]
+        order = parse(part)
+        if (not order or not order.query or not order.unit or not order.quantity
+                or order.quantity > 9999 or not _AMOUNT.search(part)):
+            return []
+        orders.append(order)
+    return orders

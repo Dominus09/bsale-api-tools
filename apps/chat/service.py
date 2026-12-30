@@ -12,6 +12,8 @@ from db import Database
 from gowa import Gowa, GowaError
 from catalog import Catalog, CatalogError
 import erp
+import checkout
+import identity
 import luna
 
 LOG = logging.getLogger('uvicorn.error')
@@ -56,12 +58,19 @@ class Chat:
         self.db, self.gowa, self.key, self.contacts = db, gowa, key, contacts
         self.catalog = catalog if catalog is not None else Catalog('')
         self.sync = {}
+        # Single worker, one short-lived identifier per phone. Never write a RUT
+        # to the inbox, prompt, session JSON, logs or public error messages.
+        self.identifiers = {}
+        self.batches = {}
         self.alert = {}
         self.stop = threading.Event()
         self.outbox_lock = threading.RLock()
         self.check_lock = threading.Lock()
         self.started = now()
         with db.tx():
+            # Never carry an identification or an unsent suggestion across a redeploy.
+            db.run('DELETE FROM qc_checkout')
+            db.run('DELETE FROM qc_quotes')
             db.run('INSERT INTO qc_settings VALUES (1,?,?) ON CONFLICT DO NOTHING', luna.DEFAULT_PROMPT, 100000)
             for phone, name in contacts.items():
                 db.run('''INSERT INTO qc_contacts(phone,name,since) VALUES (?,?,?)
@@ -115,6 +124,10 @@ class Chat:
         self.guard(phone)
         return erp.quote(self.catalog, variant, quantity, unit)
 
+    def basket(self, phone, items):
+        self.guard(phone)
+        return erp.basket(self.catalog, items)
+
     def contact(self, phone):
         self.guard(phone)
         return self.db.one('SELECT * FROM qc_contacts WHERE phone=?', phone)
@@ -137,6 +150,12 @@ class Chat:
             for p in self.contacts:
                 c = self.contact(p)
                 c['messages'] = self.latest(p, 100)
+                flow = self._session(p)
+                if flow:
+                    c['checkout'] = dict(verified=flow['verified'],count=len(flow['cart']),stage=flow['stage'])
+                for message in c['messages']:
+                    if not message['outgoing'] and message['body'] not in (identity.RECEIVED,identity.INVALID):
+                        message['body'] = identity.protect(message['body'])[0]
                 c['last_sync'] = self.sync.get(p)
                 c['sync_error'] = self.alert.get(p)
                 if c['messages'] and not c['messages'][-1]['outgoing']:
@@ -157,6 +176,10 @@ class Chat:
             db.run('UPDATE qc_settings SET prompt=?,budget=?', prompt, cents * 10000)
             if cents == 0:
                 db.run("UPDATE qc_contacts SET mode='manual'")
+                db.run('DELETE FROM qc_checkout')
+                db.run('DELETE FROM qc_quotes')
+                self.identifiers.clear()
+                self.batches.clear()
 
     def edit(self, phone, *, mode=None, status=None, note=None, read=False):
         self.guard(phone)
@@ -167,6 +190,11 @@ class Chat:
                 if mode != MANUAL and (not self.key or not db.one('SELECT budget FROM qc_settings')['budget']):
                     raise Conflict('Configura la clave de OpenAI y un presupuesto para activar la IA.')
                 db.run("UPDATE qc_contacts SET mode=?,mode_at=?,issue='' WHERE phone=?", mode, now(), phone)
+            if mode == MANUAL or status=='resolved':
+                db.run('DELETE FROM qc_checkout WHERE phone=?',phone)
+                db.run('DELETE FROM qc_quotes WHERE phone=?',phone)
+                self.identifiers.pop(phone,None)
+                self.batches.pop(phone,None)
             if status is not None:
                 if status not in ('open','resolved'):
                     raise Conflict('Estado inválido.')
@@ -177,12 +205,20 @@ class Chat:
                 db.run('UPDATE qc_contacts SET unread=0 WHERE phone=?', phone)
 
     def ingest(self, phone):
-        with self.db.tx(False):
+        with self.db.tx() as db:
             c = self.contact(phone)
+            for group in (self.batches,self.identifiers):
+                if phone in group and group[phone][1] < now()-checkout.TTL:
+                    group.pop(phone)
+            db.run('DELETE FROM qc_checkout WHERE phone=? AND ts<?',phone,now()-checkout.TTL)
+            db.run('DELETE FROM qc_quotes WHERE phone=? AND ts<?',phone,now()-checkout.TTL)
         entries = self.gowa.messages(phone, max(c['since'], c['cursor_ts']-30, now()-86400))
         newest = None
+        batch = []
         with self.db.tx() as db:
             for row in entries:
+                if row['outgoing']:
+                    batch.clear()
                 if row['ts'] < c['since'] or row['ts'] > now()+30 or row['outgoing']:
                     continue
                 raw = row['body']
@@ -191,13 +227,31 @@ class Chat:
                 text = raw[len(PREFIX):].strip()
                 if not text or len(text.encode()) > luna.LATEST_BYTES or '\0' in text:
                     continue
+                text,rut = identity.protect(text)
                 change = db.run("""INSERT INTO qc_messages(phone,remote_id,outgoing,body,ts,author)
                                 VALUES (?,?,0,?,?,'contact') ON CONFLICT DO NOTHING""",
                                 phone, row['id'], text, row['ts'])
                 if change.rowcount:
                     newest = row
+                    if text in (identity.RECEIVED,identity.INVALID):
+                        self.identifiers.pop(phone,None)
+                        before = self._session(phone)
+                        if before and before['stage']!='rut':
+                            db.run('DELETE FROM qc_checkout WHERE phone=?',phone)
+                        db.run('DELETE FROM qc_quotes WHERE phone=?',phone)
+                    if row['ts']>=now()-90 and row['ts']>c['mode_at']:
+                        batch.append((row['id'],text))
+                    if rut:
+                        self.identifiers[phone] = (row['id'],now(),rut)
+                        extra = identity.accompanying_order(raw[len(PREFIX):].strip())
+                        if extra and batch and batch[-1][0]==row['id'] and identity.safe_for_model(extra):
+                            batch.append((row['id'],extra))
                     db.run("""UPDATE qc_contacts SET unread=unread+1,status='open',issue=''
                               WHERE phone=?""", phone)
+            if newest:
+                self.batches.pop(phone,None)
+                if len(batch)>1 and batch[-1][0]==newest['id']:
+                    self.batches[phone] = (newest['id'],now(),batch)
             if entries:
                 db.run('UPDATE qc_contacts SET cursor_ts=? WHERE phone=?',
                        max(c['cursor_ts'], min(now(), entries[-1]['ts'])), phone)
@@ -220,16 +274,22 @@ class Chat:
             raise Conflict('La conversación cambió. Revisa el último mensaje.')
         return history
 
-    def _options(self, phone, history):
-        # Accept only an unedited menu actually sent to this contact (never
-        # choices typed by the customer or an unapproved copilot draft).
-        if len(history)<3 or not history[-2]['outgoing'] or history[-3]['outgoing']:
-            return None
-        previous = self.db.one('SELECT * FROM qc_quotes WHERE phone=? AND source=? AND ts>=?',
-                               phone, history[-3]['seq'], now()-900)
-        if previous and history[-2]['body'] in (previous['draft'], erp.PREFIX + previous['draft']):
-            return json.loads(previous['options'])
-        return None
+    def _session(self,phone):
+        row = self.db.one('SELECT data FROM qc_checkout WHERE phone=? AND ts>=?',
+                          phone,now()-checkout.TTL)
+        return json.loads(row['data']) if row else None
+
+    def _input(self,phone,source,history):
+        remote = self.db.one('SELECT remote_id FROM qc_messages WHERE phone=? AND seq=?',phone,source)
+        incoming = [(remote['remote_id'],history[-1]['body'])]
+        batch = self.batches.get(phone)
+        if batch and batch[0]==remote['remote_id'] and batch[1]>=now()-checkout.TTL:
+            incoming = batch[2]
+        entry = self.identifiers.get(phone)
+        rut = None
+        if entry and entry[1]>=now()-checkout.TTL and (entry[0],identity.RECEIVED) in incoming:
+            rut = entry[2]
+        return [body for _,body in incoming],rut
 
     def _erp_reply(self, phone, source, auto):
         with self.db.tx(False) as db:
@@ -239,16 +299,19 @@ class Chat:
             prior = db.one('SELECT draft FROM qc_quotes WHERE source=? AND ts>=?', source, now()-120)
             if prior and not auto:
                 return prior['draft']
-            options = self._options(phone, history)
+            options = self._session(phone)
+            texts, rut = self._input(phone,source,history)
         # Do not hold the inbox database lock while reading the ERP.
         try:
-            result = erp.answer(self.catalog, history[-1]['body'], options)
+            result = checkout.batch(self.catalog,phone,texts,options,rut)
         except CatalogError as exc:
             raise Conflict(str(exc)) from None
         if result is None:
             return None
         with self.db.tx() as db:
             self._pending(phone, source, auto)
+            if rut:
+                self.identifiers.pop(phone,None)
             db.run("""INSERT INTO qc_quotes(source,phone,ts,draft,options) VALUES (?,?,?,?,?)
                       ON CONFLICT(source) DO UPDATE SET ts=excluded.ts,draft=excluded.draft,
                       options=excluded.options""", source, phone, now(), result.body,
@@ -264,6 +327,8 @@ class Chat:
                 return response
         with self.db.tx() as db:
             history = self._pending(phone, source, auto)
+            if not identity.safe_for_model(history[-1]['body']):
+                raise Conflict('Recibimos datos de identificación. Revisa el chat con el equipo.')
             existing = db.one('SELECT draft FROM qc_usage WHERE source=?', source)
             if existing:
                 if existing['draft'] and not auto:
@@ -276,7 +341,11 @@ class Chat:
             db.run("""INSERT INTO qc_usage(source,month,phone,ts,state,cost)
                       VALUES (?,?,?,?,'pending',?)""", source, month(), phone, now(), luna.RESERVE_USD_MICRO)
         try:
-            result = luna.generate(self.key, settings['prompt'], [row for row in history if row['author']!='erp'])
+            # With ERP enabled, never include earlier requests, a suggested
+            # product, the RUT prompt or a manually approved quote in AI context.
+            public = history[-1:] if self.catalog.configured else history
+            result = luna.generate(self.key, settings['prompt'], [
+                row for row in public if row['author']!='erp' and identity.safe_for_model(row['body'])])
         except luna.LunaError as error:
             with self.db.tx() as db:
                 db.run("UPDATE qc_usage SET state='unknown' WHERE source=?", source)
@@ -309,8 +378,9 @@ class Chat:
         with self.outbox_lock:
             with self.db.tx() as db:
                 c = self.contact(phone)
+                last = self.latest(phone,1)
+                last = last[0] if last else None
                 if auto_source is not None:
-                    last = self.latest(phone, 1)[0]
                     if (c['mode'] != AUTO or c['status'] != 'open' or last['seq'] != auto_source
                             or last['ts'] <= c['mode_at'] or now() - last['ts'] > 120):
                         raise Conflict('Se canceló el envío automático.')
@@ -332,6 +402,23 @@ class Chat:
                 db.run("""INSERT INTO qc_messages(phone,remote_id,outgoing,body,ts,author)
                           VALUES (?,?,1,?,?,?) ON CONFLICT DO NOTHING""",
                        phone, mid, body, now(), author)
+                # A draft, edited menu or failed send must never advance checkout.
+                session = self._session(phone)
+                approved = None
+                if last and not last['outgoing']:
+                    quote = db.one('SELECT draft,options FROM qc_quotes WHERE phone=? AND source=? AND ts>=?',
+                                   phone,last['seq'],now()-120)
+                    if quote and body in (quote['draft'],erp.PREFIX+quote['draft']):
+                        approved = json.loads(quote['options'])
+                if (not approved and author=='staff' and body==checkout.OFFER and session
+                        and session['stage'] in ('add','confirm','total') and session.get('prices')):
+                    approved = dict(session,stage='confirm')
+                if approved and 'stage' in approved:
+                    db.run("""INSERT INTO qc_checkout(phone,ts,data) VALUES (?,?,?)
+                        ON CONFLICT(phone) DO UPDATE SET ts=excluded.ts,data=excluded.data""",
+                        phone,now(),json.dumps(approved,ensure_ascii=False))
+                elif author=='staff':
+                    db.run('DELETE FROM qc_checkout WHERE phone=?', phone)
                 db.run("UPDATE qc_sends SET stage='sent' WHERE request_id=?", request_id)
                 db.run("UPDATE qc_contacts SET unread=0,status='open',issue='' WHERE phone=?", phone)
 
@@ -347,6 +434,10 @@ class Chat:
                 except Conflict as exc:
                     with self.db.tx() as db:
                         db.run("UPDATE qc_contacts SET issue=?,mode='manual' WHERE phone=?", str(exc), phone)
+                        db.run('DELETE FROM qc_checkout WHERE phone=?',phone)
+                        db.run('DELETE FROM qc_quotes WHERE phone=?',phone)
+                        self.identifiers.pop(phone,None)
+                        self.batches.pop(phone,None)
                 except Exception as exc:
                     self.alert[phone] = 'No pudimos actualizar la conversación.'
                     LOG.error("Falló la actualización: %s", type(exc).__name__)

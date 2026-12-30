@@ -83,7 +83,7 @@ class ApiTests(unittest.TestCase):
 
     def test_api_private_even_before_validation(self):
         self.assertEqual(self.client.get("/api/state").status_code, 401)
-        for route in ("settings", "send", "suggest", "contact", "connections", "catalog", "quote"):
+        for route in ("settings", "send", "suggest", "contact", "connections", "catalog", "quote", "basket"):
             self.assertEqual(self.client.post("/api/" + route, json={}).status_code, 401)
         self.login()
         result = self.client.post("/api/contact", json={"phone": PHONE, "mode": "auto"},
@@ -153,12 +153,41 @@ class ApiTests(unittest.TestCase):
         row.update(price="1100")
         result = self.post("quote",**quote)
         self.assertEqual((result["available"],result["units"],result["total"]), (True,480,528000))
+        self.assertIn("$1.100 por unidad",result["preview_body"])
+        self.assertNotIn("528.000",result["preview_body"])
         self.chat.catalog.load.assert_called_with(fresh=True)
         row.update(stock=479)
         self.assertIsNone(self.post("quote",**quote)["total"])
         self.assertEqual(self.state(),before)
         self.model.assert_not_called()
         self.gateway.send.assert_not_called()
+
+    def test_basket_validates_before_fetch_and_prices_in_one_snapshot(self):
+        self.login()
+        self.chat.catalog = Mock(configured=True)
+        stamp = self.now.return_value
+        row = dict(id=7, name="Producto A", type="Bebidas", barcode="0007", price="750.50",
+                   stock=24, price_at=stamp, stock_at=stamp, sec=12, step=12)
+        self.chat.catalog.load.return_value = dict(items=[row,dict(row,id=8,name="Producto B",price="1000")],
+                                                   checked_at=stamp)
+        a = dict(variant=7,quantity=2,unit="box")
+        b = dict(variant=8,quantity=12,unit="unit")
+        for items in ([], [a,a], [a,dict(b, price=1)], [dict(a,quantity=True)],
+                      [dict(a,variant=idx) for idx in range(1,10)], [a,dict(b,unit='pack')]):
+            self.assertEqual(self.client.post('/api/basket',json=dict(phone=PHONE,items=items)).status_code,422)
+        self.assertEqual(self.client.post('/api/basket',json=dict(phone="56900000002",items=[a,b])).status_code,409)
+        self.chat.catalog.load.assert_not_called()
+        result = self.post("basket",phone=PHONE,items=[a,b])
+        self.chat.catalog.load.assert_called_once_with(fresh=True)
+        self.assertEqual([r['total'] for r in result['lines']], [18012,12000])
+        self.assertEqual(result["total"],30012)
+        self.assertIn("por unidad",result["preview_body"])
+        self.assertNotIn("Subtotal",result["preview_body"])
+        self.assertNotIn("30.012",result["preview_body"])
+        self.assertEqual(self.post("basket",phone=PHONE,items=[a])["total"],18012)
+        self.assertEqual(self.state()['usage']['calls'],0)
+        self.gateway.send.assert_not_called()
+        self.model.assert_not_called()
 
     def test_manual_contact_settings_and_idempotent_send(self):
         self.login()

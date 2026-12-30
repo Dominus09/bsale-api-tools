@@ -21,6 +21,8 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS qc_quotes (
        source INTEGER PRIMARY KEY, phone TEXT NOT NULL, ts BIGINT NOT NULL,
        draft TEXT NOT NULL, options TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS qc_checkout (
+       phone TEXT PRIMARY KEY, ts BIGINT NOT NULL, data TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS qc_usage (
        source INTEGER PRIMARY KEY, month TEXT NOT NULL, phone TEXT NOT NULL,
        ts BIGINT NOT NULL, state TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',

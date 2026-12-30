@@ -16,3 +16,5 @@
 !catalog.py
 !pricing.py
 !db.py
+!checkout.py
+!identity.py

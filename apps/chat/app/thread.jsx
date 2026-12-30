@@ -1,14 +1,34 @@
 import { useEffect, useRef, useState, Fragment } from 'react';
 import { Sparkles, ArrowLeft, Zap, Send, Check, CircleCheck, RotateCcw, Calculator,
   PanelRight, MessageCircle, ArrowDown, StickyNote, Clock3, X } from 'lucide-react';
-import { day,timeOf, modes, IconButton, last, Customer, Modal, Busy } from './shared';
+import { day,timeOf, modes, IconButton, last, Customer, Modal, Busy, MessageText } from './shared';
 import Quote from './quote';
 
 const quick = [
-  ['Saludo','¡Hola! Te escribo de Distribuidora La Quillotana. ¿Qué necesitas para tu negocio esta semana?'],
+  ['Saludo','¡Hola! Te escribo de Distribuidora La Quillotana. ¿Me compartes el RUT de tu negocio para preparar tu cotización?'],
   ['Despacho','Los despachos a Melinka suelen ser jueves o viernes. La fecha exacta está por confirmar.'],
   ['Pedir cantidades','¿Me indicas los productos, formatos y cantidades que necesitas para revisar la cotización?'],
+  ['Ofrecer total','¿Te doy el total de la cotización o quieres agregar otro producto?'],
 ];
+const checkoutStages = {
+  rut:'Esperando RUT', select:'Eligiendo presentación', add:'Agregando productos',
+  confirm:'Esperando confirmación', total:'Total calculado', review:'Producto por revisar',
+};
+
+function CheckoutSummary({checkout}) {
+  const {verified, count, stage}=checkout;
+  return <section className="checkout" aria-label="Cotización">
+    <div className="row">
+      <h4><Calculator/>Cotización</h4>
+      <small>{count} {count===1?'línea':'líneas'}</small>
+    </div>
+    <strong>{checkoutStages[stage]}</strong>
+    <small className={verified===true?'verified':''}>
+      {verified===true?'Cliente verificado':verified===false?'Sin personalización':'Verificación pendiente'}
+    </small>
+  </section>;
+}
+
 export function Details({c,close,run,busy,insert}) {
   const [note,setNote]=useState(c.note);
   const [edited,setEdited]=useState(false);
@@ -24,6 +44,7 @@ export function Details({c,close,run,busy,insert}) {
         {done?<RotateCcw/>:<CircleCheck/>}{done?'Reabrir chat':'Marcar como resuelto'}
       </button>
     </div>
+    {c.checkout && <CheckoutSummary checkout={c.checkout}/>}
     <section>
       <h4><Zap/>Respuestas rápidas</h4>
       <div className="templates">{quick.map(([name,body])=><button key={name} title={body} onClick={()=>insert(body)}>{name}</button>)}</div>
@@ -63,7 +84,7 @@ function History({c}) {
         <div className={'bubble'+(msg.outgoing?' sent':'')+(!divider && msg.outgoing===previous.outgoing?' grouped':'')}>
           {msg.author==='ai' && <span className="sender"><Sparkles size={13}/>Luna</span>}
           {msg.author==='erp' && <span className="sender"><Calculator size={13}/>Cotizador Melinka</span>}
-          {msg.body}<span className="stamp">{timeOf(msg.ts)}{msg.outgoing?<Check aria-label="Aceptado por GOWA" size={14}/>:null}</span>
+          {msg.outgoing ? <MessageText body={msg.body} author={msg.author}/> : msg.body}<span className="stamp">{timeOf(msg.ts)}{msg.outgoing?<Check aria-label="Aceptado por GOWA" size={14}/>:null}</span>
         </div>
       </Fragment>
     })}
@@ -77,9 +98,18 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
   const m=last(c);
   const [quickOpen,setQuickOpen]=useState(false);
   const [quoting,setQuoting]=useState(false);
+  // Thread is keyed by phone. A contact switch unmounts this selection.
+  const [quoteSelection,setQuoteSelection]=useState(null);
+  useEffect(()=>{
+    if(c.status==='resolved'){
+      setQuoteSelection(null);
+      setQuoting(false)
+    }
+  },[c.status]);
   const quoteBlock=offline?'Sin conexión con la bandeja.':!data.erp_configured?'Falta configurar la conexión al ERP.':
     c.mode==='auto'?'Cambia a Manual o Copiloto para cotizar.':'';
-  function addQuote(text){
+  function addQuote(text,selection){
+    if(c.status==='open')setQuoteSelection(selection);
     setDraft(text);
     setQuoting(false);
     requestAnimationFrame(()=>{
@@ -129,12 +159,16 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
         </div>
       </div>
       {(offline || c.sync_error || c.issue) && <div role="alert" className="alert">{offline?'Sin conexión con la bandeja. Intentando recuperar…':c.sync_error || c.issue}</div>}
-      {c.mode==='auto' && <div className="alert">Automático activo para este contacto. Vuelve a Manual para intervenir.</div>}
+      {c.mode==='auto' && <div className="alert takeover">
+        <span>Respuestas automáticas activas</span>
+        <button type="button" disabled={!!busy || offline} title="Pasar este chat a Manual"
+          onClick={()=>run('contact',{phone:c.phone,mode:'manual'},()=>input.current?.focus())}>Tomar chat</button>
+      </div>}
       <History c={c}/>
       <div className="composer">
         {show && <div className="suggestion"><div className="row"><h4>{c.erp_draft?<><Calculator/>Cotizador · Sin consumo de IA</>:<><Sparkles/>Borrador de Luna</>}</h4>
           <IconButton label="Ocultar borrador" onClick={()=>setSuggestion(null)}><X size={17}/></IconButton></div>
-          <p>{c.draft}</p><button className="text-button" onClick={()=>{insert(c.draft);setSuggestion(null)}}>{draft?'Añadir al mensaje':'Usar borrador'}</button></div>}
+          <p><MessageText body={c.draft}/></p><button className="text-button" onClick={()=>{insert(c.draft);setSuggestion(null)}}>{draft?'Añadir al mensaje':'Usar borrador'}</button></div>}
         <div className="tools">
           {canAsk && !show ? <button className="ai" disabled={busy || offline || (!ready && (c.attempted || limit))}
              onClick={suggest}>{busy==='suggest'?<Busy/>:<Sparkles size={15}/>}{ready?'Ver borrador':c.attempted?'Consulta registrada':limit?'Límite de IA':'Sugerir con Luna'}</button>
@@ -162,6 +196,7 @@ export default function Thread({c,data,back,run,busy,details,toggle,draft,setDra
     {details && <><button onClick={toggle} aria-label="Cerrar panel" className="scrim"/>
       <Details c={c} run={run} busy={busy} close={toggle} insert={body=>{insert(body); if(innerWidth<=1120)toggle()}}/></>}
     {quoting && !data.preview && <Quote phone={c.phone} draft={draft} insert={addQuote} close={()=>setQuoting(false)}
+      previous={quoteSelection} clearPrevious={()=>setQuoteSelection(null)}
       run={run} busy={busy} error={error} blocked={quoteBlock}/>}
     {auto && <Modal title="Activar respuestas automáticas" close={()=>confirm(false)}>
       <p>{data.preview?'En esta vista solo se simula el cambio de modo.': 'Luna enviará mensajes reales por WhatsApp.'} Solo responderá a {c.name} cuando escriba un texto nuevo con el prefijo <b>!prueba</b>.</p>

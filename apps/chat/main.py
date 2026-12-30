@@ -64,10 +64,25 @@ class Search(Target):
     query: str = Field(min_length=2, max_length=80)
 
 
-class Quote(Target):
+class QuoteItem(Payload):
     variant: int = Field(strict=True, gt=0, le=2**53 - 1)
     quantity: int = Field(strict=True, ge=1, le=9999)
     unit: Literal["box", "unit"]
+
+
+class Quote(Target, QuoteItem):
+    pass
+
+
+class Basket(Target):
+    items: list[QuoteItem] = Field(min_length=1, max_length=8)
+
+    @field_validator("items")
+    @classmethod
+    def distinct(cls, items):
+        if len({row.variant for row in items}) != len(items):
+            raise ValueError("Ajusta la cantidad del producto repetido.")
+        return items
 
 
 class Settings(Payload):
@@ -170,6 +185,10 @@ def create_app(chat=None, worker=True):
     @app.post("/api/quote")
     def quote(data: Quote):
         return chat.quote(data.phone, data.variant, data.quantity, data.unit)
+
+    @app.post("/api/basket")
+    def basket(data: Basket):
+        return chat.basket(data.phone, [line.model_dump() for line in data.items])
 
     @app.post("/api/contact")
     def contact(data: Contact):

@@ -9,6 +9,19 @@ export const modes = [
 export const money = micros => 'US$' + (micros/1e6).toLocaleString('es-CL',{minimumFractionDigits:2,maximumFractionDigits:6});
 export const dial = p => '+'+p.slice(0,2)+' '+p[2]+' '+p.slice(3,7)+' '+p.slice(7);
 export const last = c => c.messages.at(-1);
+// Format presentation only. React escapes each text node, and the raw body
+// remains untouched for copying into the composer or sending via WhatsApp.
+export function MessageText({body,author}) {
+  const text = author==='erp' ? body.replace(/^\[(?:Piloto ERP|Cotizador automático)\] +/, '') : body;
+  const bold = /(^|[\s(¡¿])\*([^\s*](?:[^*\r\n]*[^\s*])?)\*(?=$|[\s).,!?;:])/g;
+  const parts = [];
+  let start = 0;
+  for (const match of text.matchAll(bold)) {
+    parts.push(text.slice(start,match.index+match[1].length), <strong key={match.index}>{match[2]}</strong>);
+    start = match.index+match[0].length;
+  }
+  return parts.length ? [...parts,text.slice(start)] : text;
+}
 const local = (ts, options) => new Date(ts*1000).toLocaleString('es-CL',{...options,timeZone:'America/Santiago'});
 export const timeOf = ts => local(ts,{hour:'2-digit',minute:'2-digit',hour12:false});
 export function day(ts,short=false) {
@@ -90,7 +103,7 @@ export function ContactList({contacts,active='',choose,full=false}) {
         <><Avatar name={c.name}/><span className="grow">
         <span className="row"><strong>{c.name}</strong><small>{m && day(m.ts,true)}</small></span>
         <span className="snippet">
-          {!!m?.outgoing && <Check size={15}/>}<span>{m?.body || 'Iniciar conversación'}</span>
+          {!!m?.outgoing && <Check size={15}/>}<span>{m?.outgoing ? <MessageText body={m.body} author={m.author}/> : m?.body || 'Iniciar conversación'}</span>
           {c.unread ? <i>{c.unread}</i> : c.status==='resolved' ? <CircleCheck size={15}/> : c.mode!=='manual' && <Sparkles size={14}/>}
         </span></span></>}
       </button>;
