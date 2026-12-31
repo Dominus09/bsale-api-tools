@@ -56,7 +56,7 @@ export function Settings({data,phone,close,run,busy,error}) {
         <textarea required maxLength={1500} value={prompt} rows={5} onChange={e=>setPrompt(e.target.value)}/>
       </label>
       <small>{data.erp_configured
-        ? 'Para interpretar pedidos, Luna recibe la última solicitud y un resumen del pedido, sin RUT, teléfono, precios ni stock del ERP.'
+        ? 'La IA interpreta pedidos y preguntas abiertas. Para recomendar, recibe la pregunta y sabe si hay una lista u opciones visibles. Las facturas, los precios y el stock se revisan localmente.'
         : 'Se usan hasta seis mensajes por consulta.'} Las notas internas se quedan en la bandeja.</small>
       {data.preview && error && <p className="alert">{error}</p>}
       <button className="primary" disabled={busy || !prompt.trim()}>{busy?<Busy/>:null}Guardar cambios</button>

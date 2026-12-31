@@ -109,6 +109,15 @@ def lapsed(invoices,state):
     return scope, {by_day[days[i]][name]:scope[i] for _,i,name in sorted(ranked)}
 
 
+def _offerable(row,checked_at):
+    # Check one complete case, or the ERP minimum if no case size is known.
+    size = row['sec'] or row['step']
+    if size>9999 or len(pricing.display_name(row))>130:
+        return False
+    unit = 'pack' if pricing.is_pack(row) else 'unit'
+    return pricing.quote(row,size,unit,checked_at)['available']
+
+
 def price_lapsed(data,missing):
     # Invoices have no variant ID. Never break ties by stock or by removing SEC.
     matches = defaultdict(list)
@@ -117,16 +126,144 @@ def price_lapsed(data,missing):
     reasons = {}
     for label,stamp in missing.items():
         rows = matches[_exact(label)]
-        if len(rows)!=1:
-            continue
-        row = rows[0]
-        size = row['sec'] or row['step']
-        if size>9999 or len(pricing.display_name(row))>130:
-            continue
-        unit = 'pack' if pricing.is_pack(row) else 'unit'
-        if pricing.quote(row,size,unit,data['checked_at'])['available']:
-            reasons[row['id']] = f"Lo compraste el {stamp}."
+        if len(rows)==1 and _offerable(rows[0],data['checked_at']):
+            reasons[rows[0]['id']] = f"Lo compraste el {stamp}."
     return reasons
+
+
+# These labels narrow *already matched* products. Never use them to map a
+# purchase to a different brand, variant, case size or pack.
+_CATEGORIES = {
+    'cerveza': {'cerveza','cristal','escudo','budweiser','heineken','corona','austral'},
+    'bebida': {'bebida','bebidas','gaseosa','gaseosas','fanta','sprite','pepsi','bilz','pap'},
+    'agua': {'agua','aguas','vital','benedictino','cachantun'},
+    'aceite': {'aceite','aceites'},
+    'jugo': {'jugo','jugos','nectar','nectares','watts'},
+    'vino': {'vino','vinos'},
+    'otros_alcoholes': {'sidra','sidras','espumante','espumantes','champagne'},
+    'licor': {'licor','licores','destilado','destilados','pisco','piscos','mistral','ron',
+              'whisky','whiskey','tequila','vodka','gin'},
+}
+_FOCUS_WORDS = {'chela':'cerveza','chelas':'cerveza','bebidas':'bebida','aguas':'agua',
+                'aceites':'aceite','licores':'licor','packs':'pack','latas':'lata',
+                'copetes':'copete','vinos':'vino','jugos':'jugo','litro':'1000'}
+
+
+def _category(words):
+    if not words:
+        return None
+    # "Atún en aceite" is not an oil. Never classify by a substring.
+    if words[0] in _CATEGORIES['aceite']:
+        return 'aceite'
+    if words[0] in _CATEGORIES['agua']:
+        return 'agua'
+    pairs = set(zip(words,words[1:]))
+    if ('coca','cola') in pairs:
+        return 'bebida'
+    if pairs & {('royal','guard'),('stella','artois')}:
+        return 'cerveza'
+    if ('alcoholicas' in words or 'alcoholica' in words) and 'no' not in words:
+        return 'otros_alcoholes'
+    for kind,terms in _CATEGORIES.items():
+        if kind!='aceite' and terms.intersection(words):
+            return kind
+
+
+def _focus_words(focus):
+    return {_FOCUS_WORDS.get(w,w) for w in erp._tokens(focus) if w not in ('de','la','el','los','las')}
+
+
+def matches_focus(row,focus):
+    """Use the exact same product or category filter for prices and suggestions."""
+    return not focus.strip() or _matches_focus(row,_focus_words(focus))
+
+
+def _matches_focus(row,wanted):
+    if not wanted or '+' in row['name']:  # don't offer liquor-and-mixer bundles as soft drinks
+        return False
+    words = erp._label_words(row['name'])
+    kind = _category(words) or _category(erp._label_words(row['type']))
+    terms = set(words)
+    if kind in ('cerveza','vino','licor','otros_alcoholes') and not re.search(
+            r'\b(?:sin alcohol|sin grado|no alcoh[oó]licas?|0[.,]0)\b',row['name'],re.I):
+        terms.add('copete')
+    if 'mistral' in terms and 'apple' in terms:
+        terms.add('manzana')
+    if wanted & {'normal','clasica','original'} and (erp._regular_cola(words) or erp._classic(row)):
+        terms.update(('normal','clasica','original'))
+    if 'cc' in terms or 'ml' in terms:
+        terms.update(('ml','cc'))
+    return all(kind==word if word in _CATEGORIES else word in terms for word in wanted)
+
+
+def _reason(row,days,latest,favorite):
+    # A billed amount is not a forecast, a net purchase or a proposed order.
+    if not days:
+        return ("Es habitual y no figura en la última factura." if latest else
+                "Es uno de tus productos habituales.")
+    last = max(days)
+    amount = days[last]
+    frequency = "Es uno de tus habituales. " if favorite else ''
+    if len(days)>1:
+        frequency = f"Lo llevaste en {len(days)} fechas distintas. "
+    if last!=latest:
+        return (frequency or "Lo compraste antes. ")+"No figura en tu compra más reciente."
+    if amount!=int(amount):
+        return frequency+"Figura en tu compra más reciente."
+    count = pricing._unit_count(int(amount),pricing.is_pack(row))
+    verb = "se facturó" if amount==1 else "se facturaron"
+    return frequency+f"En tu última compra {verb} {count}."
+
+
+def ranked_offers(data,invoices,state,*,focus='',exclude=(),habitual_only=False):
+    """Return variant IDs and short reasons in display order, without changing the cart.
+
+    The caller checks current access with the ERP. Invoice lines carry no ID, so
+    compare full labels (including SEC) against the *entire* catalog before any
+    filtering. Neither a failed stock check nor a filter can resolve ambiguity.
+    """
+    if state.get('demo') or not (state.get('verified') is True or state.get('pilot') is True):
+        return {}
+    bills = sorted(invoices,key=lambda bill:bill['date'],reverse=True)[:3]
+    latest = bills[0]['date'] if bills else None
+    billed = defaultdict(lambda:defaultdict(Decimal))
+    for bill in bills:
+        for line in bill['items']:
+            billed[_exact(line['name'])][bill['date']] += Decimal(line['quantity'])
+
+    blocked = set(exclude)
+    blocked.update(ref[0] for line in state['cart'] for ref in line['refs'])
+    # The ERP returns IDs bought on >=2 separate dates in 180 days, net of returns.
+    favorites = {vid:i for i,vid in enumerate(state.get('favorites',()))}
+    words = _focus_words(focus)
+    if focus.strip() and not words:
+        return {}
+    counts = Counter(_exact(row['name']) for row in data['items'])
+    rank = []
+    for row in data['items']:
+        vid, name = row['id'], _exact(row['name'])
+        if vid in blocked or counts[name]!=1 or (name not in billed and vid not in favorites):
+            continue
+        if (words and not _matches_focus(row,words)) or not _offerable(row,data['checked_at']):
+            continue
+        days = billed.get(name,{})
+        if habitual_only and vid not in favorites and len(days)<2:
+            continue
+        # Prioritize repeated dates and omissions, never compare pack and bottle volumes.
+        # A longer-term favorite may be absent from all three invoices.
+        frequency = len(days) if len(days)>1 else int(vid in favorites)
+        recent = date.fromisoformat(max(days)).toordinal() if days else 0
+        key = (-frequency,latest in days,favorites.get(vid,len(favorites)),-recent,vid)
+        rank.append((key,row,_reason(row,days,latest,vid in favorites)))
+
+    # The numbered menu must remain unambiguous even after display formatting.
+    seen, result = set(), {}
+    for _,row,reason in sorted(rank,key=lambda entry:entry[0]):
+        label = _exact(pricing.display_name(row))
+        if label not in seen:
+            seen.add(label)
+            result[row['id']] = reason
+    return result
 
 
 def review(data,invoices,state,*,latest=False):

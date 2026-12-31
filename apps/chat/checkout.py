@@ -18,6 +18,8 @@ import quote_pages
 import route_order
 import customer_care
 import restock
+import offer_choices
+import advisor
 from catalog import CatalogError
 from erp import Reply
 
@@ -38,7 +40,6 @@ _PAST = re.compile(r'\b(?:pedido anterior|ultima compra|ultimo pedido|compras an
 _CHANGE = re.compile(r'(?:producto|cambiar|cambia)\s+([1-9][0-9]?)\s*(?::|a\s)\s*(.+)',re.I)
 _REMOVE = re.compile(r'(?:quitar|quita|eliminar|elimina|saca|sacar)\s+(?:el\s+)?(?:producto\s+)?([1-9][0-9]?)',re.I)
 _ADD = re.compile(r'^(?:(?:y|también|tambien|además|ademas)\s+)?(?:agr[eé]ga(?:me|le)?|agregar|suma(?:me|le)?|a[nñ]ade)\s+',re.I)
-_PICK = re.compile(r'([1-9][0-9]{0,3})\s*(cajas?|cjs?|packs?|unidades?|unidad|uds?)\s+(?:de\s+)?(?:la\s+)?(?:opci[oó]n\s*)?([1-3])',re.I)
 
 
 def _personal_request(text):
@@ -51,7 +52,10 @@ def _pending(text):
     # Preserve a first product request, never a raw introductory message or identifier.
     if not identity.safe_for_model(text) or mixed_orders.variant_reply(text):
         return []
-    text = route_order.normalize(text)
+    text = conversation.unaddress(route_order.normalize(text))
+    spoken = conversation.spoken_plan(text)
+    if spoken is not None:
+        return [vars(o) for o in spoken.orders]
     large = route_order.bulk(text)
     if large is not None:
         return [vars(o) for o in large]
@@ -106,7 +110,8 @@ def _start(catalog, phone, rut, state):
     return Reply("¡Gracias! Usaremos la lista de Melinka. "+ASK_PRODUCTS, fresh)
 
 
-def _suggestions(data, variants, fresh, *, keep_cart=False, reasons=None, latest=False, heading=None):
+def _suggestions(data, variants, fresh, *, keep_cart=False, reasons=None, latest=False, heading=None,
+                 alongside=False):
     items = {row['id']:row for row in data['items']}
     labels, rows = [], []
     for vid in variants:
@@ -121,18 +126,21 @@ def _suggestions(data, variants, fresh, *, keep_cart=False, reasons=None, latest
         if len(name)>130:
             continue
         rows.append(row)
-        marker = '•' if keep_cart else f"{len(rows)}."
+        marker = ('•' if not alongside else f"Opción {len(rows)} ·") if keep_cart else f"{len(rows)}."
         why = ('\n'+reasons[vid]) if reasons and vid in reasons else ''
         labels.append(f"{marker} {name}\n{pricing.price_label(row)}"+why)
         if len(rows)==3:
             break
     refs = erp._choices(rows)
     if refs:
-        if keep_cart:
+        if keep_cart and not alongside:
             prompt = "Conservé tu lista. Para agregar otro producto, dime cuál y en qué cantidad."
         else:
-            fresh.update(suggestions=refs)
-            prompt = "¿Te cotizo alguno? Dime cuál y cuánto necesitas."
+            fresh.update(suggestions=refs,suggestion_prices=[row['price'] for row in rows])
+            prompt = "¿Te cotizo alguno? Puedes decirme «del primero dos cajas»."
+            if keep_cart:
+                fresh['alongside_cart'] = True
+                prompt = "Conservé tu lista. Si quieres sumar algo, dime por ejemplo «agrega dos cajas de la opción 1»."
         title = "Según tu última factura" if latest else ("Yo revisaría estos productos" if reasons else "Opciones para reponer")
         intro = (heading+"\n" if heading else f"*{title}* · ")+"Melinka con impuestos\n"
         return Reply(intro
@@ -218,7 +226,7 @@ def _resolve(data, state, *, final=False, page=None):
     """Fully revalidate references and prices before preview, and again after confirmation."""
     cart = state['cart']
     keep_confirmation = page is not None and state.get('stage')=='confirm'
-    state.pop('suggestions',None)
+    advisor.forget(state)
     state.pop('options_menu',None)
     state.pop('pack_choice',None)
     state.pop('extra_offer',None)
@@ -338,12 +346,14 @@ def _recommend(catalog,state,data=None):
     if not state.get('demo') and not has_access(state):
         return Reply("Para recomendarte según tus compras necesito que el equipo confirme este WhatsApp. "
                      "Mientras tanto puedo cotizarte con precios de Melinka. ¿Qué productos necesitas?",state)
-    state.pop('suggestions',None)
+    advisor.forget(state)
     if not state.get('demo'):
         selected = {line['refs'][0][0] for line in state['cart'] if len(line['refs'])==1}
         variants = [vid for vid in state.get('favorites',[]) if vid not in selected]
         if variants:
-            menu = _suggestions(data or catalog.load(fresh=True),variants,state,keep_cart=bool(state['cart']))
+            heading = "*Opciones para reponer* · Los llevaste en al menos dos días distintos."
+            menu = _suggestions(data or catalog.load(fresh=True),variants,state,keep_cart=bool(state['cart']),
+                                heading=heading,alongside=state.get('stage') in ('add','confirm','total'))
             if menu:
                 return menu
         if state['cart']:
@@ -356,6 +366,7 @@ def _recommend(catalog,state,data=None):
         return Reply("Por ahora no tengo sugerencias de reposición disponibles. "+ASK_PRODUCTS,state)
     if not state['cart']:
         state['suggestions'] = menu.options['suggestions']
+        state['suggestion_prices'] = menu.options['suggestion_prices']
         return Reply(menu.body,state)
     names = [pricing.display_name(dict(name=r[1],sec=r[2])) for r in menu.options['suggestions']]
     return Reply("Como reposición te sugiero "+", ".join(names)+". "
@@ -364,7 +375,8 @@ def _recommend(catalog,state,data=None):
 
 def _forget_profile(state):
     state['verified'] = False
-    for field in ('pilot','profile','favorites','suggestions'):
+    advisor.forget(state)
+    for field in ('pilot','profile','favorites'):
         state.pop(field,None)
 
 
@@ -414,6 +426,7 @@ def _history(catalog,phone,state,page,profile_rut,recommend,allow_demo):
             menu = None
         if menu and menu.options.get('suggestions'):
             state['suggestions'] = menu.options['suggestions']
+            state['suggestion_prices'] = menu.options['suggestion_prices']
         advice = menu.body if menu else "Para volver a consultar opciones de reposición, escribe !prueba sugerencias."
         if not compact and len(body)+len(advice)>800:
             body = purchase_history.overview(invoices)
@@ -422,7 +435,7 @@ def _history(catalog,phone,state,page,profile_rut,recommend,allow_demo):
 
 
 def _compare_dates(catalog,invoices,state):
-    state.pop('suggestions',None)
+    advisor.forget(state)
     days, missing = restock.lapsed(invoices,state)
     if len(days)<2:
         detail = f"Solo veo compras del {days[0]}." if days else "No veo compras facturadas."
@@ -469,14 +482,14 @@ def _personal_shop(catalog,phone,state,rut,action):
         if not has_access(customer) or customer.get('pilot')!=state.get('pilot'):
             return _expired(state)
         state['favorites'] = customer['variants']
-        seen = {ref[0] for ref in state.pop('suggestions',[])}
         data = catalog.load(fresh=True)
+        if action=='review':
+            action = advisor.Plan(habitual_only=True)
+        if isinstance(action,advisor.Plan):
+            return advisor.show(data,invoices,state,action,_suggestions)
+        advisor.forget(state)
         latest = action=='latest'
         reasons = restock.review(data,invoices,state,latest=latest)
-        if seen and not latest:
-            # Keep the eligibility and sales-based ranking, but avoid repeating
-            # an identical welcome menu when there are other eligible items.
-            reasons = dict(sorted(reasons.items(),key=lambda pair:pair[0] in seen))
         menu = _suggestions(data,reasons,state,keep_cart=bool(state['cart']),reasons=reasons,latest=latest)
         if latest and not menu:
             fallback = _recommend(catalog,state,data)
@@ -534,7 +547,13 @@ def _shop(catalog,text,state,interpreter=None):
         return offer
     if _personal_request(text) or restock.advice_for_cart(key):
         return _recommend(catalog,state)
+    if state.get('suggestions'):
+        picked = offer_choices.answer(catalog,state,text,_resolve)
+        if picked is not None:
+            return picked
     if customer_care.recap(key):
+        if state.get('alongside_cart'):
+            advisor.forget(state)
         if not cart:
             return Reply("Tu lista está vacía. "+ASK_PRODUCTS,state)
         body = conversation.recap(state)
@@ -552,7 +571,7 @@ def _shop(catalog,text,state,interpreter=None):
         if not state.get('quote_page'):
             return _resolve(catalog.load(fresh=True),state)
         return _resolve(catalog.load(fresh=True),state,final=state['stage']=='total',page=page)
-    text = route_order.normalize(text)
+    text = conversation.unaddress(route_order.normalize(text))
     packs = _answer_pack_choice(catalog,state,text)
     if packs:
         return packs
@@ -633,14 +652,6 @@ def _shop(catalog,text,state,interpreter=None):
 
     adding = bool(_ADD.match(text))
     text = _ADD.sub('',text)
-    picks = state.get('suggestions',[])
-    if picks:
-        pick = _PICK.fullmatch(text)
-        index = int(pick[3])-1 if pick else erp._choice(picks,text)
-        if index is not None and 0<=index<len(picks):
-            amount = _count(pick) if pick else dict(quantity=None,unit=None)
-            cart.append(dict(refs=[picks[index]],**amount))
-            return _resolve(catalog.load(fresh=True),state)
     pos = state.get('pos')
     count = erp._COUNT.fullmatch(text)
     if not adding and not count and product_options.handles(state,text):
@@ -690,6 +701,11 @@ def _shop(catalog,text,state,interpreter=None):
         if not plan.orders:
             return _clarification(state)
         data = catalog.load(fresh=True)
+        if plan.spoken:
+            plan = conversation.refine_spoken(text,state,interpreter,data,plan)
+            if plan is None:
+                return Reply("No pude identificar todos los productos. ¿Me repites la marca y el formato? "
+                             "Dejé tu lista igual.",state)
         if (not adding and plan.choice is None and state['stage'] in ('select','review')
                 and conversation.same_list(cart,plan.orders)):
             # The customer rewrote the pending list. Retain any SKU choices and
@@ -813,13 +829,28 @@ def batch(catalog, phone, texts, state=None, rut=None, *, allow_demo=False, inte
     if not active and customer_care._LONG in texts:
         return customer_care.reply(customer_care._LONG,state or dict(verified=None,stage='rut',cart=[]))
     if len(texts)==1 and not active and not rut:
-        care = customer_care.reply(texts[0],state or dict(verified=None,stage='rut',cart=[]),catalog)
-        if care:
-            return care
-        action = restock.request(' '.join(erp._tokens(texts[0])))
+        text = texts[0]
+        action = restock.request(' '.join(erp._tokens(text)))
+        if not action and purchase_history.page_for(text) is None:
+            action = advisor.detect(text,state or {})
+        # A question about the second suggestion must not become a selection
+        # or a request for a new product called "segunda".
+        if not isinstance(action,advisor.Plan) or action.detail is None:
+            care = customer_care.reply(text,state or dict(verified=None,stage='rut',cart=[]),catalog)
+            if care:
+                return care
         if action:
+            if action=='which':
+                state.pop('suggestion_pointed',None)
+                return Reply("¿De cuál opción hablamos? Dime el número que aparece junto al producto.",state)
             if not state or state.get('verified') is None:
-                return Reply(ASK_RUT,dict(state or {},verified=None,stage='rut',cart=[],restock=action))
+                # Retain just the broad intent until identification, never raw advice text.
+                pending = 'review' if action=='interpret' or isinstance(action,advisor.Plan) else action
+                return Reply(ASK_RUT,dict(state or {},verified=None,stage='rut',cart=[],restock=pending))
+            if action=='interpret' and has_access(state) and profile_rut:
+                action = advisor.understand(text,state,interpreter)
+                if isinstance(action,str):
+                    return advisor.clarify(state,text,action)
             return _personal_shop(catalog,phone,state,profile_rut,action)
     page = purchase_history.page_for(texts[0]) if len(texts)==1 else None
     if page is not None:
@@ -830,11 +861,10 @@ def batch(catalog, phone, texts, state=None, rut=None, *, allow_demo=False, inte
         if has_access(state or {}) and not rut:
             # Cart activity cannot prolong access to a customer's recommendations.
             wants_advice = any(_personal_request(t) or restock.advice_for_cart(' '.join(erp._tokens(t))) for t in texts)
-            picks = state.get('suggestions',[])
-            selecting = picks and any(_PICK.fullmatch(t) or erp._choice(picks,t) is not None
-                                      for t in (_ADD.sub('',t) for t in texts))
+            selecting = bool(state.get('suggestions')) and (
+                len(texts)>1 or offer_choices.handles(state,texts[0]))
             if not profile_rut:
-                if wants_advice:
+                if wants_advice or selecting:
                     return _expired(state)
                 _forget_profile(state)
             elif wants_advice or selecting:
@@ -843,7 +873,7 @@ def batch(catalog, phone, texts, state=None, rut=None, *, allow_demo=False, inte
                     return _expired(state)
                 state['favorites'] = customer['variants']
                 if wants_advice:
-                    state.pop('suggestions',None)
+                    advisor.forget(state)
         return _batch(catalog,phone,texts,state,rut,interpreter)
     reset = dict(verified=None,stage='rut',cart=[])
     if not allow_demo:

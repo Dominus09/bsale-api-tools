@@ -16,6 +16,7 @@ import checkout
 import customer_care
 import purchase_history
 import conversation
+import advisor
 import identity
 import luna
 import sales
@@ -341,7 +342,8 @@ class Chat:
             if not self._reserve(db,phone,source,db.one('SELECT budget FROM qc_settings')):
                 return None
         try:
-            parsed = conversation.interpret(self.key,message)
+            interpret = advisor.interpret if isinstance(message,advisor.Inquiry) else conversation.interpret
+            parsed = interpret(self.key,message)
         except luna.LunaError:
             with self.db.tx() as db:
                 db.run("UPDATE qc_usage SET state='unknown' WHERE source=?",source)

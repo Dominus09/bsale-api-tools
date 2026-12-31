@@ -1,12 +1,24 @@
-# Quillotana Chat 5.1 · Piloto Melinka
+# Quillotana Chat 6.0 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
-## Comprobar el despliegue de Luna 5.1
+## Comprobar el despliegue de Luna 6.0
 
 Con la API de la versión 5.0 ya instalada, basta con redesplegar el chat. Conserva el volumen, las variables y una sola instancia. Comprueba que **Asistente y consumo**, `/health` y la respuesta de WhatsApp a `!prueba versión` muestren la misma versión y los mismos diez caracteres. Identifican el código Python que está ejecutando el servicio. Si difieren, revisa la rama, el commit del despliegue y si otro proceso atiende el número. Una respuesta HTTP 200 por sí sola solo indica que el servicio está disponible.
 
 El historial se lee por páginas. La pregunta `!prueba qué productos he dejado de comprar` compara las últimas tres facturas agrupadas por día. Muestra hasta tres ejemplos ausentes en la fecha más reciente y fuera de la lista actual. Si no hay precios o stock verificables, puede mostrar el nombre y la fecha de compra sin cotizar. Una ausencia puntual no demuestra que el cliente haya abandonado el producto.
+
+### Probar la reposición conversacional
+
+Usa el contacto autorizado y espera cada respuesta. El permiso para el historial sigue venciendo a los 15 minutos. Las compras de la demo son ficticias.
+
+1. Envía `!prueba versión`, `!prueba hola` y luego `!prueba` seguido del RUT de prueba.
+2. Pregunta `!prueba Luna, si fuera tu negocio, ¿qué traerías esta vuelta?`. Se priorizan las fechas distintas de compra y los productos frecuentes que no aparecen en la compra más reciente. Se contrastan las últimas tres facturas con los habituales de los últimos 180 días. Una compra anterior no demuestra que el cliente haya agotado el producto.
+3. Si aparecen varias opciones, prueba `!prueba ¿por qué la segunda?` y `!prueba de esa dame dos cajas`. También puedes partir desde el menú con `!prueba del primero dos cajas y del tercero una` si hay tres opciones. Si ya tienes una cotización abierta, usa `!prueba agrega dos cajas de la opción 1` para distinguir la sugerencia de las líneas de tu lista.
+4. Prueba `!prueba tengo harto aceite, ¿qué bebidas me recomiendas hasta 20 lucas por caja?`. La comparación toma una caja completa por producto. El tope se aplica por caja y no al carrito. `!prueba ¿y otras?` busca alternativas. Para comparar precios por unidad, pregunta `!prueba de esas, ¿cuál sale menos por unidad?`. Los packs quedan fuera de esa comparación.
+5. Para retomar una cantidad o presentación pendiente usa `!prueba Luna, no caché, ¿cómo sigo?`. La ayuda deja intactas las cantidades.
+
+Las preguntas abiertas pueden consumir un intento de IA. El modelo recibe el texto de la consulta y dos indicadores sobre la existencia de un menú y una cotización. Solo propone la intención, el alcance y los filtros. El chat valida las palabras y el monto, vuelve a consultar los permisos del ERP y aplica los criterios sobre los productos autorizados. Los resultados dependen de las compras, la lista Melinka y el stock vigente de Bodega Central. No se adjuntan al modelo facturas ni fichas. Si el límite de IA se agota, el asistente usa lo que pueda reconocer localmente o pide una aclaración. Los ejemplos de respuesta no crean pedidos en Bsale.
 
 ### Una prueba de principio a fin
 

@@ -28,6 +28,8 @@
 !cart_edits.py
 !restock.py
 !customer_care.py
+!advisor.py
+!offer_choices.py
 !mixed_orders.py
 !sales.py
 !typo_match.py

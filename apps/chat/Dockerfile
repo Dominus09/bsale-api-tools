@@ -26,6 +26,7 @@ COPY auth.py service.py gowa.py luna.py catalog.py checkout.py identity.py erp.p
 COPY conversation.py order_text.py closing.py purchase_history.py product_options.py ./
 COPY mixed_orders.py sales.py typo_match.py ./
 COPY route_order.py quote_pages.py cart_edits.py restock.py customer_care.py ./
+COPY advisor.py offer_choices.py ./
 COPY --from=web /web/out ./out
 USER chat
 EXPOSE 8000
