@@ -67,7 +67,11 @@ class OperatorPilotTests(TestCase):
         self.assertNotIn('01/12/2026',latest)
         self.assertIn('Escudo Silver',latest)
         self.assertIn('Escudo Silver', self.send('sugerencias'))
-        self.catalog.history.assert_called_once()
+        # Each explicit recommendation from the last invoice rechecks the
+        # source. The generic suggestions command only needs frequent SKUs.
+        self.assertEqual(self.catalog.history.call_count,3)
+        self.assertIn('productos frecuentes',advice)
+        self.assertIn('productos frecuentes',latest)
 
     def test_long_history_then_recommendations_never_repeats_invoices(self):
         lines = [dict(name=f'JUGO DE EJEMPLO {i:02} 500 CC (SEC 24)',quantity='24') for i in range(50)]

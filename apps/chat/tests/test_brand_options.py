@@ -170,3 +170,18 @@ class BrandOptionsTests(TestCase):
             self.assert_order()
         self.send('quitar 6')
         self.assertEqual(self.cart(), self.first_five)
+
+    def test_compare_only_same_volume_and_keep_all_six_lines(self):
+        self.oils['Gota'].update(name='ACEITE GOTA 250 CC (SEC 12)',price='100')
+        self.oils['Isla'].update(price='850')
+        self.oils['Brisa'].update(price='750',stock=0)
+        self.assertIn('tamaño',self.send('¿cuál es el más barato?'))
+        reply=self.send('la más económica de 900 cc')
+        self.assertIn('Isla',reply)
+        self.assertIn('$850 por unidad',reply)
+        self.assertNotIn('Gota',reply)
+        self.assertNotIn('Brisa',reply)
+        self.assertTrue(self.view()['checkout']['lines'][-1]['pending'])
+        self.send('1')
+        self.assert_order()
+        self.assertEqual(self.cart()[-1]['refs'][0][0],self.oils['Isla']['id'])

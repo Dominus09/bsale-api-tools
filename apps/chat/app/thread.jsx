@@ -11,7 +11,7 @@ const quick = [
   ['Ofrecer total','¿Te doy el total de la cotización o quieres agregar otro producto?'],
 ];
 const checkoutStages = {
-  rut:'Esperando RUT', select:'Eligiendo presentación', add:'Agregando productos',
+  rut:'Esperando RUT', handoff:'Atención del equipo', select:'Eligiendo presentación', add:'Agregando productos',
   confirm:'Esperando confirmación', total:'Total calculado', review:'Producto por revisar',
 };
 
@@ -23,7 +23,8 @@ function CheckoutSummary({checkout}) {
       <small>{count} {count===1?'línea':'líneas'}</small>
     </div>
     <strong>{checkoutStages[stage]}</strong>
-    {checkout.pilot===true ? <small><b>Piloto por RUT · Datos reales</b></small> :
+    {stage==='handoff' ? <small>Lista para revisar con ventas</small> :
+    checkout.pilot===true ? <small><b>Piloto por RUT · Datos reales</b></small> :
     checkout.demo===true ? <>
       <small><b>Demo · Compras ficticias</b></small>
       <small>Para salir, envía <b>!prueba salir</b></small>

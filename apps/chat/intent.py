@@ -35,7 +35,8 @@ _AMOUNT = re.compile(
 )
 _OTHER = re.compile(
     r'\b(?:despachos?|repartos?|entregas?|envios?|horarios?|hablar|ayuda|facturas?|'
-    r'ejecutiv[oa]|vendedor|devolucion|reclamo|contacto|direccion|atencion|telefono|flete)\b'
+    r'ejecutiv[oa]|vendedor|devolucion|reclamo|contacto|direccion|atencion|telefono|flete|'
+    r'sucursal(?:es)?|ubicacion|credito|formas? de pago|medios? de pago|transferencias?|pago[s]?)\b'
 )
 _UNSAFE = re.compile(
     r'\b(?:no(?! retornables?\b)|nunca|tampoco|ni|pero|excepto|menos|cancela\w*|'

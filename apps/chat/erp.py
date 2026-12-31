@@ -1,17 +1,20 @@
 """Local Melinka search and deterministic answers. Never send a catalog to the model."""
 from dataclasses import dataclass
+from functools import lru_cache
 from decimal import Decimal
 import re
 import unicodedata
 
 import pricing
+import route_order
 from catalog import CatalogError
 
 PREFIX = '[Cotizador automático] '
 CLARIFY = ('¿Me indicas el producto, su formato y la cantidad? '
            'Por ejemplo, “2 cajas de Cristal lata 470 cc”.')
-LIST_HELP = ('Para cotizar juntos hasta 8 productos, escribe la cantidad y el formato de cada uno. '
-             'Por ejemplo, “!prueba 2 cajas de Cristal clásica 470 y 1 caja de Cristal Ultra 470”.')
+LIST_HELP = ('Puedes pedir hasta 8 productos en una frase con sus cantidades y formatos. '
+             'Por ejemplo, “!prueba 2 cajas de Cristal clásica 470 y 1 caja de Cristal Ultra 470”. '
+             'Si son más, envía un producto por línea con su cantidad, unidad y formato.')
 REPEAT = 'Para revisar la cotización, envíame de nuevo el producto, su formato y la cantidad.'
 _NUMBER = re.compile(r'(?:opci[oó]n\s*|la\s+)?([1-9])(?:[.)])?', re.I)
 _COUNT = re.compile(r'([1-9][0-9]{0,3})\s*(cajas?|cjs?|packs?|unidades?|unidad|unid|uds?)', re.I)
@@ -30,9 +33,23 @@ def _litres(match):
 
 def _tokens(text):
     text = ''.join(c for c in unicodedata.normalize('NFD', text.lower()) if not unicodedata.combining(c))
+    if 'gas' in text or 'coca' in text or 'azucar' in text:
+        text = route_order.normalize(text)
     text = re.sub(r'\b(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:litros?|lts?|l)\b', _litres, text)
     text = re.sub(r'\bsec[\s:.-]*[0-9]+\b', ' ', text)
     return re.findall(r'[a-z]+|[0-9]+', text.replace('cervezas', 'cerveza').replace('botellas', 'botella'))
+
+
+# Product labels only. Do not cache customer messages, prices, or inventory.
+@lru_cache(maxsize=16384)
+def _label_words(text):
+    return tuple(_tokens(text))
+
+
+def _regular_cola(tokens):
+    return ('coca' in tokens and 'cola' in tokens and
+            all(t.isdigit() or t in ('coca','cola','desechable','lata','lt','ml','cc','botella','retornable')
+                for t in tokens))
 
 
 def _classic(item):
@@ -70,20 +87,27 @@ def matches(items, query, *, assisted=False):
                 return False
         elif assisted and _PACK.search(item['name']):
             return False
-        tokens = _tokens(item['name'])
+        tokens = list(_label_words(item['name']))
+        if assisted and 'harina' in words and 'kg' in words:
+            weights = {a for a,b in zip(tokens,tokens[1:]) if b=='kg'}
+            if not all(w in weights for w in words if w.isdigit()):
+                return False
+        if assisted and 'coca' in words and 'cola' in tokens and 'coca' in tokens:
+            if _regular_cola(tokens):
+                tokens += ['normal','original','clasica']
         if assisted and words[0]=='aceite' and tokens[:1]!=['aceite']:
             return False  # e.g. atún en aceite
         if 'mistral' in words and 'mistral' in tokens and 'apple' in tokens:
             tokens.append('manzana')
         if ('cristal' in tokens or 'escudo' in tokens) and _classic(item):
             tokens += ['clasica','clasico','tradicional','normal']
-        category = _tokens(item['type'])
+        category = _label_words(item['type'])
         if assisted and not any(w in tokens and not w.isdigit() and w not in ('lata','botella') for w in words):
             return False
         for word in words:
             if word in tokens or (not word.isdigit() and word in category):
                 continue
-            if assisted or word.isdigit() or len(word)<2 or not any(t.startswith(word) for t in tokens + category):
+            if assisted or word.isdigit() or len(word)<2 or not any(t.startswith(word) for t in (*tokens,*category)):
                 return False
         return True
     found = [row for row in items if match(row)]
@@ -163,12 +187,12 @@ def _choice(refs, text):
         answer.pop()
     if not answer or len(answer)>5 or not all(w.isalpha() for w in answer):
         return None
-    if answer in (['normal'], ['tradicional'], ['clasico']):
+    if answer in (['normal'], ['tradicional'], ['clasico'], ['original']):
         answer = ['clasica']
     options = []
     for pos, ref in enumerate(refs):
         tokens = _tokens(ref[1])
-        if _classic({'name':ref[1]}):
+        if _classic({'name':ref[1]}) or _regular_cola(tokens):
             tokens.append('clasica')
         if all(w in tokens for w in answer):
             options.append(pos)

@@ -12,13 +12,32 @@ _PACK = re.compile(r'\bpacks?\b')
 _SIZE = re.compile(r'(?<!\w)[x×]\s*([1-9][0-9]?)(?:\s*(?:unid(?:ades)?|u))?\b'
                    r'(?!\s*(?:cajas?|cjs?|cjas?)\b)')
 _ADD = re.compile(r'^(?:agrega(?:me|le)?|agregar|suma(?:me|le)?|anade)\s+')
-_SHARED_UNIT = r'(?:unidades?|unidad|uds?|unid|cajas?|cjs?|packs?)'
+_SHARED_UNIT = r'(?:unidades?|unidad|uds?|unds?|unid|cajas?|cjs?|cjas?|cajitas?|packs?|pks?)'
 _SERIES = re.compile(
     rf'(?:(?:en\s+)?(?P<before>{_SHARED_UNIT})\s*[:\-]?\s+)?'
     r'(?P<values>[0-9]+(?:(?:\s*[,;]\s*|\s*\n\s*|\s+y\s+)[0-9]+){1,7})'
     r'(?:\s*,?\s*(?:ojo[ ,]+)?(?:(?:te (?:lo|las|los) (?:di|pase)|todas?|todos?|son)\s+)?'
-    rf'(?:en\s+)?(?P<after>{_SHARED_UNIT}))?(?:\s+porfa)?[.!]?'
+    rf'(?:en\s+)?(?P<after>{_SHARED_UNIT}))?(?:\s+(?:porfa|porfi|por favor))?[.!]?'
 )
+# Limit conversational substitutions to request framing. Product labels and
+# numerical specifications still have to come from the customer's message.
+_HELLO = re.compile(r'^(?:(?:wena+s?|buenas (?:tardes|noches)|buena+s?|hola+|buen(?:os)? dias?|'
+                    r'como (?:estas|estai|andan|estan))\b(?:[\s:]|[,.](?!\d))*)+')
+_REQUEST = re.compile(
+    r'^(?:(?:me|nos) )?(?:(?:puedes?|podrias?|podis) )?'
+    r'(?:cotizai|mandai|dai|anotai|agregai|echai|anota(?:me|le|s)?|ponme|ponle|echame|'
+    r'tirame|dejame|pasame|regalame|encargame|ocupo|llevare|manda[rs]?|envia(?:me|r)?|cotizar|dar|'
+    r'voy a necesitar|voy a llevar|necesito que me (?:mandes|anotes))\b[ :]*')
+_END = re.compile(r'(?:\s+(?:poh?|nomas|porfis?|porfa+|por favor|xfa+|xfavor|gracias))+$')
+_ABBREV = re.compile(rf'\b({_NUMBER})[ \t]*(cajitas?|cjas?|cjs?|latitas?|botellitas?|bots?|'
+                     r'unds?|uds?|unid|u)\b\.?(?!\d)')
+_HALF = re.compile(r'\b(?:(?:1|un) )?litro y medio\b')
+_VOLUME_ALIAS = re.compile(r'(?<=\d)[ \t]*(c\.c\.?|mls|ltrs?\.?|lts?\.)(?!\w)')
+_ELLIPSIS = re.compile(r'^una de (?=[a-zñ])')
+_CONNECTORS = re.compile(r'(?:,[ \t]*|[ \t]+)(?:y|e)[ \t]+(?:ademas|tambien)\b')
+_WEIGHTED = re.compile(r'(?<![a-zñ])(?:sacos?|kgs?|kilos?)\b')
+_FLOUR = re.compile(rf'\b({_NUMBER}) *sacos? (?:de )?(harina(?: [a-zñ]+){{0,6}}?) '
+                    r'(?:de )?([1-9]\d?) *(?:kgs?|kilos?)$')
 _NOT_AN_ORDER = re.compile(
     r'\b(?:sin\s+(?:packs?|cajas?)|saca\w*|borra\w*|elimina\w*|'
     r'reemplaza\w*|reduce\w*|en lugar de|pedido anterior|recomienda\w*|'
@@ -54,6 +73,53 @@ def series(text):
 
 def _framing(text):
     return not intent._FILLER.sub('', intent._BUY.sub('', intent._QUOTE.sub('', text))).strip()
+
+
+def _expand_unit(match):
+    n, marker = match.groups()
+    unit = {'c':'cajas','u':'unid','b':'botellas','l':'latas'}[marker[0]]
+    return n+' '+unit
+
+
+def _prepare(text):
+    text = re.sub(r'[¿?¡!]+', ' ', text)
+    text = re.sub(r'[ \t]+',' ',text).strip().rstrip('.')
+    text = _HELLO.sub('',text)
+    text = _VOLUME_ALIAS.sub(lambda m: ' '+{'c':'cc','l':'lt','m':'ml'}[m[1][0]],text)
+    text = _HALF.sub('1.5 litros',text)
+    text = re.sub(r'\bde (?:un )?litro\b', 'de 1 litro', text)
+    text = intent._VOLUME.sub(intent._litres,text)
+    text = _ABBREV.sub(_expand_unit,text)
+    text = _CONNECTORS.sub(' y ',text)
+    return text
+
+
+def colloquial(text):
+    """Use the richer local parser for everyday phrasing outside the basic grammar."""
+    s = text.lower().translate(intent._ACCENTS)
+    if _WEIGHTED.search(s) and re.search(r'\bharina\b',s):
+        return True
+    if not (intent._AMOUNT.search(s) or _ABBREV.search(s) or intent._QUOTE.search(s)
+            or _PACK.search(s) or re.search(r'\b\d{3,4}(?:cc|ml)?\b',s)):
+        return False
+    return bool(_ABBREV.search(s) or _HALF.search(s) or _VOLUME_ALIAS.search(s)
+                or re.search(r'\b(?:una de|wena+s?|porfis?|xfavor|xfa+|cotizai|mandai|dai|anotai|'
+                             r'agregai|echai|podis|ocupo|llevare|anotame|anotas|pasame|dejame|mandas)\b',s)
+                or _CONNECTORS.search(s))
+
+
+def _flour_order(part):
+    # The customer counts sacks. The explicitly stated weight identifies a
+    # format in the catalogue and must never multiply the requested count.
+    match = _FLOUR.search(part)
+    if not match or not _framing(part[:match.start()]):
+        return None
+    amount = _count(match[1])
+    name = intent.parse('precio '+match[2])
+    if (not amount or not name or not name.query or name.unit
+            or any(word in intent._NUMBERS for word in name.query.split())):
+        return None
+    return Request(f'{name.query} {match[3]} kg',amount,'unit')
 
 
 def _pack_order(part):
@@ -100,6 +166,8 @@ def _pack_order(part):
 
 def _line(part):
     part = _ADD.sub('', part)
+    if _WEIGHTED.search(part):
+        return _flour_order(part)
     count = _ONLY_COUNT.fullmatch(part)
     if count:
         amount = _count(count[1])
@@ -128,29 +196,48 @@ def extract(text: str) -> list[Request] | None:
     """
     if not text or not identity.safe_for_model(text):
         return None
-    s = text.lower().translate(intent._ACCENTS).replace('\r\n', '\n').strip()
-    s = re.sub(r'\bde[ \t]+(?:un[ \t]+)?litro\b', 'de 1 litro', s)
-    s = intent._VOLUME.sub(intent._litres, s)
+    s = _prepare(text.lower().translate(intent._ACCENTS).replace('\r\n', '\n'))
     s = re.sub(r'(?<=\d)(?=(?:pks?|pcks?|packs?)\b)', ' ', s)
     s = re.sub(r'\b(?:pks?|pcks?|packs?)(?=\b|x\s*\d)', 'pack ', s)
-    s = re.sub(r'[¿?¡!]+', ' ', s).strip().rstrip('.')
     if (intent._OTHER.search(s) or _NOT_AN_ORDER.search(s)
-            or not (_PACK.search(s) or _SIZE.search(s) or intent._AMOUNT.search(s) or intent._QUOTE.search(s)
-                    or intent._BUY.search(s) or re.search(r'\b\d{3,4}(?:ml|cc)?\b', s))):
+            or not (_WEIGHTED.search(s) or _PACK.search(s) or _SIZE.search(s) or intent._AMOUNT.search(s)
+                    or intent._QUOTE.search(s) or intent._BUY.search(s) or re.search(r'\b\d{3,4}(?:ml|cc)?\b', s))):
         return None
     s = intent._PRICE_AND_STOCK.sub('', s)
     # "..., y aceite" is a single separator. Keep empty or trailing lines
     # invalid rather than skipping ambiguous portions of the order.
     s = re.sub(r',[ \t]*(?:y|e)\b', ', ', s)
+    s = re.sub(r',[ \t]*\n','\n',s)
     parts = [p.strip() for p in intent._SEPARATOR.split(s)]
-    if len(parts) > 1 and parts[0] and not intent._FILLER.sub('', parts[0]).strip():
-        parts.pop(0)
-    if len(parts) > 1 and intent._THANKS.fullmatch(parts[-1]):
+    if len(parts) > 1 and parts[0]:
+        intro = _REQUEST.sub('',parts[0]).rstrip(':')
+        rest = intent._FILLER.sub('',intent._BUY.sub('',intent._QUOTE.sub('',intro))).strip()
+        if not rest or intent._HEADING.fullmatch(rest):
+            parts.pop(0)
+    if len(parts) > 1 and (intent._THANKS.fullmatch(parts[-1]) or _END.fullmatch(' '+parts[-1])):
         parts.pop()
     if not 1 <= len(parts) <= 8 or not all(parts):
         return None
+    if len(parts)>1 and all(p.startswith('- ') for p in parts) and len(re.findall(
+            r'(?m)^[ \t]*-\s+',s))==len(parts):
+        parts = [p[1:].lstrip() for p in parts]
     orders = []
-    for part in parts:
+    for index,part in enumerate(parts,1):
+        marker = intent._MARKER.match(part)
+        if marker:
+            if marker[1] and int(marker[1])!=index:
+                return None
+            part = part[marker.end():]
+        part = _END.sub('',_REQUEST.sub('',part)).strip()
+        # A singular "y una de Escudo" can refer to the immediately preceding
+        # explicit case. Bare numbers, mixed units and unnamed formats remain
+        # ambiguous, so never carry a quantity, brand, pack size or volume.
+        if _ELLIPSIS.match(part):
+            if (not orders or not all(r.quantity and r.query and r.unit=='box' for r in orders)
+                    or re.match(r'una de (?:las?|esas?|est[ao]s?|ellas?|cada|litros?|medio|otra)\b',part)
+                    or _PACK.search(part) or _SIZE.search(part)):
+                return None
+            part = _ELLIPSIS.sub('una caja de ',part)
         order = _line(part)
         if not order or (orders and bool(order.query) != bool(orders[0].query)):
             return None

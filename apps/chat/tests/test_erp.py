@@ -144,6 +144,9 @@ class QuotationPilot(unittest.TestCase):
     def test_only_ordinary_conversation_uses_luna(self):
         self.receive('20 cajas de Cristal Ultra 470')
         response=self.receive('¿Cuándo despachan a Melinka?')
+        self.assertIn('jueves o viernes',response['messages'][-1]['body'])
+        self.model.assert_not_called()
+        response=self.receive('¿Cómo funciona la distribución en las islas?')
         self.assertEqual(response['messages'][-1]['author'],'ai')
         self.model.assert_called_once()
         self.assertNotIn('$',str(self.model.call_args))

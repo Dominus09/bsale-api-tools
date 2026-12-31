@@ -148,7 +148,9 @@ class CheckoutTests(unittest.TestCase):
         self.assertNotIn(P,self.chat.identifiers)
         self.assertIn('por unidad',self.send('2 cajas de Cristal clásica 470'))
         self.model.assert_not_called()
-        self.send('¿Cuándo despachan?')
+        self.assertIn('jueves o viernes',self.send('¿Cuándo despachan?'))
+        self.model.assert_not_called()
+        self.send('¿Cómo funciona la distribución en las islas?')
         self.model.assert_called_once()
         for data in (str(self.model.call_args),json.dumps(self.view()),' '.join(self.db.raw.iterdump())):
             for secret in (RUT,'12345678','12345678-3'):

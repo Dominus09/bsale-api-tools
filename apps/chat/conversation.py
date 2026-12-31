@@ -75,7 +75,9 @@ def model_input(text, state):
     if not safe_text(text):
         return None
     context = []
-    for line in state['cart']:
+    for line in state['cart'][-8:]:
+        if line.get('reordered') or not line.get('query'):
+            continue
         query = line.get('query','')
         context.append([query[:72] if safe_text(query) else '',line['quantity'],line['unit']])
     message = json.dumps(dict(lista=context,menu=bool(_menu(state)),mensaje=text),
@@ -186,23 +188,28 @@ def plan(text,state,interpreter):
     partial = any(not l['quantity'] for l in state['cart'])
     if intent._OTHER.search(s) or not safe_text(text):
         return None
+    natural = order_text.colloquial(text)
     difficult = bool(_DIFFICULT.search(s) and (re.search(r'\d',s) or intent._AMOUNT.search(s)))
     litre = re.search(r'\bde (?:un )?litro\b',s)
-    if not (_PACKS.search(s) or choice is not None or partial or difficult or litre or
+    if not (natural or _PACKS.search(s) or choice is not None or partial or difficult or litre or
             (intent._BUY.search(s) and re.search(r'\by\b',s))):
         return None
-    if _BLOCK.search(intent._VOLUME.sub(intent._litres,s)):
-        return Plan([])
     target = _ADD.sub('',mixed[2]) if choice is not None else text
     requests = order_text.extract(target)
     local = Plan(requests,choice) if requests else None
+    if natural and choice is None:
+        return local or Plan([])
+    if _BLOCK.search(intent._VOLUME.sub(intent._litres,s)):
+        return Plan([])
     if not local and not (_PACKS.search(s) or difficult or choice is not None):
         return None
     # A complete unambiguous order, including a list of counts, costs no tokens.
     if local and choice is None and (not any(o.query for o in requests) or
             (not difficult and (litre or len(requests)>=3) and
              (all(o.quantity for o in requests) or all(not o.quantity for o in requests))) or
-            (not difficult and not _PACKS.search(s) and all(o.quantity for o in requests))):
+            (not difficult and not _PACKS.search(s) and all(o.quantity for o in requests)) or
+            (not difficult and len(requests)==1 and requests[0].unit=='pack' and requests[0].quantity
+             and pricing.pack_size({'name':requests[0].query}))):
         return local
     message = model_input(text,state) if interpreter else None
     if message:

@@ -13,6 +13,7 @@ from gowa import Gowa, GowaError
 from catalog import Catalog, CatalogError
 import erp
 import checkout
+import customer_care
 import purchase_history
 import conversation
 import identity
@@ -242,8 +243,12 @@ class Chat:
                 if not marker:
                     continue
                 text = raw[marker.end():].strip()
-                if not text or len(text.encode()) > luna.LATEST_BYTES or '\0' in text:
+                if not text or '\0' in text:
                     continue
+                if len(text.encode()) > luna.LATEST_BYTES:
+                    if not self.catalog.configured:
+                        continue
+                    text = customer_care._LONG
                 text,rut = identity.protect(text)
                 change = db.run("""INSERT INTO qc_messages(phone,remote_id,outgoing,body,ts,author)
                                 VALUES (?,?,0,?,?,'contact') ON CONFLICT DO NOTHING""",
@@ -314,9 +319,12 @@ class Chat:
             rut = entry[2]
         return [body for _,body in incoming],rut
 
-    def _reserve(self, db, phone, source, settings):
+    def _can_reserve(self, settings):
         budget = self.usage()
-        if budget['calls']>=MAX_CALLS or budget['spent']+luna.RESERVE_USD_MICRO>settings['budget']:
+        return budget['calls']<MAX_CALLS and budget['spent']+luna.RESERVE_USD_MICRO<=settings['budget']
+
+    def _reserve(self, db, phone, source, settings):
+        if not self._can_reserve(settings):
             return False
         db.run("""INSERT INTO qc_usage(source,month,phone,ts,state,cost)
                   VALUES (?,?,?,?,'pending',?)""",source,month(),phone,now(),luna.RESERVE_USD_MICRO)
@@ -368,7 +376,12 @@ class Chat:
         except CatalogError as exc:
             raise Conflict(str(exc)) from None
         if result is None:
-            return None
+            if not options or options.get('verified') is None or options.get('demo'):
+                return None
+            with self.db.tx(False) as db:
+                if self._can_reserve(db.one('SELECT budget FROM qc_settings')):
+                    return None
+            result = customer_care.when_limited(options)
         with self.db.tx() as db:
             self._pending(phone, source, auto)
             if json.dumps(self._session(phone))!=original:
@@ -409,6 +422,9 @@ class Chat:
                     return existing['draft']
                 raise Conflict('Este mensaje ya fue procesado o está en curso.')
             settings = db.one('SELECT * FROM qc_settings')
+            if self.catalog.configured:
+                settings['prompt'] = customer_care.context(settings['prompt'] or luna.DEFAULT_PROMPT,
+                                                           self._session(phone),luna.MAX_PROMPT)
             if not self._reserve(db,phone,source,settings):
                 raise Conflict('Se alcanzó el límite de IA del mes. Puedes responder manualmente.')
         try:
@@ -417,6 +433,8 @@ class Chat:
             public = history[-1:] if self.catalog.configured else history
             result = luna.generate(self.key, settings['prompt'], [
                 row for row in public if row['author']!='erp' and conversation.safe_text(row['body'])])
+            if self.catalog.configured:
+                result = dict(result,body=customer_care.checked_reply(result['body']))
         except luna.LunaError as error:
             with self.db.tx() as db:
                 db.run("UPDATE qc_usage SET state='unknown' WHERE source=?", source)
@@ -484,6 +502,16 @@ class Chat:
                 if (not approved and author=='staff' and body==checkout.OFFER and session
                         and session['stage'] in ('add','confirm','total') and session.get('prices')):
                     approved = dict(session,stage='confirm')
+                handoff = bool(approved and approved.pop('handoff',False))
+                if handoff:
+                    # Only an accepted, successfully delivered handoff pauses automation.
+                    self.profiles.pop(phone,None)
+                    self.identifiers.pop(phone,None)
+                    self.batches.pop(phone,None)
+                    db.run('DELETE FROM qc_quotes WHERE phone=?',phone)
+                    db.run('DELETE FROM qc_checkout WHERE phone=?',phone)
+                    approved = (dict(verified=None,stage='handoff',cart=approved['cart'])
+                                if approved.get('cart') else None)
                 if approved and 'stage' in approved:
                     db.run("""INSERT INTO qc_checkout(phone,ts,data) VALUES (?,?,?)
                         ON CONFLICT(phone) DO UPDATE SET ts=excluded.ts,data=excluded.data""",
@@ -492,7 +520,11 @@ class Chat:
                     db.run('DELETE FROM qc_checkout WHERE phone=?', phone)
                     self.profiles.pop(phone,None)
                 db.run("UPDATE qc_sends SET stage='sent' WHERE request_id=?", request_id)
-                db.run("UPDATE qc_contacts SET unread=0,status='open',issue='' WHERE phone=?", phone)
+                if handoff:
+                    db.run("UPDATE qc_contacts SET unread=1,status='open',mode='manual',mode_at=?,issue=? WHERE phone=?",
+                           now(),"Atención solicitada. Revisa la conversación y responde por aquí.",phone)
+                else:
+                    db.run("UPDATE qc_contacts SET unread=0,status='open',issue='' WHERE phone=?", phone)
 
     def loop(self):
         while not self.stop.is_set():

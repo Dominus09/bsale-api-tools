@@ -1,4 +1,4 @@
-# Quillotana Chat 3.5 · Piloto Melinka
+# Quillotana Chat 4.0 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
@@ -52,7 +52,23 @@ El piloto admite **20 intentos de IA al mes** en total, según la hora de Santia
 
 ## 4. Cotizar para Melinka
 
-Si ya funciona el catálogo, actualiza **primero la API del ERP** en `main` y después **Quillotana Chat** en `feat/quillotana-chat`. Se conserva `CHAT_ERP_TOKEN`. El chat crea su tabla local de sesiones al iniciar. Los mensajes y los contadores del piloto se mantienen.
+Para actualizar desde 3.5 con catálogo, identificación e historial operativos, redespliega solo **Quillotana Chat** desde `feat/quillotana-chat`. Conserva el volumen, el token y las variables actuales. Después del reinicio, activa **Automático** en el contacto autorizado y vuelve a identificar el negocio. Las conversaciones y los contadores se conservan.
+
+### Reposición y atención de ventas
+
+- `!prueba qué me falta reponer` cruza los productos frecuentes con las tres últimas facturas. Dos facturas del mismo día cuentan como una fecha para el mismo producto. Sugiere hasta tres opciones fuera de la lista con precio y stock comprobados. Es una orientación comercial. El asistente desconoce el inventario del negocio.
+- `!prueba qué me recomiendas de mi último pedido` prioriza la factura más reciente. Si no puede cotizar esos productos, avisa antes de mostrar otros habituales. La consulta vuelve a validar el acceso al historial.
+- `!prueba cotiza mi última factura` prepara una lista editable con las cantidades facturadas antes de devoluciones y precios actuales. Solo toma una factura, aun cuando haya varias del mismo día. Requiere una lista vacía. Ante líneas ambiguas o faltantes, pide revisión. Nunca registra un pedido.
+- Prueba `!prueba una caja de Vital sin gas 600 cc`. Si hay un complemento compatible, aparece aparte con el precio. La sugerencia automática se muestra una sola vez en listas cortas. Son pares definidos por presentación, no un pronóstico de demanda. Para consultar de nuevo usa `!prueba qué más me recomiendas`. Para añadirlo tras comprobar el precio y la disponibilidad, indica la cantidad con `!prueba agrega 2 cajas de la sugerencia`.
+- `!prueba súmale una caja a la Vital sin gas`, `!prueba quita la Vital con gas` y `!prueba deja el producto 1 en 3 cajas` modifican la cotización. Si hay dudas sobre la presentación, el chat pide precisión. Para saber el contenido de una caja, pregunta `!prueba cuántas trae la caja` y contesta con el nombre o la línea si hace falta.
+- Con un menú de marcas abierto, prueba `!prueba la más económica de 900 cc`. Se compara el precio por unidad o pack del mismo tamaño con disponibilidad para la cantidad indicada. El cliente elige antes de añadirla.
+- `!prueba vendedor`, una solicitud explícita de confirmar el pedido o un reclamo reconocido dejan la conversación pendiente en **Manual** tras el envío de la respuesta. En Copiloto se debe enviar el borrador sin editar. Ventas puede revisar la lista temporal en la bandeja. La identificación se cierra. El equipo confirma pagos, descuentos, pedidos y despachos. Esta aplicación no reserva stock ni escribe pedidos en el ERP.
+
+### Listas largas por WhatsApp
+
+El cotizador conversacional admite hasta **90 presentaciones distintas** por lista. Para más de ocho productos en un mensaje, escribe cada uno en una línea con cantidad, unidad, nombre y formato. El límite por mensaje es de 4096 bytes después de `!prueba`. Si lo superas, divídelo en bloques y espera una respuesta entre envíos. La herramienta manual de la bandeja permite hasta ocho productos.
+
+Las cotizaciones extensas se dividen en páginas de hasta seis productos. Prueba `!prueba detalle 1`, `!prueba siguiente` y `!prueba anterior`. El total incluye toda la lista y el chat vuelve a revisar precio y disponibilidad para todos los productos antes de mostrarlo. Si cambia un precio, pide una nueva confirmación. Si falta stock, indica qué línea debes revisar.
 
 ### Prueba temporal con compras reales por RUT
 
@@ -95,7 +111,7 @@ Elige **Automático** solo para el contacto de prueba autorizado. En **Copiloto*
 1. Escribe `!prueba Hola`. El asistente pide el RUT del negocio.
 2. Escribe `!prueba` seguido de un espacio y el RUT con dígito verificador. Se aceptan puntos y guion. Si ya indicaste los productos, se retoma esa consulta.
 3. Envía `!prueba 2 cajas de Cristal clásica 470`. Si hay varias presentaciones, elige una con `!prueba 1` o un nombre inequívoco como `!prueba la Ultra`.
-4. Envía `!prueba agrega 1 caja de Cristal Ultra 470`. Revisa el precio por unidad y por caja, y las cantidades. También puedes enviar varias líneas juntas, separadas por saltos de línea, comas, «y» o «+». Puedes completar cantidades y unidades en el siguiente mensaje. Se admiten hasta ocho presentaciones distintas.
+4. Envía `!prueba agrega 1 caja de Cristal Ultra 470`. Revisa el precio por unidad y por caja, y las cantidades. También puedes enviar varias líneas juntas, separadas por saltos de línea, comas, «y» o «+». Puedes completar cantidades y unidades en el siguiente mensaje. Para listas largas sigue las indicaciones anteriores.
 5. Escribe `!prueba listo`. Cuando el asistente ofrezca calcular el total, responde `!prueba sí`. Si el cliente pide expresamente `!prueba total` o `!prueba subtotal`, también se revisa la cotización completa.
 
 El asistente consulta el ERP al calcular. Si cambia el precio después de mostrarlo, solicita otra confirmación. Si falta precio, disponibilidad o formato, o si el stock es insuficiente, queda pendiente el total. Solo se muestran subtotales y total con impuestos al contar con todos los datos. Se redondea cada subtotal en pesos y se suman los importes mostrados. No se aplican descuentos ni se crean pedidos o reservas.
@@ -119,7 +135,7 @@ La API privada recibe RUT y teléfono en el cuerpo de las solicitudes POST de id
 
 El endpoint `/api/chat/melinka/customer` devuelve el tipo de acceso y hasta tres IDs de variantes con compras en al menos dos días de los últimos 180 días completos de Bodega Central. Se consideran devoluciones y se priorizan frecuencia y recencia. El chat comprueba precio y stock antes de sugerirlas. Esta consulta omite montos históricos, nombres de clientes y cantidades anteriores.
 
-El RUT recibido se sustituye por una marca en la bandeja. El chat mantiene el dato en memoria para su verificación durante un máximo de 15 minutos. El mensaje original sigue existiendo en WhatsApp y GOWA. Los pasos de identificación, consulta de compras y cálculo se hacen sin llamadas a OpenAI. Para otras consultas, cuando el ERP está configurado, Luna recibe solo el último mensaje apto.
+El RUT recibido se sustituye por una marca en la bandeja. El chat mantiene el dato en memoria para su verificación durante un máximo de 15 minutos. El mensaje original sigue existiendo en WhatsApp y GOWA. Los pasos de identificación, consulta de compras y cálculo se hacen sin llamadas a OpenAI. Para otras consultas, cuando el ERP está configurado, Luna recibe el último mensaje apto y una indicación de la etapa de atención. Las preguntas frecuentes sobre impuestos, contenido de cajas y días habituales de despacho se resuelven localmente.
 
 ### Últimas compras facturadas
 

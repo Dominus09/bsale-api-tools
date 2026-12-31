@@ -10,6 +10,7 @@ import pricing
 
 
 _PAGE = 5
+_CHEAP = re.compile(r'\b(?:mas (?:barat[ao]s?|economic[ao]s?)|menor precio|mas conveniente)\b')
 _LIST = re.compile(r'\b(?:marcas?|opciones?|alternativas?|variedades?|formatos?|presentaciones|precios?|disponibles?)\b')
 _MORE = re.compile(r'(?:mas|ver mas|siguiente|siguientes|otra|otras|otras mas|que mas|mas opciones|'
                    r'(?:que )?(?:otras|mas) (?:marcas|opciones|alternativas)(?: (?:hay|tienes|tienen))?)(?: porfa)?')
@@ -23,7 +24,7 @@ _ASK = re.compile(r'\b(?:hay|tienes?|tienen|disponible|cuales|que)\b')
 
 
 def _listing(key):
-    return (_LIST.search(key) or key in ('que hay','que tienes','que tienen','cuales','cuales tienes','cuales hay')
+    return (_LIST.search(key) or _CHEAP.search(key) or key.startswith(('que tienes de ','que tienen de ')) or key in ('que hay','que tienes','que tienen','cuales','cuales tienes','cuales hay')
             or re.fullmatch(r'(?:y )?(?:que|cuales) .+ (?:hay|tienes?|tienen|manejan|venden)(?: porfa)?',key))
 
 
@@ -131,6 +132,25 @@ def answer(data,state,text):
     candidates = _candidates(data,line)
     rows = _available(data,state,candidates)
     key = ' '.join(erp._tokens(text))
+    if _CHEAP.search(key):
+        # Compare the same content size. A cheaper small bottle or a smaller
+        # pack is not necessarily a better price for the requested product.
+        sizes = _ASK_VOLUME.findall(key)
+        terms = sizes if len(sizes)==1 else menu.get('terms',[])
+        subset = _filter(rows,terms)
+        def format_of(row):
+            words = erp._tokens(row['name'])
+            volume = [n for n,u in zip(words,words[1:]) if n.isdigit() and u in ('cc','ml')]
+            return ((volume[0] if len(volume)==1 else None),pricing.pack_size(row) if pricing.is_pack(row) else 1)
+        formats = {format_of(r) for r in subset}
+        if not subset:
+            return _show(state,rows,notice="No encontré opciones para ese formato. ")
+        if len(formats)!=1 or None in next(iter(formats)):
+            return _show(state,rows,notice="¿Qué tamaño quieres comparar? Por ejemplo, !prueba la más barata de 900 cc. ")
+        best = min(Decimal(r['price']) for r in subset)
+        options = [r for r in subset if Decimal(r['price'])==best]
+        return _show(state,options[:_PAGE],terms=terms,notice="Menor precio por "+(
+            "pack" if pricing.is_pack(options[0]) else "unidad")+" para ese formato. ")
     if _MORE.fullmatch(key) or key in _BACK:
         offset = menu.get('offset',0)+(_PAGE if _MORE.fullmatch(key) else -_PAGE)
         terms = menu.get('terms',[])
@@ -150,7 +170,7 @@ def answer(data,state,text):
     choices = menu.get('choices',[])
     if pick:
         index = int(pick[1])-1
-        if index>=len(choices) or '?' in text or re.search(r'[-+.,]\d',text):
+        if index>=len(choices) or '?' in text or re.search(r'[-+−–—]|[.,]\d',text):
             return _show(state,rows,notice="Revisa el número de la opción. ")
         ref,price = choices[index]
     else:
