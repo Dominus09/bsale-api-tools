@@ -199,12 +199,13 @@ def _choice(refs, text):
     return options[0] if len(options) == 1 else None
 
 
+def _menu_label(ref):
+    item = dict(name=ref[1],sec=ref[2])
+    return pricing.display_name(item) + pricing.case_suffix(item)
+
+
 def _menu(refs, options, title):
-    labels = []
-    for index, ref in enumerate(refs, 1):
-        name = pricing.display_name(dict(name=ref[1], sec=ref[2]))
-        unit = " packs" if pricing.is_pack({'name':ref[1]}) else ""
-        labels.append(f"{index}. {name}" + (f" · caja de {ref[2]}{unit}" if ref[2] else ""))
+    labels = [f"{index}. {_menu_label(ref)}" for index,ref in enumerate(refs,1)]
     body = title+'\n'+'\n'.join(labels)+'\nResponde con la opción, por ejemplo !prueba 1.'
     return Reply(body, options) if len(body)<=1800 else Reply(REPEAT, options)
 

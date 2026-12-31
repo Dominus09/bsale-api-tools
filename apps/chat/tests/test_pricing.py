@@ -12,13 +12,23 @@ ITEM = dict(id=8, name="Cristal Clásica Lata 470 cc SEC 24", type="Cerveza", ba
 
 class PricingTests(unittest.TestCase):
     def test_price_reference_in_units_then_cases(self):
-        self.assertEqual(price_label(dict(ITEM, price="765")), "$765 por unidad · $18.360 por caja")
+        self.assertEqual(price_label(dict(ITEM, price="765")), "$765 por unidad · $18.360 por caja de 24 unidades")
         self.assertEqual(price_label(dict(ITEM, price="765", sec=None)), "$765 por unidad")
         self.assertEqual(price_label(dict(ITEM, price=None)), "")
         with localcontext() as ctx:
             ctx.prec = 4
-            self.assertEqual(price_label(ITEM), "$1.235 aprox. por unidad · $29.629 aprox. por caja")
-            self.assertEqual(price_label(dict(ITEM, price="0.25")), "$0,25 por unidad · $6 por caja")
+            self.assertEqual(price_label(ITEM), "$1.235 aprox. por unidad · $29.629 aprox. por caja de 24 unidades")
+            self.assertEqual(price_label(dict(ITEM, price="0.25")), "$0,25 por unidad · $6 por caja de 24 unidades")
+
+    def test_show_each_case_size_independently_of_sale_multiple(self):
+        oil = dict(ITEM,name="Aceite 900 cc",price="2000",step=6,sec=12)
+        self.assertEqual(price_label(oil), "$2.000 por unidad · $24.000 por caja de 12 unidades")
+        self.assertIn("por caja de 15 unidades",price_label(dict(oil,sec=15)))
+        for text in (preview([(oil,6,"unit")],NOW)["body"],quote(oil,6,"unit",NOW)["body"]):
+            self.assertIn("por caja de 12 unidades\n6 unidades",text)
+        self.assertEqual(price_label(dict(oil,sec=1,step=1)),
+                         "$2.000 por unidad · $2.000 por caja de 1 unidad")
+        self.assertNotIn("caja",price_label(dict(oil,sec=None,name="Aceite 900 cc SEC 24")))
 
     def test_single_preview_shows_prices_before_quantity_and_holds_total(self):
         item = dict(ITEM, price="765", price_at=NOW-86400)
@@ -68,7 +78,7 @@ class PricingTests(unittest.TestCase):
                 final = basket(selections, NOW)
                 self.assertEqual(first["lines"], final["lines"])
                 self.assertFalse(first["available"])
-                self.assertIn(price_label(good), first["body"])
+                self.assertIn("$765 por unidad · $18.360 por caja\n3 cajas de 24 unidades (72 unidades)", first["body"])
                 self.assertEqual(first["body"].count("$"), 2)
                 self.assertIn(reason, first["body"])
                 self.assertNotIn("?", first["body"])

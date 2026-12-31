@@ -60,7 +60,7 @@ class WhatsAppV3(TestCase):
         self.assertEqual(self.view()['checkout']['count'],2)
         result = self.send(SECOND)
         self.assertIn('10 cajas de Cristal 470',result)
-        self.assertIn('10 packs de Cristal lata 350 cc x12 (5 cajas)',result)
+        self.assertIn('10 packs de Cristal lata 350 cc x12 (5 cajas de 2 packs de 12 unidades)',result)
         self.assertIn('2. Cristal Ultra',result)
         self.assertNotIn('$',result)
         lines = self.view()['checkout']['lines']

@@ -21,7 +21,7 @@ def is_pack(item):
 
 
 def pack_size(item):
-    """Number inside the retail pack, used for matching only. Never a case factor."""
+    """Number inside the retail pack, used for matching and display. Never a case factor."""
     if not is_pack(item):
         return None
     sizes = {int(m[1]) for pattern in (_PACK_COUNT, _INNER_SIZE) for m in pattern.finditer(item["name"])}
@@ -59,21 +59,45 @@ def _display(value: Decimal) -> str:
     return _clp(rounded) + (" aprox." if rounded != value else "")
 
 
-def _label(price: Decimal, sec: int | None, pack=False) -> str:
-    label = f"{_display(price)} por {'pack' if pack else 'unidad'}"
-    if sec is not None:
-        if type(sec) is not int or sec < 1:
-            raise ValueError("Formato de venta inválido.")
+def case_contents(item):
+    """The ERP case factor counts sale units, not the minimum order or loose cans."""
+    sec = item.get("sec")
+    if sec is None:
+        return ""
+    if type(sec) is not int or sec < 1:
+        raise ValueError("Formato de venta inválido.")
+    content = _unit_count(sec, is_pack(item))
+    inside = pack_size(item)
+    if inside:
+        content += " de " + _unit_count(inside)
+    return content
+
+
+def case_suffix(item):
+    content = case_contents(item)
+    return " · caja de " + content if content else ""
+
+
+def _label(price: Decimal, item: dict, *, ordered_boxes=False) -> str:
+    sec = item.get("sec")
+    label = f"{_display(price)} por {'pack' if is_pack(item) else 'unidad'}"
+    content = case_contents(item)
+    if content:
+        # A box order already gives the case size in its quantity line.
+        if ordered_boxes and (inside := pack_size(item)):
+            label += " de " + _unit_count(inside)
         with localcontext() as ctx:
             ctx.prec = max(28, len(price.as_tuple().digits) + len(str(sec)))
             label += f" · {_display(price * sec)} por caja"
+        if not ordered_boxes:
+            label += " de " + content
     return label
 
 
 def price_label(item):
     """A price reference from the age-filtered catalog, independent of order size."""
     price = _price(item.get("price"))
-    return _label(price, item.get("sec"), is_pack(item)) if price is not None else ""
+    return _label(price, item) if price is not None else ""
 
 
 def _unit_count(n: int, pack=False) -> str:
@@ -172,7 +196,7 @@ def _calculate(item: dict, quantity: int, unit: Literal["box", "unit", "pack"], 
     if not total:
         return result(f"{status}\nEl equipo debe confirmar el precio.")
     return result(f"*Total con impuestos {_clp(total)}*\n{status}\nEsta cotización no reserva stock.",
-                  total, _label(price, sec, pack))
+                  total, _label(price, item, ordered_boxes=unit=="box"))
 
 
 def quote(item, quantity, unit, checked_at):

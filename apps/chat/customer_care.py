@@ -83,14 +83,12 @@ def _box_answer(ref):
     label = pricing.display_name(item)
     if not count:
         return f"Necesito que ventas confirme el formato de {label}. Escribe !prueba vendedor."
-    if pricing.is_pack(item):
-        unit = 'pack' if count==1 else 'packs'
-        inside = pricing.pack_size(item)
-        if inside:
-            unit += f" de {inside} unidades ({count*inside} unidades en total)"
-    else:
-        unit = 'unidad' if count==1 else 'unidades'
-    return f"La caja de {label} trae {count} {unit}."
+    content = pricing.case_contents(item)
+    inside = pricing.pack_size(item)
+    if inside:
+        content += f" ({pricing._unit_count(count * inside)} en total)"
+    return f"La caja de {label} trae {content}."
+
 
 
 def _box_reply(key,state,catalog):

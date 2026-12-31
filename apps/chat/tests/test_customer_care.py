@@ -32,6 +32,14 @@ class CareTests(TestCase):
         ]
         self.catalog.history.return_value = dict(verified=True,purchases=self.invoices)
 
+    def test_case_sizes_in_suggestions_and_cart_before_the_total(self):
+        suggestions = self.send(RUT)
+        self.assertIn('por caja de 12 unidades',suggestions)
+        self.assertIn('por caja de 6 unidades',suggestions)
+        reply = self.send('1 caja de Vital sin gas 600')
+        self.assertIn('por caja de 12 unidades',reply)
+        self.assertIn('12 unidades por caja',self.send('qué llevo'))
+
     def test_optional_complement_is_not_in_total_or_user_cart(self):
         self.send(RUT)
         first = self.send('1 caja de Vital sin gas 600')

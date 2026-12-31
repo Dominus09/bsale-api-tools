@@ -277,12 +277,18 @@ def recap(state):
     labels = []
     for line,item in zip(state['cart'],summary(state)):
         name = item['name'][:68]
-        if line['unit']=='pack' and line['quantity']:
+        packs = line['quantity'] if line['unit']=='pack' else None
+        if packs:
             name = re.sub(r'\bpack\s+','',name,flags=re.I)
-            sec = line['refs'][0][2] if len(line['refs'])==1 else None
-            if sec and line['quantity']%sec==0:
-                n = line['quantity']//sec
-                name += f" ({n} {'caja' if n==1 else 'cajas'})"
+        if len(line['refs'])==1:
+            ref = line['refs'][0]
+            sec = ref[2]
+            content = pricing.case_contents(dict(name=ref[1],sec=sec))
+            if content and packs and packs % sec == 0:
+                n = packs // sec
+                name += f" ({n} {'caja' if n==1 else 'cajas'} de {content})"
+            elif content:
+                name += f" ({content} por caja)"
         labels.append((item['amount']+' de ' if item['amount'] else '')+name)
     if len(labels)>3:
         return '\n'.join(f"{i}. {label}" for i,label in enumerate(labels,1))

@@ -31,7 +31,9 @@ class MixedOrders(unittest.TestCase):
         self.send(flow.RUT)
 
     def open_menu(self):
-        self.assertIn('Smartprice',self.send('necesito cotizar aceite'))
+        menu = self.send('necesito cotizar aceite')
+        self.assertIn('Smartprice',menu)
+        self.assertIn('por caja de 12 unidades',menu)
 
     def check_rows(self):
         lines = self.cart()[-3:]
@@ -46,6 +48,8 @@ class MixedOrders(unittest.TestCase):
         self.check_rows()
         self.assertIn('Smartprice',reply)
         self.assertIn('la normal y los packs de 350',reply)
+        self.assertIn('caja de 24 unidades',reply)
+        self.assertIn('Cada caja trae 2 packs de 12 unidades',reply)
         self.assertEqual([r[0] for r in self.cart()[2]['refs']],[4,17])
         self.assertEqual(len(self.cart()),3)
         self.send(LIST)

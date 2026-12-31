@@ -270,7 +270,7 @@ def _resolve(data, state, *, final=False, page=None):
             line.update(quantity=None,unit=None)
             return Reply(f"¿Qué cantidad de {pricing.display_name(current)} necesitas en cajas o unidades?",state)
         if not line['quantity'] or not line['unit']:
-            prompt = (f"¿Cuántas cajas de {current['sec']} unidades necesitas? Por ejemplo, !prueba 2 cajas."
+            prompt = ("¿Cuántas cajas necesitas? Por ejemplo, !prueba 2 cajas."
                       if current['sec'] else "¿Cuántas unidades necesitas? Por ejemplo, !prueba 2 unidades.")
             if pack:
                 prompt = "¿Cuántos packs necesitas? Por ejemplo, !prueba 2 packs."
@@ -282,7 +282,7 @@ def _resolve(data, state, *, final=False, page=None):
         rows.append((current,line['quantity'],line['unit']))
         included.add(ref[0])
     state.pop('pos',None)
-    if len(rows)>8 or sum(len(r['name'])+160 for r,_,_ in rows)>1650:
+    if len(rows)>8 or sum(len(r['name'])+160+len(pricing.case_suffix(r)) for r,_,_ in rows)>1650:
         rendered = quote_pages.render(rows,data['checked_at'],state,final,FINISH,MORE,_line_hint,page,keep_confirmation)
         if page is None and state['stage']=='review':
             return _pack_review(rows,data['checked_at'],state) or rendered
@@ -459,7 +459,9 @@ def _personal_shop(catalog,phone,state,rut,action):
 def _updated(result,notice):
     cart = result.options['cart']
     if result.options.get('stage')=='select' and 3<len(cart)<=8:
-        notice += '\n'+conversation.recap(result.options)
+        recap = conversation.recap(result.options)
+        if len(notice)+len(recap)+len(result.body)+3<=1900:
+            notice += '\n'+recap
     return Reply(notice+'\n\n'+result.body,result.options)
 
 

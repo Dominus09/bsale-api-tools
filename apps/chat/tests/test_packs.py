@@ -56,11 +56,11 @@ class CommercialPacks(unittest.TestCase):
         rows = [(LOOSE, 10, "box"), (PACK, 10, "pack")]
         first = pricing.preview(rows, NOW)
         self.assertEqual([r["units"] for r in first["lines"]], [240, 10])
-        self.assertIn("$8.000 por pack · $16.000 por caja\n10 packs (5 cajas)", first["body"])
+        self.assertIn("$8.000 por pack · $16.000 por caja de 2 packs de 12 unidades\n10 packs (5 cajas)", first["body"])
         self.assertIn("Cristal pack lata 350 cc x12", first["body"])
         self.assertNotIn("Subtotal", first["body"])
         self.assertNotIn("SEC", first["body"])
-        self.assertEqual(pricing.price_label(PACK), "$8.000 por pack · $16.000 por caja")
+        self.assertEqual(pricing.price_label(PACK), "$8.000 por pack · $16.000 por caja de 2 packs de 12 unidades")
         final = pricing.basket(rows, NOW)
         self.assertEqual(final["total"], 263600)
         self.assertIn("Subtotal $80.000", final["body"])
@@ -68,6 +68,18 @@ class CommercialPacks(unittest.TestCase):
         for qty, unit in ((10, "pack"), (5, "box"), (10, "unit")):
             line = pricing.quote(PACK, qty, unit, NOW)
             self.assertEqual((line["units"], line["total"]), (10, 80000))
+
+    def test_pack_contents_never_change_box_prices_or_billed_units(self):
+        item = dict(PACK, step=1)
+        body = pricing.quote(item, 2, "box", NOW)["body"]
+        self.assertIn("$8.000 por pack de 12 unidades · $16.000 por caja",body)
+        self.assertIn("2 cajas de 2 packs (4 packs)",body)
+        self.assertIn("Total con impuestos $32.000",body)
+        self.assertIn("por caja de 2 packs de 12 unidades",pricing.quote(item,1,"pack",NOW)["body"])
+        for name in ("Pack Cristal 350 cc", "Pack x12 o x6"):
+            self.assertEqual(pricing.price_label(dict(item,name=name)),
+                             "$8.000 por pack · $16.000 por caja de 2 packs")
+        self.assertEqual(pricing.case_contents(dict(item,sec=1)),"1 pack de 12 unidades")
 
     def test_unknown_case_size_is_never_inferred_from_inner_size(self):
         item = dict(PACK, sec=None)

@@ -279,10 +279,14 @@ def paired_prompt(state):
         return None
     if any(erp._choice([r],str(sizes[0])) is not None for r in current['refs']):
         return None
-    labels = [f"{i}. {pricing.display_name({'name':ref[1],'sec':ref[2]})}"
-              for i,ref in enumerate(current['refs'],1)]
+    labels = [f"{i}. {erp._menu_label(ref)}" for i,ref in enumerate(current['refs'],1)]
+    contents = {pricing.case_contents(dict(name=r[1],sec=r[2])) for r in pack}
+    if len(contents)!=1:
+        return None  # Different cases require separate, fully labelled options.
+    content = contents.pop()
+    box = f"Cada caja trae {content}. " if content else ""
     if any(len(label)>95 for label in labels):
         return None
     return erp.Reply(conversation.recap(state)+"\n\n¿Qué variedad prefieres para las latas?\n"
         +"\n".join(labels)+f"\n\n¿Y los packs, de {sizes[0]} o {sizes[1]} cc? "
-        +f"Puedes responder las dos de una, por ejemplo «!prueba la normal y los packs de {sizes[0]}».",state)
+        +box+f"Puedes responder las dos de una, por ejemplo «!prueba la normal y los packs de {sizes[0]}».",state)

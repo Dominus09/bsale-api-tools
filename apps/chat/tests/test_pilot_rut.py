@@ -74,7 +74,7 @@ class OperatorPilotTests(TestCase):
         self.assertIn('productos frecuentes',latest)
 
     def test_long_history_then_recommendations_never_repeats_invoices(self):
-        lines = [dict(name=f'JUGO DE EJEMPLO {i:02} 500 CC (SEC 24)',quantity='24') for i in range(50)]
+        lines = [dict(name=f'JUGO DE EJEMPLO {i:02} 500 CC (SEC 24)',quantity='96') for i in range(50)]
         invoices = [dict(date='2026-12-29',items=lines)] + INVOICES['purchases'][1:]
         self.catalog.history.return_value = dict(**PILOT,purchases=invoices)
         greeting = self.send(RUT)
@@ -86,10 +86,10 @@ class OperatorPilotTests(TestCase):
         self.items[2].update(price='795')
         self.items[0].update(stock=0)
         advice = self.send('que me recomiendas de mis compras anteriores?')
-        for text in ('Compras facturadas','Ejemplo','29/12/2026','Cristal','!prueba historial','24 unidades'):
+        for text in ('Compras facturadas','Ejemplo','29/12/2026','Cristal','!prueba historial','96 unidades'):
             self.assertNotIn(text,advice)
         self.assertIn('1. Escudo Silver',advice)
-        self.assertIn('$795 por unidad',advice)
+        self.assertIn('$795 por unidad · $19.080 por caja de 24 unidades',advice)
         self.catalog.history.assert_called_once()
         self.assertIn('Ejemplo 00',self.send('historial'))
         self.assertIn('Ejemplo 49',self.send('historial 2'))
