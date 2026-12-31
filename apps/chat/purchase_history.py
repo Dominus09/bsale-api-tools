@@ -107,41 +107,97 @@ def _line(item):
         unit = 'pack' if quantity==1 else 'packs'
     else:
         unit = 'unidad' if quantity==1 else 'unidades'
+    return f'• {product_label(item)} · {n} {unit}'
+
+
+def product_label(item):
     # Only remove the technical SEC suffix. No conversion from billed units to cases.
     sec = _SEC.search(item['name'])
     name = pricing.display_name(dict(name=item['name'], sec=int(sec[1]) if sec else None))
     name = ' '.join(name.translate(str.maketrans('*~_\x60@', ' - \u2019＠')).split())
-    return f'• {name} · {n} {unit}'
+    return name
+
+
+# Keep explicit pages short even when each label happens to be tiny. Check
+# UTF-16 size as well so long names never have to be cut in the middle.
+_PAGE_LINES = 8
+_PAGE_UNITS = 720
+_PREVIEW_LINES = 5
+
+
+def _size(text):
+    return len(text.encode('utf-16-le')) // 2
+
+
+def _invoice_parts(index, purchase):
+    items = purchase['items']
+    stamp = date.fromisoformat(purchase['date']).strftime('%d/%m/%Y')
+    start = 0
+    while start < len(items):
+        # When the first invoice spans pages, its first page is also the
+        # preview. Both routes can then continue directly at 'historial 2'.
+        limit = _PREVIEW_LINES if index == 1 and not start and len(items) > _PAGE_LINES else _PAGE_LINES
+        suffix = ' (continuación)' if start else ''
+        heading = f'*Factura {index} · {stamp}{suffix}*'
+        lines = []
+        units = _size(heading)
+        for item in items[start:start+limit]:
+            line = _line(item)
+            width = _size(line) + 1
+            if lines and units + width > _PAGE_UNITS:
+                break
+            lines.append(line)
+            units += width
+        start += len(lines)
+        yield heading, lines
 
 
 def _pages(purchases):
-    # Leave room for the heading and continuation hint, including UTF-16 clients.
-    blocks, size = [], 0
-    for index,purchase in enumerate(purchases,1):
-        stamp = date.fromisoformat(purchase['date']).strftime('%d/%m/%Y')
-        heading = f'*{index}. {stamp}*'
-        split = False
-        for item in purchase['items']:
-            line = _line(item)
-            piece = (heading+'\n' if heading else '') + line
-            if size + len(piece.encode('utf-16-le'))//2 + 2 > 1430 and blocks:
-                yield '\n'.join(blocks)
-                blocks, size = [], 0
-                if not heading:
-                    heading = f'*{index}. {stamp} (continuación)*'
-                    split = True
-                piece = heading+'\n'+line
-            if blocks and heading:
-                blocks.append('')
-            blocks.append(piece)
-            size += len(piece.encode('utf-16-le'))//2 + 2
-            heading = ''
-        if split:
-            # Never append another invoice to the last page of a long first invoice.
-            yield '\n'.join(blocks)
-            blocks, size = [], 0
-    if blocks:
-        yield '\n'.join(blocks)
+    """Share a page only between short invoices that fit in full."""
+    body, count = '', 0
+    for index, purchase in enumerate(purchases, 1):
+        parts = [(heading + '\n' + '\n'.join(lines), len(lines))
+                 for heading, lines in _invoice_parts(index, purchase)]
+        if len(parts) != 1:
+            if body:
+                yield body
+                body, count = '', 0
+            for block, _ in parts:
+                yield block
+            continue
+        block, length = parts[0]
+        if body and (count + length > _PAGE_LINES or _size(body) + _size(block) + 2 > _PAGE_UNITS):
+            yield body
+            body, count = '', 0
+        body = body + '\n\n' + block if body else block
+        count += length
+    if body:
+        yield body
+
+
+def _preview(recent, demo):
+    """Show the latest invoice, not all invoices with the same date."""
+    invoice = recent[0]
+    count = len(invoice['items'])
+    _, lines = next(_invoice_parts(1, invoice))
+    next_page = len(lines) < count
+    if count > 6 and len(lines) > _PREVIEW_LINES:
+        # A seven- or eight-line invoice fits on a full history page.
+        # Link to its beginning, not to a page that skips its final lines.
+        lines = lines[:_PREVIEW_LINES]
+        next_page = False
+    title = '*Demo · Compras ficticias*' if demo else '*Tu última factura*'
+    stamp = date.fromisoformat(invoice['date']).strftime('%d/%m/%Y')
+    body = f'{title} · {stamp}\nCantidades facturadas, sin descontar devoluciones.\n\n' + '\n'.join(lines)
+    if len(recent) > 1 and recent[1]['date'] == invoice['date']:
+        body += '\n\nHay más de una factura de ese día. Aquí va solo la última.'
+    remaining = count - len(lines)
+    if remaining:
+        body += '\n\n' + ('Queda 1 línea.' if remaining == 1 else f'Quedan {remaining} líneas.')
+        body += ' Sigue con !prueba historial 2.' if next_page else ' Para verla completa, escribe !prueba historial.'
+    elif len(recent) > 1:
+        body += '\n\nPara ver las demás facturas, escribe !prueba historial.'
+    return body
 
 
 def render(purchases, page, *, demo=False):
@@ -150,13 +206,14 @@ def render(purchases, page, *, demo=False):
     if not purchases:
         return title+'\nNo encontré compras facturadas para mostrar.'
     recent = sorted(purchases, key=lambda p:p['date'], reverse=True)[:3]
-    pages = list(_pages(recent[:1] if page==0 else recent))
-    index = max(0,page-1)
-    if page<0 or index>=len(pages):
+    if page == 0:
+        return _preview(recent, demo)
+    pages = list(_pages(recent))
+    if page < 1 or page > len(pages):
         return title+'\nEsa página no está disponible. Escribe !prueba historial para volver al inicio.'
-    body = title+'\nCantidades facturadas, sin descontar devoluciones.\n\n'+pages[index]
-    if index+1<len(pages):
-        return body+f'\n\nPara seguir leyendo, escribe !prueba historial {index+2}.'
-    if page==0 and len(recent)>1:
-        return body+'\n\nPara ver las demás compras, escribe !prueba historial.'
+    if len(pages) > 1:
+        title += f' · Página {page} de {len(pages)}'
+    body = title+'\nCantidades facturadas, sin descontar devoluciones.\n\n'+pages[page-1]
+    if page < len(pages):
+        body += f'\n\nSigue con !prueba historial {page+1}.'
     return body

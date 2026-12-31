@@ -2,6 +2,7 @@
 from decimal import Decimal
 import re
 
+import closing
 import conversation
 import erp
 import intent
@@ -95,6 +96,19 @@ _CLARIFY = re.compile(
     r'(?:(?:la|el|las|los) )?(?:(packs?|latas?|botellas?) )?(?:de )?'
     r'(normal|tradicional|clasica|clasico|original|ultra|silver|[1-9]\d{2,3}(?: cc| ml)?)'
     r'(?: porfa| por favor| po| nomas| no mas| gracias)*')
+_SEPARATE = re.compile(r'\s*(?:,\s*(?:y\s+)?|\by\b|\n)\s*')
+
+
+def variant_reply(text):
+    """A presentation answer is not a list of new merchandise, even out of turn."""
+    if len(text)>160:
+        return False
+    parts = _SEPARATE.split(text.casefold().strip())
+    keys = [' '.join(erp._tokens(p)) for p in parts]
+    # Plain numbers may be a series of counts or a volume in a brand menu.
+    return (any(re.search('[a-z]',key) and _CLARIFY.fullmatch(key) for key in keys)
+            and all(_CLARIFY.fullmatch(key) or _NUMBER.fullmatch(key)
+                    or re.fullmatch('[1-9]',key) for key in keys))
 
 
 def _resolve_variants(catalog,state,text,resolve):
@@ -108,7 +122,7 @@ def _resolve_variants(catalog,state,text,resolve):
     pending = [(i,line) for i,line in enumerate(state['cart']) if len(line['refs'])>1]
     if not pending or pending[0][0]!=state['pos']:
         return None
-    parts = re.split(r'\s*(?:,\s*(?:y\s+)?|\by\b|\n)\s*',text)
+    parts = _SEPARATE.split(text)
     if not 1<=len(parts)<=min(len(pending),6):
         return None
     chosen = {}
@@ -145,6 +159,109 @@ def _resolve_variants(catalog,state,text,resolve):
     return resolve(catalog.load(fresh=True),dict(state,cart=cart))
 
 
+def propose_changes(catalog,state,text):
+    """Map a shorter restatement to existing SKUs, without adding or overwriting.
+
+    Resolve against the complete catalog before intersecting with the cart.
+    In particular, a transposed brand cannot match just because we happen
+    to have one similar name in the basket.
+    """
+    cart = state['cart']
+    if (state.get('demo') or not 2<=len(cart)<=8 or state['stage'] not in ('review','add','confirm','total')
+            or not all(len(l['refs'])==1 and l['quantity'] for l in cart)
+            or not conversation.safe_text(text)):
+        return None
+    s = text.casefold().translate(intent._ACCENTS).strip()
+    lead = re.match(r'^(?:mejor |(?:no, )?mejor dejame |dejame )',s)
+    adding = order_text._ADD.match(s)
+    if lead or adding:
+        s = s[(lead or adding).end():]
+    if (conversation._BLOCK.search(s) or re.search(
+            r'[?¿+]|\b(?:agrega\w*|suma\w*|anade\w*|quita\w*|cambia\w*|resta\w*|saca\w*|deja\w*|'
+            r'baja\w*|sube\w*|mas|extra|otros?|otras?|solo|sin|si)\b',s)):
+        return None
+    orders = order_text.extract(s)
+    if (not orders or not all(o.query and o.quantity and o.unit for o in orders)
+            or (len(orders)==1 and (adding or lead))):
+        return None
+    if not adding and conversation.same_list(cart,orders) and state['stage']=='review':
+        return None  # Full restatement while completing a pending quote.
+    data = catalog.load(fresh=True)
+    targets = {}
+    for order in orders:
+        refs = [erp._ref(r) for r in erp.matches(data['items'],order.query,assisted=True)]
+        hits = [i for i,line in enumerate(cart) if line['refs'][0] in refs]
+        if not hits:
+            return None
+        if len(hits)!=1 or hits[0] in targets:
+            return erp.Reply("Tengo más de una referencia para esa cantidad. "
+                             "¿Qué marca y formato quieres cambiar? Tu lista sigue igual.",state)
+        i = hits[0]
+        if order.unit!=cart[i]['unit']:
+            return erp.Reply("Cambió la unidad de venta. ¿Me indicas qué producto quieres ajustar "
+                             "y si lo necesitas en cajas, packs o unidades?",state)
+        targets[i] = order.quantity+(cart[i]['quantity'] if adding else 0)
+        if targets[i]>9999:
+            return erp.Reply("Esa cantidad supera el límite por producto. Tu lista sigue igual.",state)
+    changes = [[i,n] for i,n in targets.items() if n!=cart[i]['quantity']]
+    if not changes:
+        return erp.Reply("Ya tengo esas cantidades en tu lista. ¿Quieres cambiar algo más?",state)
+    proposed = [dict(line,quantity=targets.get(i,line['quantity'])) for i,line in enumerate(cart)]
+    details = conversation.summary(dict(state,cart=proposed))
+    lines = []
+    for i,item in enumerate(details):
+        label = "• " if i in targets else "• Mantener "
+        ref = cart[i]['refs'][0]
+        contents = pricing.case_contents(dict(name=ref[1],sec=ref[2]))
+        size = f" ({contents} por caja)" if contents else ""
+        name = item['name']
+        if cart[i]['unit']=='pack':
+            name = re.sub(r'\bpacks?\b\s*','',name,flags=re.I).strip()
+        lines.append(label+item['amount']+" de "+name+size)
+    prompt = ("Con lo que sumas, ¿dejamos la cotización así?\n" if adding else
+              "¿Dejamos la cotización así?\n")+"\n".join(lines)
+    prompt += "\n\n1. Sí, actualizar\n2. Dejarla como estaba"
+    if len(prompt)>1800:
+        return erp.Reply("Para evitar confusiones, dime un cambio a la vez. Tu lista sigue igual.",state)
+    # A reply about quantities cannot approve a stale total or a sales draft.
+    updated = dict(state,revision=list(map(list,targets.items())))
+    if updated['stage'] in ('confirm','total'):
+        updated.update(stage='add')
+    updated.pop('extra_offer',None)
+    return erp.Reply(prompt,updated)
+
+
+def decide_changes(catalog,state,text,resolve):
+    """One turn only. Revalidate every SKU and quote on acceptance."""
+    changes = state.pop('revision')
+    key = ' '.join(text.casefold().strip().split()).rstrip('!.')
+    action = closing.classify(text)
+    only_pair = (len(changes)==2 and len(state['cart'])>2 and
+                 re.fullmatch(r'(?:sí,? |si,? )?(?:deja |déjame )?s[oó]lo es[ao]s (?:dos|2)(?: porfa)?',key))
+    if action=='decline' or key in ('2','la 2','como estaba','dejarla como estaba','no, como estaba'):
+        if state.get('pack_choice'):
+            return resolve(catalog.load(fresh=True),state)
+        return erp.Reply("Dejé las cantidades como estaban. ¿Qué más necesitas?",state)
+    if only_pair or action=='confirm' or key in ('1','la 1','actualizar','actualiza','sí, actualizar','si actualiza','sí actualiza'):
+        revised = list(state['cart'])
+        for pos,n in changes:
+            revised[pos] = dict(revised[pos],quantity=n)
+        if only_pair:
+            revised = [revised[pos] for pos,_ in changes]
+        data = catalog.load(fresh=True)
+        current = {r['id']:erp._ref(r) for r in data['items']}
+        if any(current.get(line['refs'][0][0])!=line['refs'][0] for line in revised):
+            return erp.Reply("Cambió una presentación del catálogo. Dejé tu lista como estaba. "
+                             "Revisemos el formato antes de cotizar.",state)
+        return resolve(data,dict(state,cart=revised))
+    if (action or re.fullmatch(r'\d+|\d+\?|(?:si|sí)\?',key) or
+            re.search(r'\b(?:confirmo|confirma|ingresa|comprar)\b',key)):
+        return erp.Reply("Antes de seguir, ¿actualizo las cantidades o las dejo como estaban? "
+                         "Responde !prueba 1 para actualizar o !prueba 2 para mantenerlas.",
+                         dict(state,revision=changes))
+    return None
+
+
 def answer(catalog,state,text,resolve):
     """None defers edits, counts, ordinary additions and free conversation."""
     pos = state.get('pos')
@@ -160,7 +277,7 @@ def answer(catalog,state,text,resolve):
         matched = _resolve_variants(catalog,state,s,resolve)
         if matched:
             return matched
-        parts = re.split(r'\s*(?:,\s*(?:y\s+)?|\by\b|\n)\s*',s)
+        parts = _SEPARATE.split(s)
         if (not menu and len(s)<=130 and 1<len(parts)<=6 and
                 all(_CLARIFY.fullmatch(' '.join(erp._tokens(t))) or _NUMBER.fullmatch(t)
                     or re.fullmatch(r'[1-9]',t) for t in parts)):
@@ -287,6 +404,21 @@ def paired_prompt(state):
     box = f"Cada caja trae {content}. " if content else ""
     if any(len(label)>95 for label in labels):
         return None
-    return erp.Reply(conversation.recap(state)+"\n\n¿Qué variedad prefieres para las latas?\n"
-        +"\n".join(labels)+f"\n\n¿Y los packs, de {sizes[0]} o {sizes[1]} cc? "
-        +box+f"Puedes responder las dos de una, por ejemplo «!prueba la normal y los packs de {sizes[0]}».",state)
+    detail = conversation.summary(state)
+    ready = [f"Anoté {detail[i]['amount']} de {erp._menu_label(line['refs'][0])}."
+             for i,line in enumerate(cart) if i not in pending]
+    a,b = (detail[i] for i in pending)
+    ask = f"Para {a['amount']}, ¿cuál prefieres?\n"+"\n".join(labels)
+    normal,ultra = (erp._choice(current['refs'],key) for key in ('normal','ultra'))
+    if (normal is not None and ultra is not None and normal!=ultra
+            and current['refs'][0][2]==current['refs'][1][2]
+            and _volume(current['refs'][0])==_volume(current['refs'][1])
+            and erp._tokens(current['refs'][normal][1]) ==
+                [w for w in erp._tokens(current['refs'][ultra][1]) if w!='ultra']):
+        ask = f"{a['amount']} de {erp._menu_label(current['refs'][normal])}. ¿Normal o Ultra?"
+    brand = re.sub(r'\b(?:packs?|latas?|chica|peque[nñ]a|grande)\b','',b['name'],flags=re.I)
+    brand = ' '.join(brand.split())
+    example = f"«!prueba la normal y los packs de {sizes[0]}»"
+    return erp.Reply("\n\n".join(ready+[ask,
+        f"¿Los {b['amount']} de {brand} los quieres de {sizes[0]} o {sizes[1]} cc? {box.strip()}",
+        "Puedes responder en un mensaje, por ejemplo "+example+"."]),state)

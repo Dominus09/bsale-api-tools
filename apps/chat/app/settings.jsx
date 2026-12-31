@@ -38,7 +38,7 @@ export function Settings({data,phone,close,run,busy,error}) {
   const {settings,usage:u} = data;
   const [prompt,setPrompt]=useState(settings.prompt);
   const [cents,setCents]=useState(settings.budget/10000);
-  return <Modal title="Asistente y consumo" close={close}>
+  return <Modal title="Asistente y consumo" description={!data.preview && data.release} close={close}>
     {!data.preview && <Connections phone={phone} run={run} busy={busy} error={error}/>}
     <form onSubmit={e=>{e.preventDefault(); run('settings',{prompt:prompt.trim(),cents:Number(cents)},close)}}>
       <div className="box">

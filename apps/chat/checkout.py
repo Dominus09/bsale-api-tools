@@ -10,6 +10,7 @@ import order_text
 import mixed_orders
 import identity
 import intent
+import luna
 import pricing
 import product_options
 import cart_edits
@@ -25,9 +26,9 @@ ASK_RUT = ("¡Hola! Soy Luna, la asistente virtual de La Quillotana. Para cotiza
            "envíame !prueba y el RUT de tu negocio con dígito verificador.")
 ASK_PRODUCTS = ("¿Qué necesitas para tu negocio? Puedes mandarme varios productos juntos. "
                 "Por ejemplo, !prueba 2 cajas de Vital sin gas 600 cc.")
-FINISH = "¿Quieres el total con impuestos? Responde !prueba sí dale o agrega otro producto."
+FINISH = "¿Quieres que te calcule el total con impuestos?"
 OFFER = "¿Te doy el total de la cotización o quieres agregar otro producto?"
-MORE = "Puedes agregar otro producto o escribir !prueba listo cuando termines."
+MORE = "¿Agregamos algo más? Si ya está todo, escribe !prueba listo."
 RESET = {"reiniciar","cambiar rut","otro rut","cambiar cliente","cerrar sesion"}
 CLEAR = {"cancelar","vaciar","vaciar lista","borrar lista","nueva cotizacion","empezar de nuevo"}
 DEMO_PRODUCTS = ("Cristal clásica 470", "Cristal Ultra lata 470", "Escudo Silver lata 470")
@@ -48,7 +49,7 @@ def _personal_request(text):
 
 def _pending(text):
     # Preserve a first product request, never a raw introductory message or identifier.
-    if not identity.safe_for_model(text):
+    if not identity.safe_for_model(text) or mixed_orders.variant_reply(text):
         return []
     text = route_order.normalize(text)
     large = route_order.bulk(text)
@@ -105,7 +106,7 @@ def _start(catalog, phone, rut, state):
     return Reply("¡Gracias! Usaremos la lista de Melinka. "+ASK_PRODUCTS, fresh)
 
 
-def _suggestions(data, variants, fresh, *, keep_cart=False, reasons=None, latest=False):
+def _suggestions(data, variants, fresh, *, keep_cart=False, reasons=None, latest=False, heading=None):
     items = {row['id']:row for row in data['items']}
     labels, rows = [], []
     for vid in variants:
@@ -131,9 +132,10 @@ def _suggestions(data, variants, fresh, *, keep_cart=False, reasons=None, latest
             prompt = "Conservé tu lista. Para agregar otro producto, dime cuál y en qué cantidad."
         else:
             fresh.update(suggestions=refs)
-            prompt = "¿Cuál te cotizo? Dime el nombre o el número y la cantidad."
+            prompt = "¿Te cotizo alguno? Dime cuál y cuánto necesitas."
         title = "Según tu última factura" if latest else ("Yo revisaría estos productos" if reasons else "Opciones para reponer")
-        return Reply(f"*{title}* · Melinka con impuestos\n"
+        intro = (heading+"\n" if heading else f"*{title}* · ")+"Melinka con impuestos\n"
+        return Reply(intro
                      +"\n\n".join(labels)+"\n\n"+prompt, fresh)
 
 
@@ -174,13 +176,13 @@ def _pack_review(rows, checked_at, state):
             if line['available']:
                 choices[qty] = line['count']
     state['pack_choice'] = dict(values=list(choices),price=item['price'] if choices else None)
-    body = (conversation.recap(state) if len(rows)<=3 else
-            f"En el producto {pos+1}, {pricing.display_name(item)}, anoté {pricing._unit_count(n,True)}.")
-    body += f"\n\n*{pricing.display_name(item)}* se vende en múltiplos de {step} packs. "
+    body = f"*{pricing.display_name(item)}*\nMe pediste {pricing._unit_count(n,True)}. "
+    body += f"Este formato se vende en múltiplos de {step} packs.\n"
     if choices:
         body += pricing.price_label(item)+" con impuestos.\n"
-        body += "¿Te sirven "+" o ".join(choices.values())+"? Responde "
-        body += " o ".join(f"!prueba {qty}" for qty in choices)+"."
+        body += "\n¿Te sirven "+" o ".join(choices.values())+"?"
+        if len(rows)>1:
+            body += " El resto queda igual."
     else:
         body += ("No pude confirmar precio y stock para las cantidades más cercanas. "
                  f"Puedes indicar otra cantidad en packs o quitarlo con !prueba quitar {pos+1}.")
@@ -307,7 +309,7 @@ def _resolve(data, state, *, final=False, page=None):
         state['stage'] = 'total'
         return quote_pages.total_reply(pricing.basket(rows,data['checked_at'])['body'],state)
     body = result['body']
-    if not state.get('offered') and not state.get('demo') and len(cart)<=3:
+    if not state.get('offered') and not state.get('demo') and len(cart)==1:
         suggestion = restock.complement(data,state)
         if suggestion and len(body)+len(suggestion)<1550:
             body += '\n\n'+suggestion
@@ -419,6 +421,35 @@ def _history(catalog,phone,state,page,profile_rut,recommend,allow_demo):
     return Reply(body,state)
 
 
+def _compare_dates(catalog,invoices,state):
+    state.pop('suggestions',None)
+    days, missing = restock.lapsed(invoices,state)
+    if len(days)<2:
+        detail = f"Solo veo compras del {days[0]}." if days else "No veo compras facturadas."
+        return Reply(detail+" Para comparar necesito compras de dos días distintos.",state)
+    scope = f"Revisé tus últimas {min(3,len(invoices))} facturas."
+    if not missing:
+        note = ("El resto ya está en tu lista o figura en las compras" if state['cart'] else
+                "Todo lo que compraste antes también aparece en las compras")
+        return Reply(f"{scope} {note} del {days[0]}.",state)
+    title = f"{scope} Esto lo compraste antes y no aparece el {days[0]}."
+    try:
+        data = catalog.load(fresh=True)
+    except CatalogError:
+        data = None
+    reasons = restock.price_lapsed(data,missing) if data else {}
+    if reasons:
+        if len(missing)>min(3,len(reasons)):
+            title += f" Te muestro {min(3,len(reasons))} de {len(missing)} productos."
+        menu = _suggestions(data,reasons,state,keep_cart=bool(state['cart']),reasons=reasons,heading=title)
+        if menu:
+            return menu
+    lines = [f"• {purchase_history.product_label(dict(name=name))} · {stamp}"
+             for name,stamp in list(missing.items())[:3]]
+    return Reply(title+"\n"+"\n".join(lines)+
+                 "\nPara confirmar precio y stock con ventas, escribe !prueba vendedor.",state)
+
+
 def _personal_shop(catalog,phone,state,rut,action):
     if not has_access(state):
         return Reply("Para usar tus compras necesito que ventas confirme este WhatsApp. "
@@ -432,6 +463,8 @@ def _personal_shop(catalog,phone,state,rut,action):
         invoices = report['purchases']
         if action=='repeat':
             return restock.repeat(catalog.load(fresh=True),invoices,state,_resolve)
+        if action=='lapsed':
+            return _compare_dates(catalog,invoices,state)
         customer = catalog.customer(rut,phone)
         if not has_access(customer) or customer.get('pilot')!=state.get('pilot'):
             return _expired(state)
@@ -480,11 +513,10 @@ def _clarification(state):
             missing = "¿Cuántas cajas, packs o unidades necesitas?"
         else:
             missing = "¿Qué marca y formato prefieres?"
-        return Reply(f"Me quedó pendiente {name}. {missing} Mantuve el resto de tu lista.",state)
+        return Reply(f"Me falta definir {name}. {missing}",state)
     count = len(state['cart'])
     description = 'un producto' if count==1 else f'{count} productos'
-    return Reply(f"Conservé tu lista con {description}. ¿Quieres agregar algo o cambiar una cantidad? "
-                 "Puedes decirme «agrega 2 cajas de…» o «deja el producto 1 en 2 cajas».",state)
+    return Reply(f"Tienes {description} en la cotización. ¿Agregamos algo o ajustamos una cantidad?",state)
 
 
 def _shop(catalog,text,state,interpreter=None):
@@ -524,6 +556,9 @@ def _shop(catalog,text,state,interpreter=None):
     packs = _answer_pack_choice(catalog,state,text)
     if packs:
         return packs
+    proposed = mixed_orders.propose_changes(catalog,state,text)
+    if proposed is not None:
+        return proposed
     mixed = mixed_orders.answer(catalog,state,text,_resolve)
     if mixed is not None:
         return mixed
@@ -636,6 +671,16 @@ def _shop(catalog,text,state,interpreter=None):
             return Reply(f"Revisa la opción del producto {pos+1}. "+_line_hint(pos),state)
     if count or erp._NUMBER.fullmatch(text):
         return Reply(erp.REPEAT,state)
+    if mixed_orders.variant_reply(text):
+        # A delayed clarification (or a retried message) is never a new SKU.
+        if state.get('pack_choice'):
+            return _resolve(catalog.load(fresh=True),state)
+        if pos is not None:
+            return _clarification(state)
+        if cart:
+            note = conversation.recap(state)+"\n" if len(cart)<=3 else ""
+            return Reply(note+"¿A qué producto de tu lista corresponde ese formato?",state)
+        return Reply("¿De qué producto hablamos? Dime la marca y cuántas cajas o packs necesitas.",state)
     large = route_order.bulk(text)
     if large==[]:
         return Reply("Conservé tu lista. Para una lista larga envíame un producto por línea, "
@@ -737,12 +782,25 @@ def answer(catalog,phone,text,state=None,rut=None,interpreter=None):
     return result
 
 
+def version_request(text):
+    return ' '.join(erp._tokens(text)) in ('version','version luna','version de luna')
+
+
 def batch(catalog, phone, texts, state=None, rut=None, *, allow_demo=False, interpreter=None,
           profile_rut=None):
     commands = {text.strip().casefold() for text in texts}
     active = (state or {}).get('demo') is True
     if active and not allow_demo:
         return Reply(ASK_RUT,dict(verified=None,stage='rut',cart=[]))
+    if len(texts)==1 and not rut and version_request(texts[0]):
+        return Reply(luna.RELEASE,state or dict(verified=None,stage='rut',cart=[]))
+    if state and state.get('revision'):
+        if not active and len(texts)==1 and not rut:
+            decision = mixed_orders.decide_changes(catalog,state,texts[0],_resolve)
+            if decision:
+                return decision
+        else:
+            state.pop('revision',None)
     if len(texts)>1 and not active and 'demo' not in commands:
         transfer = customer_care.batched_handoff(texts)
         if transfer:
@@ -817,6 +875,17 @@ def _batch(catalog, phone, texts, state=None, rut=None, interpreter=None):
     if identity.INVALID in texts or texts.count(identity.RECEIVED)>1:
         return answer(catalog,phone,identity.INVALID)
     clean = [t for t in texts if t!=identity.RECEIVED and t.lower() not in ('hola','buenas')]
+    # A product request and its written clarification can land in one poll.
+    # Only accept explicit format descriptions, never approval, an unseen
+    # menu number, a new identity or an amount as a follow-up here.
+    if (not rut and identity.RECEIVED not in texts and state and state.get('verified') is not None
+            and 2<=len(clean)<=3 and mixed_orders.variant_reply(' y '.join(clean[1:]))
+            and not mixed_orders.variant_reply(clean[0])):
+        first = mixed_orders.answer(catalog,state,route_order.normalize(clean[0]),_resolve)
+        if first and first.options.get('stage')=='select':
+            return mixed_orders.answer(catalog,first.options,' y '.join(clean[1:]),_resolve) or first
+        if first:
+            return first
     # A question about an invoice must not swallow a second WhatsApp with actual items.
     requests = [t for t in clean if not _personal_request(t)]
     asked_history = len(requests)!=len(clean) and bool(requests)

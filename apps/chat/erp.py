@@ -111,6 +111,14 @@ def matches(items, query, *, assisted=False):
                 return False
         return True
     found = [row for row in items if match(row)]
+    if assisted and not found and not barcode:
+        from typo_match import transposed
+
+        corrected = transposed(words, items, _label_words)
+        if corrected:
+            # Reuse every exact filter, including pack size and loose units.
+            words = corrected
+            found = [row for row in items if match(row)]
     return sorted(found, key=lambda r:(r['barcode']!=barcode,bool(_PACK.search(r['name'])),
                                         len(r['name']),r['name'],r['id']))
 
@@ -170,11 +178,31 @@ def _choices(rows):
     return [_ref(row) for row in rows]
 
 
+_PACK_ANSWER = re.compile(
+    r'(?:(?:el|la|los|las)\s+)?(?:packs?\s+)?(?:de\s+)?[x×]\s*([1-9]\d{0,3})'
+    r'(?:\s+(lata|botella)s?)?(?:\s+(?:de\s+)?([1-9]\d{2,3})\s*(?:ml|cc)?)?'
+    r'(?:\s+porfa)?[.!]?', re.I)
+
+
 def _choice(refs, text):
     number = _NUMBER.fullmatch(text.strip())
     if number:
         pos = int(number[1])-1
         return pos if 0 <= pos < len(refs) else None
+    # "x12 lata 350" describes a format in this menu. The number ordered
+    # and the number of packs per case play no part in identifying it.
+    pack = _PACK_ANSWER.fullmatch(text.strip())
+    if pack:
+        size, container, ml = pack.groups()
+        options = []
+        for i, ref in enumerate(refs):
+            if pricing.pack_size({'name':ref[1]}) != int(size):
+                continue
+            words = _tokens(pricing._PACK_COUNT.sub(' ',ref[1]))
+            volumes = {n for n,u in zip(words,words[1:]) if u in ('cc','ml') and n.isdigit()}
+            if (not container or container.lower() in words) and (not ml or volumes=={ml}):
+                options.append(i)
+        return options[0] if len(options)==1 else None
     volume = re.fullmatch(r'(?:la\s+)?(?:de\s+)?([1-9]\d{2,3})\s*(?:ml|cc)?[.!]?',text.strip(),re.I)
     if volume:
         matches = [i for i,r in enumerate(refs) if volume[1] in _tokens(r[1])]
@@ -206,7 +234,7 @@ def _menu_label(ref):
 
 def _menu(refs, options, title):
     labels = [f"{index}. {_menu_label(ref)}" for index,ref in enumerate(refs,1)]
-    body = title+'\n'+'\n'.join(labels)+'\nResponde con la opción, por ejemplo !prueba 1.'
+    body = title+'\n'+'\n'.join(labels)+'\nPuedes decirme el número o el formato.'
     return Reply(body, options) if len(body)<=1800 else Reply(REPEAT, options)
 
 

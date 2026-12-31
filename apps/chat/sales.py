@@ -115,7 +115,7 @@ def remove_alias(db,uid):
 
 def alias_reply(db,catalog,text,state,resolve):
     """A human-approved shorthand proposes a SKU, never a silent substitution."""
-    if (not state or state.get('verified') is None or state.get('demo')
+    if (not state or state.get('verified') is None or state.get('demo') or state.get('revision')
             or state['stage'] not in ('add','total','confirm') or len(state['cart'])>=90):
         return None
     pending = state.pop('alias_prompt',None)

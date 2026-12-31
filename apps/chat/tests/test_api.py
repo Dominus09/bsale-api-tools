@@ -66,7 +66,7 @@ class ApiTests(unittest.TestCase):
         return self.client.get("/api/state").json()
 
     def test_public_static_and_security_headers(self):
-        self.assertEqual(self.client.get("/health").json(), {"ok": True})
+        self.assertEqual(self.client.get("/health").json(), {"ok": True, "release": luna.RELEASE})
         html = self.client.get("/")
         self.assertIn(self.script, html.text)
         digest = b64encode(sha256(self.script.encode()).digest()).decode()

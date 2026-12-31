@@ -1,5 +1,6 @@
 """Local recommendations. Source sales stay out of the model and session."""
 from collections import Counter, defaultdict
+from datetime import date
 from decimal import Decimal
 import re
 
@@ -12,9 +13,24 @@ import quote_pages
 _REPEAT = re.compile(r'(?:me )?(?:repite|repiteme|repetir|quiero repetir|cotiza|cotizame|vuelve a cotizar|'
                      r'me cotizas|quiero cotizar|arma|armame) (?:lo mismo (?:que |de )?(?:en )?)?'
                      r'(?:mi |el |la |del )?(?:ultima factura|ultima compra|ultimo pedido)(?: porfa| por favor)?')
+_BEFORE = (r'(?:antes )?(?:te |les )?(?:compraba|comprabamos|pedia|pediamos|llevaba)(?: antes)? '
+           r'(?:y|pero|que) ')
+_LAPSED = re.compile(
+    r'(?:(?:hola|oye|y|ya|luna) )?(?:(?:dime|muestrame|quiero saber|me dices|'
+    r'(?:me )?(?:puedes|podrias) (?:decir|decirme|mostrar|mostrarme)) )?'
+    r'(?:(?:que|q|cuales|cuales son los)(?: (?:productos|cosas|articulos|marcas)(?: que)?)?|'
+    r'(?:los )?productos que|lo que|(?:hay )?algun producto que) '
+    r'(?:(?:he dejado|deje|hemos dejado|dejamos) de (?:comprar|pedir|llevar|reponer|encargar)(?:te|les)?|'
+    rf'{_BEFORE}(?:ya no|ahora no)|'
+    rf'(?:{_BEFORE})?(?:ahora )?(?:ya )?no (?:te |les )?(?:'
+    r'compro|compramos|pido|pedimos|llevo|repongo|'
+    r'(?:volvi a |he vuelto a )(?:comprar|pedir|llevar)|'
+    r'(?:he |haya )(?:comprado|pedido|llevado|repetido)|compre|pedi|lleve|repuse|repeti)(?: mas)?)'
+    r'(?: ultimamente| la ultima vez| en (?:mi |la |el )?(?:ultima compra|ultima factura|ultimo pedido))?'
+    r'(?: porfa| por favor| gracias| po)?')
 _REVIEW = re.compile(r'(?:que (?:me )?(?:falta|faltaria)(?: por| para| de)?(?: reponer| pedir| comprar| agregar)?|'
                      r'que (?:productos )?(?:repito|suelo comprar|compro siempre|compro mas|pido siempre|'
-                     r'he dejado de comprar|repongo|(?:me )?recomiendas (?:para )?reponer)|'
+                     r'repongo|(?:me )?recomiendas (?:para )?reponer)|'
                      r'(?:mis )?(?:productos habituales|mas comprados|favoritos|lo de siempre|reposicion)|'
                      r'que (?:me )?(?:sugieres|recomiendas) (?:para |de )?(?:reposicion|reponer|lo de siempre))'
                      r'(?: porfa| por favor)?')
@@ -45,6 +61,8 @@ _ASK_RESTOCK = re.compile(
 
 
 def request(key):
+    if _LAPSED.fullmatch(key):
+        return 'lapsed'
     if _LAST_ADVICE.fullmatch(key):
         return 'latest'
     if _REPEAT.fullmatch(key):
@@ -64,6 +82,51 @@ def advice_for_cart(key):
 
 def _exact(name):
     return ' '.join(name.casefold().split())
+
+
+def lapsed(invoices,state):
+    """Compare billed dates. Rows from separate invoices on the same day count together.
+
+    The caller reauthorizes the lookup. Do not persist the dates or send them to a model.
+    The result is historical even when a product has left the catalog.
+    """
+    if state.get('demo') or not (state.get('verified') is True or state.get('pilot') is True):
+        return (), {}
+    by_day = defaultdict(dict)
+    for invoice in sorted(invoices,key=lambda bill:bill['date'],reverse=True)[:3]:
+        for line in invoice['items']:
+            by_day[invoice['date']][_exact(line['name'])] = line['name']
+    days = sorted(by_day,reverse=True)
+    scope = tuple(date.fromisoformat(day).strftime('%d/%m/%Y') for day in days)
+    if len(days)<2:
+        return scope, {}
+    selected = {_exact(ref[1]) for line in state['cart'] for ref in line['refs']}
+    earlier = set().union(*(by_day[d] for d in days[1:]))
+    ranked = []
+    for name in earlier.difference(by_day[days[0]],selected):
+        previous = [i for i in range(1,len(days)) if name in by_day[days[i]]]
+        ranked.append((-len(previous),previous[0],name))
+    return scope, {by_day[days[i]][name]:scope[i] for _,i,name in sorted(ranked)}
+
+
+def price_lapsed(data,missing):
+    # Invoices have no variant ID. Never break ties by stock or by removing SEC.
+    matches = defaultdict(list)
+    for row in data['items']:
+        matches[_exact(row['name'])].append(row)
+    reasons = {}
+    for label,stamp in missing.items():
+        rows = matches[_exact(label)]
+        if len(rows)!=1:
+            continue
+        row = rows[0]
+        size = row['sec'] or row['step']
+        if size>9999 or len(pricing.display_name(row))>130:
+            continue
+        unit = 'pack' if pricing.is_pack(row) else 'unit'
+        if pricing.quote(row,size,unit,data['checked_at'])['available']:
+            reasons[row['id']] = f"Lo compraste el {stamp}."
+    return reasons
 
 
 def review(data,invoices,state,*,latest=False):
@@ -168,9 +231,9 @@ def complement(data,state):
             continue
         row=matches[0]
         state['extra_offer']=[erp._ref(row),row['price']]
-        return (f"Para completar tu surtido también tienes {pricing.display_name(row)}.\n"
+        return (f"*Opcional* · {pricing.display_name(row)}\n"
                 f"{pricing.price_label(row)} con impuestos.\n"
-                "Aún no lo agregué. Para incluirlo, escribe por ejemplo !prueba agrega 1 caja de la sugerencia.")
+                "Si te sirve, puedes decirme «agrega 1 caja de la sugerencia».")
     return None
 
 

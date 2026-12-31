@@ -78,7 +78,9 @@ def _targets(cart, target, unit, operation):
     if 'packs' in words:
         words.remove('packs')
         words.add('pack')
-    if unit=='pack' and operation!='set':
+    if unit=='pack' and (operation!='set' or any(
+            row.get('unit')=='pack' and any(_matches(r[1],words) for r in row['refs'])
+            for row in cart)):
         words.add('pack')
     hits = []
     for i,row in enumerate(cart):

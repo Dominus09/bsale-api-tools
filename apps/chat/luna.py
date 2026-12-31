@@ -1,10 +1,23 @@
 """Read-only model diagnostics and single, metered text completions."""
 
+from hashlib import sha256
+from pathlib import Path
 import re
 
 import httpx
 
 
+def _fingerprint(directory: Path) -> str:
+    """Identify the Python files shipped with this worker, independent of credentials."""
+    digest = sha256()
+    for path in sorted(directory.glob("*.py")):
+        digest.update(path.name.encode("utf-8") + b"\0")
+        digest.update(sha256(path.read_bytes()).digest())
+    return digest.hexdigest()[:10]
+
+
+# Capture once at startup. Replacing source files doesn't update a running worker.
+RELEASE = f"Luna 5.1 · {_fingerprint(Path(__file__).resolve().parent)}"
 MODEL = "gpt-6-luna"
 MAX_PROMPT = 1500
 MAX_OUTPUT_TOKENS = 300

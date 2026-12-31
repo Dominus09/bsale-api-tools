@@ -373,7 +373,8 @@ class Chat:
         try:
             result = None
             if not rut and len(texts)==1:
-                result = sales.alias_reply(self.db,self.catalog,texts[0],options,checkout._resolve)
+                if not checkout.version_request(texts[0]):
+                    result = sales.alias_reply(self.db,self.catalog,texts[0],options,checkout._resolve)
             elif options:
                 options.pop('alias_prompt',None)
             if result is None:

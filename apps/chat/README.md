@@ -1,18 +1,21 @@
-# Quillotana Chat 5.0 · Piloto Melinka
+# Quillotana Chat 5.1 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
-## Novedades de Luna 5.0
+## Comprobar el despliegue de Luna 5.1
 
-El chat usa la rama y el volumen actuales. Al arrancar crea dos tablas locales para equivalencias y borradores. Respalda el volumen antes de actualizar. Con la API anterior funcionan las cotizaciones, el aprendizaje y los borradores. **Oportunidades** requiere la ampliación de la API y los tramos por volumen son opcionales.
+Con la API de la versión 5.0 ya instalada, basta con redesplegar el chat. Conserva el volumen, las variables y una sola instancia. Comprueba que **Asistente y consumo**, `/health` y la respuesta de WhatsApp a `!prueba versión` muestren la misma versión y los mismos diez caracteres. Identifican el código Python que está ejecutando el servicio. Si difieren, revisa la rama, el commit del despliegue y si otro proceso atiende el número. Una respuesta HTTP 200 por sí sola solo indica que el servicio está disponible.
+
+El historial se lee por páginas. La pregunta `!prueba qué productos he dejado de comprar` compara las últimas tres facturas agrupadas por día. Muestra hasta tres ejemplos ausentes en la fecha más reciente y fuera de la lista actual. Si no hay precios o stock verificables, puede mostrar el nombre y la fecha de compra sin cotizar. Una ausencia puntual no demuestra que el cliente haya abandonado el producto.
 
 ### Una prueba de principio a fin
 
-1. En un contacto autorizado en Automático, inicia con `!prueba hola` y envía el RUT de prueba. Pregunta `!prueba alguna reposición que me recomiendes?` para revisar los motivos. La consulta personal mantiene los controles de acceso existentes.
+1. En un contacto autorizado en Automático, inicia con `!prueba cambiar rut` para descartar una sesión previa de prueba y envía el RUT de prueba. Pregunta `!prueba alguna reposición que me recomiendes?` para revisar los motivos. La consulta personal mantiene los controles de acceso existentes.
 2. Envía `!prueba necesito cotizar aceite`. Si el menú incluye Smartprice, prueba `!prueba dame el smartprice necesito 5 cajas, y súmame cristal de 470 lata 10’cajas y 5 pack de cristal x12 lata chica`.
 3. Si quedan pendientes la variedad de Cristal y el tamaño del pack, prueba `!prueba la normal y los packs de 350`. Las opciones dependen del catálogo. Luna conserva la lista y permite reescribirla en varias líneas. Solo toma un tamaño relativo como pista para ordenar opciones.
-4. Si se requieren múltiplos de dos, elige una de las cantidades con disponibilidad comprobada. Si se venden packs sueltos, conserva cinco. Escribe `!prueba listo` y luego `!prueba sí dale` para ver los subtotales y el total con impuestos.
-5. Solo después de ver el total, `!prueba confirmo el pedido` genera un borrador para revisión cuando GOWA confirma el envío de la respuesta. El chat pasa a Manual. La demo se excluye. Para descartar la prueba abre **Ventas → Pedidos** y descarta el borrador.
+4. Si se requieren múltiplos de dos, Luna pide ajustar la cantidad. Para probar una corrección, envía `!prueba 2 cajas de aceite y 10 pack de crsital`. Comprueba que proponga 2 cajas de Smartprice y 10 packs de 350 cc, manteniendo las 10 cajas de Cristal 470. Cuando aparezca la pregunta de actualización, responde `!prueba 1` para aplicarla o `!prueba 2` para conservar las cantidades anteriores.
+5. Una vez que tengas las tres líneas con precio, escribe `!prueba listo` y luego `!prueba sí dale` para ver los subtotales y el total con impuestos.
+6. Solo después de ver el total, `!prueba confirmo el pedido` genera un borrador para revisión cuando GOWA confirma el envío de la respuesta. El chat pasa a Manual. La demo se excluye. Para descartar la prueba abre **Ventas → Pedidos** y descarta el borrador.
 
 ### Ventas
 

@@ -1,5 +1,6 @@
 """Normal operator flow, using only synthetic data and local transports."""
 import json
+import re
 from unittest import TestCase
 
 import checkout
@@ -91,8 +92,19 @@ class OperatorPilotTests(TestCase):
         self.assertIn('1. Escudo Silver',advice)
         self.assertIn('$795 por unidad · $19.080 por caja de 24 unidades',advice)
         self.catalog.history.assert_called_once()
-        self.assertIn('Ejemplo 00',self.send('historial'))
-        self.assertIn('Ejemplo 49',self.send('historial 2'))
+        pages = []
+        command = 'historial'
+        while command:
+            body = self.send(command)
+            pages.append(body)
+            self.assertLessEqual(len(pages), len(lines) + 2)
+            follow = re.search(r'!prueba (historial \d+)',body)
+            command = follow[1] if follow else None
+        self.assertIn('Ejemplo 00',pages[0])
+        self.assertEqual(re.findall(r'Ejemplo (\d+) 500 cc · 96 unidades','\n'.join(pages)),
+                         [f'{i:02}' for i in range(50)])
+        self.assertIn('10/12/2026',pages[-1])
+        self.assertIn('01/12/2026',pages[-1])
         self.assertIn('Escudo Silver',self.send('2 cajas de la opción 1'))
 
     def test_recommendations_first_or_together_with_rut(self):

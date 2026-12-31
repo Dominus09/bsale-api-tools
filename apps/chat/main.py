@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, UUID4, field_validator
 
 import auth
+import luna
 import sales
 import service
 from catalog import CatalogError
@@ -183,11 +184,11 @@ def create_app(chat=None, worker=True):
 
     @app.get("/health")
     async def health():
-        return {"ok": True}
+        return {"ok": True, "release": luna.RELEASE}
 
     @app.get("/api/state")
     def state():
-        return {**chat.snapshot(), "username": username}
+        return {**chat.snapshot(), "username": username, "release": luna.RELEASE}
 
     @app.post("/api/connections")
     def connections(data: Target):

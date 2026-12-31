@@ -104,15 +104,16 @@ def _show(state,rows,*,offset=0,notice='',intro=False,terms=()):
                                  choices=[[erp._ref(r),r['price']] for r in shown])
     if not shown:
         return erp.Reply(notice+f"No pude confirmar precio y stock para {requested}. "
-                         "Conservé tu lista. Puedes indicar otra marca o cambiar la cantidad "
-                         f"con !prueba producto {pos+1}: seguido de la cantidad y el producto. "
-                         f"Para seguir sin este producto, escribe !prueba quitar {pos+1}.",state)
-    heading = (f"Para {requested}, ¿qué marca y formato prefieres?" if intro else
-               f"Tengo estas opciones para {requested}.")
-    lines = [notice+heading+" Precios de Melinka con impuestos."]
+                         "¿Revisamos otra marca? Para seguir sin este producto, "
+                         f"escribe !prueba quitar {pos+1}.",state)
+    heading = requested[:1].upper()+requested[1:]
+    lines = [notice+f"*{heading}* · Precios de Melinka con impuestos"]
     for i,row in enumerate(shown,1):
         lines.append(f"{i}. {pricing.display_name(row)}\n{pricing.price_label(row)}")
-    hint = "Elige con !prueba 1 o escribe la marca y el formato."
+    hint = ("¿Qué marca y formato prefieres?" if item['amount'] else
+            "¿Cuál te sirve y cuánto necesitas?")
+    if not intro and len(shown)>1:
+        hint += " Puedes decirme el número."
     if offset+len(shown)<len(rows):
         hint += " Para ver otras opciones, escribe !prueba más."
     if offset:
