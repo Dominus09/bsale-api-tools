@@ -7,6 +7,7 @@ import conversation
 import erp
 import intent
 import pricing
+import quote_pages
 
 
 _PAGE = 5
@@ -21,6 +22,71 @@ _VOLUME = re.compile(r'(?:(?:quiero|dame) )?(?:la |el )?(?:de )?([1-9]\d{2,4})(?
 _ASK_VOLUME = re.compile(r'\b([1-9]\d{2,4}) (?:cc|ml)\b')
 _BRAND = re.compile(r'(?:(?:quiero|dame|prefiero|elijo|tienes?|tienen|hay) )?(?:de )?(?:la )?marca (.+)')
 _ASK = re.compile(r'\b(?:hay|tienes?|tienen|disponible|cuales|que)\b')
+_AVAILABILITY = r'(?:(?:te|les) )?(?:tienes?|tienen|tenis|hay|quedan?|manejas?|manejan|vendes?|venden)'
+_KIND = r'(?:marcas?|opcion(?:es)?|alternativas?|tipos?|variedad(?:es)?|formatos?|presentacion(?:es)?)'
+_WHICH = rf'(?:de )?(?:cual(?:es)?|que)(?: {_KIND})?'
+_SUFFIX = rf'\b{_WHICH} {_AVAILABILITY}(?: disponibles?)?'
+_TAIL = re.compile(_SUFFIX+'$')
+_IN_LIST = re.compile(rf'[ ,¿]+{_SUFFIX}[ ?]*(?=$|[,;\n]|\by\b)')
+_FRONT = re.compile(rf'^(?:{_WHICH} )?{_AVAILABILITY}(?: disponibles?)? (?:de )?(.+)$')
+_AROUND = re.compile(rf'^{_WHICH} (?:de )?(.+?) {_AVAILABILITY}(?: disponibles?)?$')
+_COURTESY = re.compile(r'^(?:(?:hola+|buenas|oye|ya|luna|lunita|wena|disculpa|consulta)[ ,!:.]+)+')
+_THAT_ONE = re.compile(r'(?:ya )?(?:(?:dame|quiero|me quedo con|anotame|dejame) )?'
+                       r'(?:ese|esa|esa opcion)(?: porfa| por favor| nomas| po)?')
+
+
+def _question(text):
+    s = ' '.join(re.sub(r'[¿?¡!]', ' ',text.casefold().translate(intent._ACCENTS)).split())
+    s = _COURTESY.sub('',s).removeprefix('y ').rstrip(' .')
+    s = re.sub(r'(?:[ ,]+(?:por ?fa(?:vor)?|porfi|po|poh|gracias))+$','',s)
+    if _CHEAP.search(s) or _MORE.fullmatch(s) or intent._OTHER.search(s):
+        return None
+    # Test the framing before splitting on a comma. A second real product
+    # or conflicting counts must still go through the ordinary list parser.
+    if tail := _TAIL.search(s):
+        product = s[:tail.start()].rstrip(' ,.:')
+    elif match := _FRONT.fullmatch(s) or _AROUND.fullmatch(s):
+        product = match[1]
+    else:
+        return None
+    product = re.sub(r'^(?:la )?marca (?:de )?','',product)
+    product = re.sub(r'\baceites\b','aceite',product)
+    if not product or re.search(r'\b(?:cual(?:es)?|que|opcion(?:es)?|producto|linea|agrega\w*|suma\w*)\b',product):
+        return None
+    order = intent.parse('precio '+product)
+    if order and order.query and len(order.query)<=96 and (order.quantity or 0)<=9999:
+        return order
+    return None
+
+
+def inquiry(text):
+    """Only coalesce questions about the very same item in a single poll."""
+    if len(text)>540 or not conversation.safe_text(text):
+        return None
+    parts = [t.strip() for t in text.splitlines() if t.strip()]
+    if not 1<=len(parts)<=3 or any(len(t)>180 for t in parts):
+        return None
+    first = _question(parts[0])
+    if len(parts)==1:
+        return first
+    first = first or intent.parse(parts[0])
+    if not first or not first.query or (first.quantity or 0)>9999 or len(first.query)>96:
+        return None
+    for part in parts[1:]:
+        if _TAIL.fullmatch(' '.join(erp._tokens(part))):
+            continue
+        other = _question(part)
+        if not other or other.unit or other.query!=first.query:
+            return None
+    return first
+
+
+def list_text(text):
+    """Remove a trailing availability question between explicitly counted items."""
+    folded = text.lower().translate(intent._ACCENTS)
+    if len(intent._AMOUNT.findall(folded))<2 or not conversation.safe_text(text):
+        return text
+    return _IN_LIST.sub(' ',folded) if _IN_LIST.search(folded) else text
 
 
 def _listing(key):
@@ -91,7 +157,7 @@ def _filter(rows,terms):
     return [row for row in rows if matches(row)]
 
 
-def _show(state,rows,*,offset=0,notice='',intro=False,terms=()):
+def _show(state,rows,*,offset=0,notice='',terms=()):
     pos = state['pos']
     item = conversation.summary(state)[pos]
     name = item['name']
@@ -106,14 +172,17 @@ def _show(state,rows,*,offset=0,notice='',intro=False,terms=()):
         return erp.Reply(notice+f"No pude confirmar precio y stock para {requested}. "
                          "¿Revisamos otra marca? Para seguir sin este producto, "
                          f"escribe !prueba quitar {pos+1}.",state)
-    heading = requested[:1].upper()+requested[1:]
-    lines = [notice+f"*{heading}* · Precios de Melinka con impuestos"]
+    if item['amount']:
+        heading = f"Para *{requested}* tengo " + ("esta opción" if len(shown)==1 else "estas opciones")
+    else:
+        heading = f"Estas son las opciones de *{name}*" if len(shown)>1 else f"Tengo esta opción de *{name}*"
+    lines = [notice+heading+". Precios de Melinka con impuestos."]
     for i,row in enumerate(shown,1):
         lines.append(f"{i}. {pricing.display_name(row)}\n{pricing.price_label(row)}")
-    hint = ("¿Qué marca y formato prefieres?" if item['amount'] else
+    hint = ("¿Qué marca y formato prefieres? Puedes decirme el número." if item['amount'] else
             "¿Cuál te sirve y cuánto necesitas?")
-    if not intro and len(shown)>1:
-        hint += " Puedes decirme el número."
+    if len(shown)==1 and item['amount'] and not offset:
+        hint = "¿Te sirve? Puedes decirme «dame esa»."
     if offset+len(shown)<len(rows):
         hint += " Para ver otras opciones, escribe !prueba más."
     if offset:
@@ -121,9 +190,79 @@ def _show(state,rows,*,offset=0,notice='',intro=False,terms=()):
     return erp.Reply('\n\n'.join(lines+[hint]),state)
 
 
-def initial(data,state):
+def initial(data,state,*,terms=()):
     candidates = _candidates(data,state['cart'][state['pos']])
-    return _show(state,_available(data,state,candidates),intro=True)
+    return _show(state,_available(data,state,candidates),terms=terms)
+
+
+def _aside(data,state,order):
+    # A different category asked about in passing must not take over the
+    # numbered choices of a pending line or block an otherwise complete quote.
+    inquiry_line = dict(query=order.query,quantity=order.quantity,unit=order.unit,refs=[])
+    rows = _available(data,dict(cart=[inquiry_line],pos=0),_candidates(data,inquiry_line))
+    details = [f"{pricing.display_name(row)}\n{pricing.price_label(row)}" for row in rows[:_PAGE]]
+    body = ("Precios de Melinka con impuestos.\n\n"+'\n\n'.join(details) if rows else
+            "No encontré esa presentación disponible.")
+    tail = "Tu lista sigue igual. Si quieres agregar algo, dime la marca y la cantidad."
+    if state['stage']=='select':
+        pos = state['pos']
+        if state.get('options_menu') or len(state['cart'][pos]['refs'])>1:
+            # A number after an aside must never select an old menu entry.
+            state['options_menu'] = dict(offset=0,terms=[],choices=[])
+        name = conversation.summary(state)[pos]['name']
+        tail = f"Tu lista sigue igual. Primero nos queda elegir el formato de {name}. ¿Cuál prefieres?"
+    return erp.Reply(body+"\n\n"+tail,state)
+
+
+def browse(data,state,order,resolve):
+    """A product question opens or refreshes a priced choice, never picks a SKU."""
+    cart = list(state['cart'])
+    pos = state.get('pos') if state['stage']=='select' else None
+    current = cart[pos] if pos is not None else None
+    if current:
+        query = current.get('query','')
+        # Old sessions may have the trailing question word stored as part of
+        # an unmatched name, followed by the same question as an empty row.
+        repair = (not current['refs'] and not current.get('narrow') and
+                  query in (order.query+' cual',order.query+' cuales'))
+        if not repair and (query!=order.query or len(current['refs'])==1):
+            if current.get('narrow') or len(current['refs'])>1:
+                candidates = _candidates(data,current)
+                terms = erp._tokens(order.query)
+                if _filter(candidates,terms):
+                    if order.quantity:
+                        cart[pos] = dict(current,quantity=order.quantity,unit=order.unit)
+                        state = dict(state,cart=cart)
+                    return _show(state,_available(data,state,candidates),terms=terms)
+            return _aside(data,state,order)
+        if not order.quantity and current['unit']:
+            order = intent.Request(order.query,current['quantity'],current['unit'])
+        if repair and pos+1<len(cart):
+            other = cart[pos+1]
+            if (other.get('query')==order.query and not other['quantity'] and not other['unit']
+                    and (other.get('narrow') or len(other['refs'])>1)):
+                cart.pop(pos+1)
+    elif cart and (not order.quantity or state['stage']=='review'):
+        return _aside(data,state,order)
+    elif len(cart)>=quote_pages.MAX_LINES:
+        return erp.Reply("Tu lista admite hasta 90 productos. Conservé tu lista anterior.",state)
+
+    line = conversation.line(data,order)
+    if not line.get('query') or not (line['refs'] or line.get('narrow')):
+        return erp.Reply("No encontré esa presentación en la lista de Melinka. "
+                         "¿Me dices la marca o el formato?",state)
+    if pos is None and cart:
+        chosen = [entry['refs'][0] for entry in cart if len(entry['refs'])==1]
+        if any(erp._ref(row) in chosen for row in _candidates(data,line)):
+            return _aside(data,state,order)
+    # Even a short catalog needs a price and stock check before presenting
+    # choices. A number must resolve against the exact menu the customer saw.
+    line.update(refs=[],narrow=True)
+    if pos is None:
+        cart.append(line)
+    else:
+        cart[pos] = line
+    return resolve(data,dict(state,cart=cart))
 
 
 def answer(data,state,text):
@@ -169,8 +308,10 @@ def answer(data,state,text):
         return _show(state,rows)
     pick = _PICK.fullmatch(key)
     choices = menu.get('choices',[])
-    if pick:
-        index = int(pick[1])-1
+    if pick or _THAT_ONE.fullmatch(key):
+        if not pick and len(choices)!=1:
+            return _show(state,rows,notice="¿A cuál te refieres? ")
+        index = int(pick[1])-1 if pick else 0
         if index>=len(choices) or '?' in text or re.search(r'[-+−–—]|[.,]\d',text):
             return _show(state,rows,notice="Revisa el número de la opción. ")
         ref,price = choices[index]
@@ -181,7 +322,9 @@ def answer(data,state,text):
         if volume:
             terms = [*menu.get('terms',[]),volume[1]]
         else:
-            term = intent.parse('precio '+(brand[1] if brand else text))
+            name = re.sub(r'^(?:ya[ ,]+)?(?:me quedo con|prefiero|elijo|dame|quiero)\s+','',text,flags=re.I)
+            name = re.sub(r'\s+(?:nom[aá]s|po|poh|porfi)[.! ]*$','',name,flags=re.I)
+            term = intent.parse('precio '+(brand[1] if brand else name))
             if not term or not term.query or term.unit:
                 return _show(state,rows)
             terms = ['1000' if w=='litro' else w for w in erp._tokens(term.query) if w not in ('cc','ml','porfa')]

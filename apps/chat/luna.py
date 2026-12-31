@@ -17,7 +17,7 @@ def _fingerprint(directory: Path) -> str:
 
 
 # Capture once at startup. Replacing source files doesn't update a running worker.
-RELEASE = f"Luna 6.0 · {_fingerprint(Path(__file__).resolve().parent)}"
+RELEASE = f"Luna 6.1 · {_fingerprint(Path(__file__).resolve().parent)}"
 MODEL = "gpt-6-luna"
 MAX_PROMPT = 1500
 MAX_OUTPUT_TOKENS = 300

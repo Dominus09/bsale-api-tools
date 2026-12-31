@@ -1,12 +1,16 @@
-# Quillotana Chat 6.0 · Piloto Melinka
+# Quillotana Chat 6.1 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
 
-## Comprobar el despliegue de Luna 6.0
+## Comprobar el despliegue de Luna 6.1
 
 Con la API de la versión 5.0 ya instalada, basta con redesplegar el chat. Conserva el volumen, las variables y una sola instancia. Comprueba que **Asistente y consumo**, `/health` y la respuesta de WhatsApp a `!prueba versión` muestren la misma versión y los mismos diez caracteres. Identifican el código Python que está ejecutando el servicio. Si difieren, revisa la rama, el commit del despliegue y si otro proceso atiende el número. Una respuesta HTTP 200 por sí sola solo indica que el servicio está disponible.
 
 El historial se lee por páginas. La pregunta `!prueba qué productos he dejado de comprar` compara las últimas tres facturas agrupadas por día. Muestra hasta tres ejemplos ausentes en la fecha más reciente y fuera de la lista actual. Si no hay precios o stock verificables, puede mostrar el nombre y la fecha de compra sin cotizar. Una ausencia puntual no demuestra que el cliente haya abandonado el producto.
+
+### Probar consultas de catálogo
+
+En el piloto, después del RUT, envía `!prueba quiero 2 cajas de aceite de cual tienes ?` y luego `!prueba que aceite tienes ?`. Debe quedar una sola línea de dos cajas. Las marcas se filtran según el stock para la cantidad completa. Prueba `!prueba cuál es el más barato` y elige una opción por nombre o número. Al pedir el total, revisa que las dos cajas se hayan contado una sola vez. El catálogo y los cálculos se consultan sin llamadas al modelo.
 
 ### Probar la reposición conversacional
 

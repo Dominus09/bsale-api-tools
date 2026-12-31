@@ -52,7 +52,7 @@ def _pending(text):
     # Preserve a first product request, never a raw introductory message or identifier.
     if not identity.safe_for_model(text) or mixed_orders.variant_reply(text):
         return []
-    text = conversation.unaddress(route_order.normalize(text))
+    text = product_options.list_text(conversation.unaddress(route_order.normalize(text)))
     spoken = conversation.spoken_plan(text)
     if spoken is not None:
         return [vars(o) for o in spoken.orders]
@@ -70,6 +70,18 @@ def _pending(text):
     return [vars(order) for order in orders]
 
 
+def _waiting(state,text):
+    """Keep a single product inquiry while waiting for identification."""
+    prior = state.get('pending',[])
+    question = product_options.inquiry(conversation.unaddress(route_order.normalize(text)))
+    if question and len(prior)==1 and prior[0]['query']==question.query and not question.unit:
+        return dict(pending=prior,asking_options=True)
+    orders = prior+([vars(question)] if question else _pending(text))
+    if len(orders)==1 and (question or (prior and state.get('asking_options'))):
+        return dict(pending=orders,asking_options=True)
+    return dict(pending=orders)
+
+
 def has_access(state):
     """A temporary operator grant is distinct from customer verification."""
     return not state.get('demo') and (state.get('verified') is True or state.get('pilot') is True)
@@ -85,6 +97,8 @@ def _start(catalog, phone, rut, state):
     pending = state.get('pending',[]) if state.get('stage')=='rut' else []
     if pending:
         data = catalog.load(fresh=True)
+        if state.get('asking_options') and len(pending)==1 and 'history_page' not in state:
+            return product_options.browse(data,fresh,intent.Request(**pending[0]),_resolve)
         fresh['cart'] = conversation.merge(data,fresh,conversation.Plan([intent.Request(**o) for o in pending]))
         if not fresh['cart']:
             fresh['cart'] = []
@@ -575,6 +589,10 @@ def _shop(catalog,text,state,interpreter=None):
     packs = _answer_pack_choice(catalog,state,text)
     if packs:
         return packs
+    question = product_options.inquiry(text)
+    if question:
+        return product_options.browse(catalog.load(fresh=True),state,question,_resolve)
+    text = product_options.list_text(text)
     proposed = mixed_orders.propose_changes(catalog,state,text)
     if proposed is not None:
         return proposed
@@ -654,6 +672,12 @@ def _shop(catalog,text,state,interpreter=None):
     text = _ADD.sub('',text)
     pos = state.get('pos')
     count = erp._COUNT.fullmatch(text)
+    if count and not adding and pos is not None and state.get('options_menu'):
+        # A quantity with a selling unit is not the number of a menu option.
+        update = _count(count)
+        if update['unit']==cart[pos]['unit'] or (not cart[pos]['unit'] and update['unit']!='pack'):
+            cart[pos].update(update)
+            return product_options.initial(catalog.load(fresh=True),state,terms=state['options_menu']['terms'])
     if not adding and not count and product_options.handles(state,text):
         data = catalog.load(fresh=True)
         return product_options.answer(data,state,text) or _resolve(data,state)
@@ -786,11 +810,11 @@ def answer(catalog,phone,text,state=None,rut=None,interpreter=None):
         counts = order_text.series(text)
         if pending and counts is not None:
             return Reply(ASK_RUT,dict(state,pending=conversation.fill(pending,counts) or pending))
-        new = _pending(text)
-        if new and len(new)+len(pending)>quote_pages.MAX_LINES:
+        waiting = _waiting(state,text)
+        if len(waiting['pending'])>quote_pages.MAX_LINES:
             return Reply('Puedes cotizar hasta 90 productos. Envíame el RUT y luego la lista completa.',
                          dict(verified=None,stage='rut',cart=[]))
-        result = Reply(ASK_RUT,dict(verified=None,stage='rut',cart=[],pending=pending+new))
+        result = Reply(ASK_RUT,dict(verified=None,stage='rut',cart=[],**waiting))
     else:
         result = _shop(catalog,text,state,interpreter)
     if result and len(result.body)>1950:
@@ -955,8 +979,10 @@ def _batch(catalog, phone, texts, state=None, rut=None, interpreter=None):
         prior = (state or {}).get('pending',[])
         action = restock.request(' '.join(erp._tokens(text)))
         advice = purchase_history.wants_advice(text)
-        orders = prior if advice or action else prior+_pending(text)
-        state = dict(verified=None,stage='rut',cart=[],pending=orders if len(orders)<=quote_pages.MAX_LINES else [])
+        waiting = dict(pending=prior) if advice or action else _waiting(state or {},text)
+        state = dict(verified=None,stage='rut',cart=[])
+        if len(waiting['pending'])<=quote_pages.MAX_LINES:
+            state.update(waiting)
         if action:
             state['restock']=action
         elif advice:
