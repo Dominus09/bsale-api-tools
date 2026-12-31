@@ -18,6 +18,7 @@ import purchase_history
 import conversation
 import identity
 import luna
+import sales
 
 LOG = logging.getLogger('uvicorn.error')
 PREFIX = re.compile(r'^!prueba[ \t\r\n]+',re.I)
@@ -370,9 +371,15 @@ class Chat:
                 profile_rut = profile[2]
         # Do not hold the inbox database lock while reading the ERP.
         try:
-            result = checkout.batch(self.catalog,phone,texts,options,rut,allow_demo=phone==self.demo_phone,
-                                    profile_rut=profile_rut,
-                                    interpreter=lambda msg:self._interpret(phone,source,auto,msg))
+            result = None
+            if not rut and len(texts)==1:
+                result = sales.alias_reply(self.db,self.catalog,texts[0],options,checkout._resolve)
+            elif options:
+                options.pop('alias_prompt',None)
+            if result is None:
+                result = checkout.batch(self.catalog,phone,texts,options,rut,allow_demo=phone==self.demo_phone,
+                                        profile_rut=profile_rut,
+                                        interpreter=lambda msg:self._interpret(phone,source,auto,msg))
         except CatalogError as exc:
             raise Conflict(str(exc)) from None
         if result is None:
@@ -505,6 +512,8 @@ class Chat:
                 handoff = bool(approved and approved.pop('handoff',False))
                 if handoff:
                     # Only an accepted, successfully delivered handoff pauses automation.
+                    if approved.get('order_draft'):
+                        sales.record(db,last['seq'],phone,now(),approved['order_draft'])
                     self.profiles.pop(phone,None)
                     self.identifiers.pop(phone,None)
                     self.batches.pop(phone,None)

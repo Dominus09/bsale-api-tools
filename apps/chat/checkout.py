@@ -7,6 +7,7 @@ import conversation
 import closing
 import purchase_history
 import order_text
+import mixed_orders
 import identity
 import intent
 import pricing
@@ -20,8 +21,8 @@ from catalog import CatalogError
 from erp import Reply
 
 TTL = 15 * 60
-ASK_RUT = ("¡Hola! Soy Luna, la asistente virtual de La Quillotana. ¿Me compartes el RUT de tu negocio "
-           "con dígito verificador para cotizar con precios de Melinka? Escribe !prueba seguido del RUT.")
+ASK_RUT = ("¡Hola! Soy Luna, la asistente virtual de La Quillotana. Para cotizar en Melinka, "
+           "envíame !prueba y el RUT de tu negocio con dígito verificador.")
 ASK_PRODUCTS = ("¿Qué necesitas para tu negocio? Puedes mandarme varios productos juntos. "
                 "Por ejemplo, !prueba 2 cajas de Vital sin gas 600 cc.")
 FINISH = "¿Quieres el total con impuestos? Responde !prueba sí dale o agrega otro producto."
@@ -130,12 +131,11 @@ def _suggestions(data, variants, fresh, *, keep_cart=False, reasons=None, latest
             prompt = "Conservé tu lista. Para agregar otro producto, dime cuál y en qué cantidad."
         else:
             fresh.update(suggestions=refs)
-            prompt = "¿Te interesa alguno? Escribe !prueba 1 para elegir o dime qué producto y cantidad necesitas."
-        if not reasons and has_access(fresh) and not keep_cart:
-            prompt += " Para revisar tus faltantes, escribe !prueba qué me falta reponer."
-        origin = "Según tu última factura" if latest else "Tus productos habituales"
-        return Reply(f"*Opciones para reponer*\n{origin} a precio de Melinka con impuestos incluidos.\n\n"
+            prompt = "¿Cuál te cotizo? Dime el nombre o el número y la cantidad."
+        title = "Según tu última factura" if latest else ("Yo revisaría estos productos" if reasons else "Opciones para reponer")
+        return Reply(f"*{title}* · Melinka con impuestos\n"
                      +"\n\n".join(labels)+"\n\n"+prompt, fresh)
+
 
 
 def _demo_start(catalog):
@@ -159,12 +159,66 @@ def _line_hint(pos):
             f"con su formato. Para quitarlo, escribe !prueba quitar {pos+1}.")
 
 
+def _pack_review(rows, checked_at, state):
+    """Suggest sellable neighbours without silently rounding the requested amount."""
+    pos = state['pos']
+    item, n, unit = rows[pos]
+    step = item['step']
+    if unit!='pack' or n%step==0:
+        return None
+    lower = n-n%step
+    choices = {}
+    for qty in (lower,lower+step):
+        if 1<=qty<=9999:
+            line = pricing._calculate(item,qty,'pack',checked_at)
+            if line['available']:
+                choices[qty] = line['count']
+    state['pack_choice'] = dict(values=list(choices),price=item['price'] if choices else None)
+    body = (conversation.recap(state) if len(rows)<=3 else
+            f"En el producto {pos+1}, {pricing.display_name(item)}, anoté {pricing._unit_count(n,True)}.")
+    body += f"\n\n*{pricing.display_name(item)}* se vende en múltiplos de {step} packs. "
+    if choices:
+        body += pricing.price_label(item)+" con impuestos.\n"
+        body += "¿Te sirven "+" o ".join(choices.values())+"? Responde "
+        body += " o ".join(f"!prueba {qty}" for qty in choices)+"."
+    else:
+        body += ("No pude confirmar precio y stock para las cantidades más cercanas. "
+                 f"Puedes indicar otra cantidad en packs o quitarlo con !prueba quitar {pos+1}.")
+    return Reply(body,state)
+
+
+def _answer_pack_choice(catalog,state,text):
+    offer = state.get('pack_choice')
+    if not offer or state.get('stage')!='review':
+        return None
+    key = ' '.join(text.lower().translate(intent._ACCENTS).split()).strip(' ¡!').removesuffix('.')
+    choice = re.fullmatch(
+        rf'(?:(?:si|dale|mejor|dejame|dame|la de|que sean|ponme|quiero|prefiero)[, ]+)*'
+        rf'({order_text._NUMBER})(\s*(?:packs?|pks?))?(?:,? (?:nomas|porfa|por favor|gracias))?',key)
+    if not choice and not re.fullmatch(r'[¿?+.,\d\s-]+(?:packs?)?\??',key):
+        return None
+    qty = order_text._count(choice[1]) if choice else None
+    data = catalog.load(fresh=True)
+    if not qty or (qty not in offer['values'] and not choice[2]):
+        return _resolve(data,state)
+    line = state['cart'][state['pos']]
+    item = next((r for r in data['items'] if [erp._ref(r)]==line['refs']),None)
+    if (not item or not pricing.quote(item,qty,'pack',data['checked_at'])['available']
+            or (offer['price'] and Decimal(item['price'])!=Decimal(offer['price']))):
+        result = _resolve(data,state)
+        return Reply("No pude confirmar esa cantidad al mismo precio y con stock. "
+                     "Mantuve tu lista.\n\n"+result.body,result.options)
+    line.update(quantity=qty)
+    return _resolve(data,state)
+
+
 def _resolve(data, state, *, final=False, page=None):
     """Fully revalidate references and prices before preview, and again after confirmation."""
     cart = state['cart']
     keep_confirmation = page is not None and state.get('stage')=='confirm'
     state.pop('suggestions',None)
     state.pop('options_menu',None)
+    state.pop('pack_choice',None)
     state.pop('extra_offer',None)
     state.pop('pos',None)
     if page is None:
@@ -189,6 +243,9 @@ def _resolve(data, state, *, final=False, page=None):
             detail = f" ({name})" if name else ""
             return Reply(f"Necesito precisar el producto {pos+1} de {len(cart)}{detail}. "+_line_hint(pos),state)
         if len(refs)>1:
+            together = mixed_orders.paired_prompt(state)
+            if together:
+                return together
             title = f"Producto {pos+1} de {len(cart)} · ¿Qué presentación necesitas?"
             summary = conversation.recap(state) if 1<len(cart)<=3 else ''
             return erp._menu(refs,state,(summary+'\n\n' if summary else '')+title)
@@ -226,12 +283,18 @@ def _resolve(data, state, *, final=False, page=None):
         included.add(ref[0])
     state.pop('pos',None)
     if len(rows)>8 or sum(len(r['name'])+160 for r,_,_ in rows)>1650:
-        return quote_pages.render(rows,data['checked_at'],state,final,FINISH,MORE,_line_hint,page,keep_confirmation)
+        rendered = quote_pages.render(rows,data['checked_at'],state,final,FINISH,MORE,_line_hint,page,keep_confirmation)
+        if page is None and state['stage']=='review':
+            return _pack_review(rows,data['checked_at'],state) or rendered
+        return rendered
     result = pricing.preview(rows,data["checked_at"])
     if not result["available"]:
         pos = next(i for i,r in enumerate(result['lines']) if not r['available'])
         state.update(stage='review',pos=pos)
         state.pop("prices",None)
+        packs = _pack_review(rows,data['checked_at'],state)
+        if packs:
+            return packs
         return Reply(result['body']+f"\n\nRevisa el producto {pos+1}. "+_line_hint(pos),state)
     prices = [row['price'] for row,_,_ in rows]
     previous = state.get('prices',[])
@@ -242,7 +305,7 @@ def _resolve(data, state, *, final=False, page=None):
             return Reply("Los precios se actualizaron. Revisa los valores antes de continuar.\n\n"
                          +result['body']+"\n\n"+FINISH,state)
         state['stage'] = 'total'
-        return Reply(pricing.basket(rows,data['checked_at'])['body'],state)
+        return quote_pages.total_reply(pricing.basket(rows,data['checked_at'])['body'],state)
     body = result['body']
     if not state.get('offered') and not state.get('demo') and len(cart)<=3:
         suggestion = restock.complement(data,state)
@@ -373,10 +436,14 @@ def _personal_shop(catalog,phone,state,rut,action):
         if not has_access(customer) or customer.get('pilot')!=state.get('pilot'):
             return _expired(state)
         state['favorites'] = customer['variants']
-        state.pop('suggestions',None)
+        seen = {ref[0] for ref in state.pop('suggestions',[])}
         data = catalog.load(fresh=True)
         latest = action=='latest'
         reasons = restock.review(data,invoices,state,latest=latest)
+        if seen and not latest:
+            # Keep the eligibility and sales-based ranking, but avoid repeating
+            # an identical welcome menu when there are other eligible items.
+            reasons = dict(sorted(reasons.items(),key=lambda pair:pair[0] in seen))
         menu = _suggestions(data,reasons,state,keep_cart=bool(state['cart']),reasons=reasons,latest=latest)
         if latest and not menu:
             fallback = _recommend(catalog,state,data)
@@ -394,6 +461,28 @@ def _updated(result,notice):
     if result.options.get('stage')=='select' and 3<len(cart)<=8:
         notice += '\n'+conversation.recap(result.options)
     return Reply(notice+'\n\n'+result.body,result.options)
+
+
+def _clarification(state):
+    if not state['cart']:
+        return Reply(erp.CLARIFY,state)
+    pos = state.get('pos')
+    if pos is not None:
+        line = conversation.summary(state)[pos]
+        name = line['name']
+        if line['amount']:
+            name = line['amount']+' de '+name
+        if state.get('options_menu') or len(state['cart'][pos]['refs'])>1:
+            missing = "¿Qué opción prefieres? Puedes decirme la marca o el número que te mostré."
+        elif not line['amount']:
+            missing = "¿Cuántas cajas, packs o unidades necesitas?"
+        else:
+            missing = "¿Qué marca y formato prefieres?"
+        return Reply(f"Me quedó pendiente {name}. {missing} Mantuve el resto de tu lista.",state)
+    count = len(state['cart'])
+    description = 'un producto' if count==1 else f'{count} productos'
+    return Reply(f"Conservé tu lista con {description}. ¿Quieres agregar algo o cambiar una cantidad? "
+                 "Puedes decirme «agrega 2 cajas de…» o «deja el producto 1 en 2 cajas».",state)
 
 
 def _shop(catalog,text,state,interpreter=None):
@@ -430,6 +519,12 @@ def _shop(catalog,text,state,interpreter=None):
             return _resolve(catalog.load(fresh=True),state)
         return _resolve(catalog.load(fresh=True),state,final=state['stage']=='total',page=page)
     text = route_order.normalize(text)
+    packs = _answer_pack_choice(catalog,state,text)
+    if packs:
+        return packs
+    mixed = mixed_orders.answer(catalog,state,text,_resolve)
+    if mixed is not None:
+        return mixed
     counts = order_text.series(text)
     if counts is not None:
         needed = sum(not l['quantity'] for l in cart)
@@ -545,9 +640,8 @@ def _shop(catalog,text,state,interpreter=None):
                      "cada uno con cantidad, unidad y formato.",state)
     plan = conversation.Plan(large) if large else conversation.plan(text,state,interpreter)
     if plan is not None:
-        retry = "Conservé tu lista. ¿Me aclaras el producto, el formato y la cantidad?" if cart else erp.CLARIFY
         if not plan.orders:
-            return Reply(retry,state)
+            return _clarification(state)
         data = catalog.load(fresh=True)
         if (not adding and plan.choice is None and state['stage'] in ('select','review')
                 and conversation.same_list(cart,plan.orders)):
@@ -561,7 +655,7 @@ def _shop(catalog,text,state,interpreter=None):
             return result
         updated = conversation.merge(data,state,plan)
         if not updated:
-            return Reply(retry,state)
+            return _clarification(state)
         if _unmatched_question(cart,updated[len(cart):]):
             return Reply(UNKNOWN_PRODUCT,state)
         if len(updated)>quote_pages.MAX_LINES:
@@ -651,6 +745,9 @@ def batch(catalog, phone, texts, state=None, rut=None, *, allow_demo=False, inte
         transfer = customer_care.batched_handoff(texts)
         if transfer:
             current = None if rut or identity.INVALID in texts or identity.RECEIVED in texts else state
+            core = customer_care.without_courtesies(texts)
+            if len(core)==1:
+                return customer_care.reply(core[0],current or dict(verified=None,stage='rut',cart=[]),catalog)
             return customer_care.reply(transfer,current or dict(verified=None,stage='rut',cart=[]))
         texts = customer_care.without_courtesies(texts)
     if not active and customer_care._LONG in texts:

@@ -33,6 +33,10 @@ _ABBREV = re.compile(rf'\b({_NUMBER})[ \t]*(cajitas?|cjas?|cjs?|latitas?|botelli
                      r'unds?|uds?|unid|u)\b\.?(?!\d)')
 _HALF = re.compile(r'\b(?:(?:1|un) )?litro y medio\b')
 _VOLUME_ALIAS = re.compile(r'(?<=\d)[ \t]*(c\.c\.?|mls|ltrs?\.?|lts?\.)(?!\w)')
+_ACCIDENTAL_QUOTE = re.compile(r"(?<=\d)['‘’´\x60](?=[ \t]*(?:cajas?|cjs?|cjas?|packs?|pks?|unidades?)\b)")
+_AFTER_BRAND = re.compile(r'(?<=\s)([1-9]\d{2,3})\s+(lata|botella)\b')
+_CASE_OR_PACK = re.compile(rf'\b{_NUMBER}\s*(?:cajas?|packs?)\b')
+_TAIL_PACKS = re.compile(rf'\s+({_NUMBER})\s+pack$')
 _ELLIPSIS = re.compile(r'^una de (?=[a-zñ])')
 _CONNECTORS = re.compile(r'(?:,[ \t]*|[ \t]+)(?:y|e)[ \t]+(?:ademas|tambien)\b')
 _WEIGHTED = re.compile(r'(?<![a-zñ])(?:sacos?|kgs?|kilos?)\b')
@@ -83,6 +87,10 @@ def _expand_unit(match):
 
 def _prepare(text):
     text = re.sub(r'[¿?¡!]+', ' ', text)
+    # Blank paragraphs and a stray phone keyboard quote before a unit are
+    # common in lists. Never connect two digits or discard a minus sign.
+    text = re.sub(r'\n(?:[ \t]*\n)+','\n',text)
+    text = _ACCIDENTAL_QUOTE.sub(' ',text)
     text = re.sub(r'[ \t]+',' ',text).strip().rstrip('.')
     text = _HELLO.sub('',text)
     text = _VOLUME_ALIAS.sub(lambda m: ' '+{'c':'cc','l':'lt','m':'ml'}[m[1][0]],text)
@@ -173,6 +181,25 @@ def _line(part):
         amount = _count(count[1])
         unit = 'pack' if count[2].startswith('p') else 'box' if count[2].startswith('c') else 'unit'
         return Request('', amount, unit) if amount else None
+    # In "Cristal 470 lata 10 cajas" the only counted sale unit is cajas.
+    # Keep "470 latas" (plural) or a leading count intact.
+    volume = _AFTER_BRAND.search(part)
+    if volume and _CASE_OR_PACK.search(part) and not _framing(part[:volume.start()]):
+        part = _AFTER_BRAND.sub(r'\2 \1',part,count=1)
+    # "Pack x12 lata 350 5 packs" has both a package descriptor and the
+    # number ordered. Parse the descriptor separately so x12 cannot become
+    # the number of packs and conflicting counts are rejected.
+    tail = _TAIL_PACKS.search(part)
+    if tail:
+        head = part[:tail.start()]
+        if _PACK.search(head) or _SIZE.search(head):
+            if len(_PACK.findall(head))>1 or re.search(r'\b[x×]\s*$',head):
+                return None
+            product = _pack_order(head)
+            amount = _count(tail[1])
+            if amount and product and not product.quantity:
+                return Request(product.query,amount,'pack')
+            return None
     if _PACK.search(part) or _SIZE.search(part):
         if len(_PACK.findall(part)) > 1:
             return None

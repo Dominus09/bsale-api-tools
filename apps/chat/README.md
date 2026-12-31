@@ -1,6 +1,25 @@
-# Quillotana Chat 4.0 · Piloto Melinka
+# Quillotana Chat 5.0 · Piloto Melinka
 
 Bandeja privada de WhatsApp para [chat.quillotana.cl](https://chat.quillotana.cl). GOWA mantiene el número vinculado. Cada contacto parte en **Manual**. Puedes iniciar conversaciones y responder sin gastar saldo de OpenAI.
+
+## Novedades de Luna 5.0
+
+El chat usa la rama y el volumen actuales. Al arrancar crea dos tablas locales para equivalencias y borradores. Respalda el volumen antes de actualizar. Con la API anterior funcionan las cotizaciones, el aprendizaje y los borradores. **Oportunidades** requiere la ampliación de la API y los tramos por volumen son opcionales.
+
+### Una prueba de principio a fin
+
+1. En un contacto autorizado en Automático, inicia con `!prueba hola` y envía el RUT de prueba. Pregunta `!prueba alguna reposición que me recomiendes?` para revisar los motivos. La consulta personal mantiene los controles de acceso existentes.
+2. Envía `!prueba necesito cotizar aceite`. Si el menú incluye Smartprice, prueba `!prueba dame el smartprice necesito 5 cajas, y súmame cristal de 470 lata 10’cajas y 5 pack de cristal x12 lata chica`.
+3. Si quedan pendientes la variedad de Cristal y el tamaño del pack, prueba `!prueba la normal y los packs de 350`. Las opciones dependen del catálogo. Luna conserva la lista y permite reescribirla en varias líneas. Solo toma un tamaño relativo como pista para ordenar opciones.
+4. Si se requieren múltiplos de dos, elige una de las cantidades con disponibilidad comprobada. Si se venden packs sueltos, conserva cinco. Escribe `!prueba listo` y luego `!prueba sí dale` para ver los subtotales y el total con impuestos.
+5. Solo después de ver el total, `!prueba confirmo el pedido` genera un borrador para revisión cuando GOWA confirma el envío de la respuesta. El chat pasa a Manual. La demo se excluye. Para descartar la prueba abre **Ventas → Pedidos** y descarta el borrador.
+
+### Ventas
+
+- **Oportunidades** consulta la cartera completa de la ruta con la credencial privada del ERP. Habilita esta versión de la API solo si todos los operadores de la bandeja están autorizados para consultar esa cartera. Muestra el nombre comercial y un resumen de los últimos 180 días completos. Usa ventas de Bodega Central, descuenta devoluciones vinculadas y cuenta fechas distintas. Estima la frecuencia con la mediana de los intervalos cuando hay tres fechas o más. La cantidad habitual es histórica. Vuelve a cotizar antes de ofrecerla. El texto de saludo es editable y se copia manualmente.
+- **Aprendizaje** permite a ventas asociar una expresión a una variante. Usa apodos de productos sin nombres de personas ni datos de contacto. Luna reconoce el apodo con una cantidad en una petición individual y confirma la asociación con el cliente. El equipo puede quitarla en cualquier momento.
+- **Pedidos** conserva los borradores locales aunque termine la sesión de cotización. Antes de aprobar vuelve a verificar presentación, precio y stock. Verifica la identidad y el pago antes del ingreso manual en Bsale. Aprobar no envía mensajes ni crea documentos, reservas o despachos.
+- **Descuentos** requiere configurar en la API del ERP `CHAT_MELINKA_POLICY_ID` con el ID de una estrategia expresamente autorizada para Melinka. Déjalo vacío hasta entonces. La consulta evalúa de una a ocho variantes elegibles en cajas completas con formato confirmado, sin reglas especiales. Al preguntar por un descuento, Luna puede indicar cuánto falta para el siguiente tramo permitido. El precio de lista se conserva. Si no puede verificar la política, deriva la consulta a ventas.
 
 ## 1. Crear la aplicación en Coolify
 

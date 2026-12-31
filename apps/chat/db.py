@@ -5,6 +5,10 @@ from pathlib import Path
 from threading import RLock
 
 SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS qc_aliases (id SERIAL PRIMARY KEY, phrase TEXT NOT NULL,
+       lookup TEXT NOT NULL UNIQUE, ref TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS qc_orders (source INTEGER PRIMARY KEY, phone TEXT NOT NULL, ts BIGINT NOT NULL,
+       status TEXT NOT NULL, payload TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS qc_settings (
        singleton INTEGER PRIMARY KEY, prompt TEXT NOT NULL, budget INTEGER NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS qc_contacts (

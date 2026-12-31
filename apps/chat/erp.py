@@ -9,7 +9,7 @@ import pricing
 import route_order
 from catalog import CatalogError
 
-PREFIX = '[Cotizador automático] '
+PREFIX = '[Luna] '
 CLARIFY = ('¿Me indicas el producto, su formato y la cantidad? '
            'Por ejemplo, “2 cajas de Cristal lata 470 cc”.')
 LIST_HELP = ('Puedes pedir hasta 8 productos en una frase con sus cantidades y formatos. '

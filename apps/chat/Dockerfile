@@ -24,6 +24,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && install -d -o chat -g chat -m 700 /data
 COPY auth.py service.py gowa.py luna.py catalog.py checkout.py identity.py erp.py intent.py pricing.py db.py main.py ./
 COPY conversation.py order_text.py closing.py purchase_history.py product_options.py ./
+COPY mixed_orders.py sales.py ./
 COPY route_order.py quote_pages.py cart_edits.py restock.py customer_care.py ./
 COPY --from=web /web/out ./out
 USER chat

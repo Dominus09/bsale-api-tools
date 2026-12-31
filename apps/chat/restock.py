@@ -34,12 +34,22 @@ _LAST_ADVICE = re.compile(
     r'(?:pedido anterior|compra anterior|ultima factura|ultimo pedido|ultima compra)(?: porfa)?')
 
 
+_ASK_RESTOCK = re.compile(
+    r'(?:(?:hola|oye|ya|y|luna) )?(?:'
+    r'(?:(?:hay |tienes |tendras )?(?:alguna |una )?reposicion|algo (?:mas )?para reponer)'
+    r'(?: que (?:me |nos )?(?:recomiendes|recomendarias|aconsejes|sugieras|sugieres|recomiendas))?|'
+    r'que (?:me |nos )?(?:aconsejas|recomendarias|conviene|sugieres|deberia|debo|recomiendas) '
+    r'(?:volver a )?(?:pedir|comprar|reponer|encargar)|'
+    r'(?:me )?(?:aconsejas|sugieres|recomiendas) (?:alguna reposicion|algo para reponer))'
+    r'(?: porfa| por favor| gracias| po)?')
+
+
 def request(key):
     if _LAST_ADVICE.fullmatch(key):
         return 'latest'
     if _REPEAT.fullmatch(key):
         return 'repeat'
-    if _REVIEW.fullmatch(key):
+    if _REVIEW.fullmatch(key) or _ASK_RESTOCK.fullmatch(key):
         return 'review'
     return None
 

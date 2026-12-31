@@ -93,7 +93,7 @@ def overview(purchases):
         stamp = date.fromisoformat(purchase['date']).strftime('%d/%m/%Y')
         count = len(purchase['items'])
         lines.append(f"• {stamp} · {count} {'línea' if count == 1 else 'líneas'}")
-    lines.append('Para ver el detalle, escribe !prueba historial.')
+    lines.append('Detalle con !prueba historial.')
     return '\n'.join(lines)
 
 

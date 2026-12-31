@@ -256,6 +256,8 @@ def _title(line):
         ref = line['refs'][0]
         return pricing.display_name(dict(name=ref[1],sec=ref[2]))
     name = re.sub(r'\b1000\b','1 litro',line.get('query',''))
+    if name and line.get('relative_size'):
+        name += ' '+line['relative_size']
     return name[:1].upper()+name[1:] if name else 'Presentación pendiente'
 
 
@@ -275,9 +277,9 @@ def recap(state):
     labels = []
     for line,item in zip(state['cart'],summary(state)):
         name = item['name'][:68]
-        if line['unit']=='pack' and line['quantity'] and len(line['refs'])==1:
+        if line['unit']=='pack' and line['quantity']:
             name = re.sub(r'\bpack\s+','',name,flags=re.I)
-            sec = line['refs'][0][2]
+            sec = line['refs'][0][2] if len(line['refs'])==1 else None
             if sec and line['quantity']%sec==0:
                 n = line['quantity']//sec
                 name += f" ({n} {'caja' if n==1 else 'cajas'})"
@@ -286,7 +288,8 @@ def recap(state):
         return '\n'.join(f"{i}. {label}" for i,label in enumerate(labels,1))
     if not labels:
         return ''
-    return 'Tengo para cotizar '+' y '.join(labels) + '.'
+    sentence = ', '.join(labels[:-1])+' y '+labels[-1] if len(labels)>1 else labels[0]
+    return 'Tengo para cotizar '+sentence+'.'
 
 
 def same_list(cart,orders):

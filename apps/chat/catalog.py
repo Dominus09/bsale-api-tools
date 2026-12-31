@@ -12,6 +12,8 @@ import httpx
 
 URL = "https://api.quillotana.cl/api/chat/melinka/catalog"
 CUSTOMER_URL = "https://api.quillotana.cl/api/chat/melinka/customer"
+OPPORTUNITIES_URL = "https://api.quillotana.cl/api/chat/melinka/opportunities"
+VOLUME_URL = "https://api.quillotana.cl/api/chat/melinka/volume"
 HISTORY_URL = "https://api.quillotana.cl/api/chat/melinka/history"
 SCOPE = {"company_id": 3, "price_list_id": 16, "office_id": 1}
 FIELDS = {"id", "name", "type", "barcode", "price", "stock", "sec", "step", "price_at", "stock_at"}
@@ -147,10 +149,16 @@ class Catalog:
     def configured(self):
         return bool(self._token)
 
-    def _fetch(self, *, customer=None, history=False):
+    def _fetch(self, *, customer=None, history=False, opportunities=False, volume=None):
         # Keep all destinations fixed. Identifiers go in the POST body only.
         lookup = customer is not None
-        if history:
+        if (opportunities or volume is not None) and (lookup or history or (opportunities and volume is not None)):
+            raise ValueError
+        if opportunities:
+            method, url, limit = "GET", OPPORTUNITIES_URL, 1024*1024
+        elif volume is not None:
+            method, url, limit = "POST", VOLUME_URL, 2048
+        elif history:
             if not lookup:
                 raise ValueError
             method, url, limit = "POST", HISTORY_URL, MAX_HISTORY_BYTES
@@ -164,12 +172,15 @@ class Catalog:
         }
         if lookup and self._pilot_phone and customer["phone"] == self._pilot_phone:
             headers["X-Quillotana-Pilot"] = "rut"
-        with httpx.stream(method, url, headers=headers, json=customer, timeout=httpx.Timeout(12, connect=4),
+        with httpx.stream(method, url, headers=headers, json=volume if volume is not None else customer,
+                          timeout=httpx.Timeout(12, connect=4),
                           trust_env=False, follow_redirects=False) as reply:
             mime = reply.headers.get("content-type", "").partition(";")[0].strip().lower()
             if reply.status_code == 403:
                 raise CatalogError("ERP 403. Revisa que CHAT_ERP_TOKEN sea idéntico en la API y el chat.")
             if reply.status_code == 404:
+                if opportunities:
+                    raise CatalogError("ERP 404. Revisa el despliegue de la API de oportunidades de Melinka.")
                 if history:
                     raise CatalogError("ERP 404. Comprueba que la API incluya el historial de compras.")
                 if lookup:
@@ -193,6 +204,23 @@ class Catalog:
                     raise ValueError
                 body.extend(chunk)
         return json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
+
+    def opportunities(self):
+        if not self.configured:
+            raise CatalogError("Configura CHAT_ERP_TOKEN para consultar oportunidades.")
+        try:
+            return self._fetch(opportunities=True)
+        except (httpx.HTTPError, OSError, ValueError, RecursionError):
+            raise CatalogError("No pude consultar las oportunidades de Melinka.") from None
+
+    def volume(self, lines):
+        if not self.configured:
+            return {"available": False}
+        try:
+            return self._fetch(volume={"lines": lines})
+        except (httpx.HTTPError, OSError, ValueError, RecursionError, CatalogError):
+            # A missing optional policy must not block list price quotes.
+            return {"available": False}
 
     def _identifiers(self, rut, phone):
         if not self.configured:

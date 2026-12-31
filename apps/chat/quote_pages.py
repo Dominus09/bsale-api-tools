@@ -89,4 +89,12 @@ def render(rows,checked,state,final,finish,more,hint,page=None,keep_confirmation
         text.append(f"Revisa el producto {bad[0]+1}. "+hint(bad[0]))
     elif not show_total:
         text.append(finish if confirming or keep_confirmation else more)
-    return erp.Reply('\n\n'.join(text),state)
+    body = '\n\n'.join(text)
+    return total_reply(body,state) if show_total else erp.Reply(body,state)
+
+
+def total_reply(body,state):
+    invitation = "\n\nSi está todo bien, escribe !prueba confirmo el pedido para que ventas lo revise."
+    if not state.get('demo') and len(body)+len(invitation)<=1900:
+        body += invitation
+    return erp.Reply(body,state)

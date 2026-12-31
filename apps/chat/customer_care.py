@@ -4,6 +4,7 @@ import re
 import cart_edits
 import erp
 import pricing
+import sales
 from catalog import CatalogError
 
 
@@ -18,6 +19,9 @@ _BUY = re.compile(r'(?:(?:ya|si|ok|dale) )?(?:confirmo (?:el |mi )?pedido|'
                   r'(?:quiero |puedes )?(?:confirmar|cerrar|hacer|enviar|ingresar|tomar) (?:el |mi )?pedido|'
                   r'(?:confirma|toma|ingresa|cierra|envia) (?:el |mi )?pedido|'
                   r'me lo llevo|quiero comprar todo|dejalo pedido)(?: porfa| por favor)?')
+_CONFIRM = re.compile(r'(?:(?:ya|si|ok|dale) )?(?:confirmo (?:el |mi )?pedido|'
+                      r'(?:ingresa|toma|confirma) (?:el |mi )?pedido|me lo llevo|quiero comprar todo|'
+                      r'dejalo pedido)(?: porfa| por favor)?')
 _DISCOUNT = re.compile(r'\b(?:descuentos?|ofertas?|promociones|promocion|mejor precio|rebaja)\b')
 _DELIVERY = re.compile(
     r'(?:(?:hola|buenas|oye|consulta|una consulta) )?(?:(?:me puedes decir|quisiera saber|sabes) )?'
@@ -129,6 +133,17 @@ def reply(text,state,catalog=None):
                          "Tu lista anterior sigue igual.",state)
     if handoff(key):
         note = "Dejo la conversación pendiente para que te atienda el equipo de ventas por aquí."
+        if (catalog is not None and _CONFIRM.fullmatch(key) and re.fullmatch(r'[a-záéíóúüñA-ZÁÉÍÓÚÜÑ ,.!¡]+',text)
+                and state.get('stage')=='total' and not state.get('demo') and not state.get('alias_prompt')):
+            try:
+                prepared = sales.prepare(catalog,state)
+            except (CatalogError,sales.ReviewError):
+                return erp.Reply("Necesito que ventas revise el precio y el stock de tu lista. "
+                                 "El pedido queda por confirmar.",dict(state,handoff=True))
+            if prepared:
+                return erp.Reply("Dejo tu cotización para revisión de ventas. "
+                                 "El pedido y el despacho quedan por confirmar.",
+                                 dict(state,handoff=True,order_draft=prepared))
         if _CLAIM.fullmatch(key):
             note = "Lamento el inconveniente. "+note+" Cuéntanos qué ocurrió para que podamos revisarlo."
         elif _BUY.fullmatch(key) or cart:
@@ -142,6 +157,9 @@ def reply(text,state,catalog=None):
                          "Puedes agregar productos, cambiar cantidades o revisar tu lista. "
                          "Prueba con !prueba qué llevo, !prueba qué me falta reponer o !prueba vendedor.",state)
     if _DISCOUNT.search(key):
+        hint = sales.volume_hint(catalog,state)
+        if hint:
+            return erp.Reply(hint,state)
         return erp.Reply("Puedo cotizarte con la lista de Melinka. Para revisar una oferta o un descuento por volumen, "
                          "escribe !prueba vendedor. "+("Mantuve tu lista." if cart else
                          "Para cotizar, envíame el RUT de tu negocio." if state.get('verified') is None else

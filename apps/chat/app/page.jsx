@@ -1,16 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Search, SquarePen, LogOut, X, Settings2, LockKeyhole, ArrowRight } from 'lucide-react';
+import { Search, SquarePen, LogOut, X, Settings2, LockKeyhole, ArrowRight, ChartNoAxesCombined } from 'lucide-react';
 import {Brand, IconButton, ContactList, last, Modal, Busy, Avatar, ThemeButton} from './shared';
 import {Settings,Usage} from './settings';
 import Thread from './thread';
+import Sales from './sales';
 
 async function request(route,payload){
   let response;
   try {
     response=await fetch('/api/'+route,{cache:'no-store',credentials:'same-origin',
-      signal:AbortSignal.timeout(payload?50000:11000),
+      signal:AbortSignal.timeout((payload || route==='opportunities')?50000:11000),
       ...(payload && {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})});
   } catch {
     throw new Error(route==='send'?'Envío sin confirmar. Revisa WhatsApp antes de repetirlo.':'No se pudo conectar con la bandeja.');
@@ -118,9 +119,9 @@ export default function ChatPage() {
   },[refresh,logged]);
   const c=data && (data.contacts.find(x=>x.phone===phone)||data.contacts[0]);
   useEffect(()=>{
-    if(!c || !c.unread || (!inside && innerWidth<=760) || document.hidden || offline || working.current)return;
+    if(!c || !c.unread || panel==='sales' || (!inside && innerWidth<=760) || document.hidden || offline || working.current)return;
     request('contact',{phone:c.phone,read:true}).then(refresh).catch(()=>{});
-  },[c,inside,offline,refresh]);
+  },[c,inside,offline,refresh,panel]);
   if(data===null)return <main className="loading"><Brand/>{offline?<button className="outline" onClick={refresh}>Reintentar conexión</button>:<Busy/>}</main>;
   if(!data)return <Login run={run} busy={busy} error={error}/>;
   const select=p=>{
@@ -136,6 +137,9 @@ export default function ChatPage() {
       <Brand/><span className="route">Televentas · Melinka</span>
       <button className={'status'+(data.preview||health!=='GOWA conectado'?' checking':'')}
         title="Ver conexiones" onClick={()=>open('settings')}><i/>{health}</button>
+      <button className="sales-open" disabled={!!busy || data.preview} onClick={()=>open('sales')}>
+        <ChartNoAxesCombined size={16}/>Ventas
+      </button>
       <ThemeButton/>
       <IconButton label="Asistente y consumo" onClick={()=>open('settings')}><Settings2 size={19}/></IconButton>
       <div className="account"><Avatar name={data.username} sm/><b>{data.username}</b></div>
@@ -152,5 +156,6 @@ export default function ChatPage() {
       <ContactList full contacts={data.contacts} choose={select}/>
     </Modal>}
     {panel==='settings' && <Settings data={data} phone={c.phone} close={close} run={run} busy={busy} error={error}/>}
+    {panel==='sales' && <Sales phone={c.phone} close={close} request={request} reset={reset}/>}
   </div>;
 }

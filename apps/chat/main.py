@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, UUID4, field_validator
 
 import auth
+import sales
 import service
 from catalog import CatalogError
 
@@ -90,6 +91,19 @@ class Settings(Payload):
     cents: int = Field(strict=True, ge=0, le=100)
 
 
+class SalesRecord(Payload):
+    id: int = Field(strict=True, gt=0, le=2**53 - 1)
+
+
+class OrderDecision(SalesRecord):
+    action: Literal["approve", "reject"]
+
+
+class ProductAlias(Payload):
+    phrase: str = Field(min_length=3, max_length=55)
+    variant: int = Field(strict=True, gt=0, le=2**53 - 1)
+
+
 def _headers(index):
     # The static Next export includes inline hydration scripts. Authorize only
     # their exact contents at startup, leaving arbitrary inline JS disabled.
@@ -158,6 +172,7 @@ def create_app(chat=None, worker=True):
     async def invalid(_request, _exc):
         return JSONResponse({"detail": "Revisa los datos enviados."}, status_code=422)
 
+    @app.exception_handler(sales.ReviewError)
     @app.exception_handler(service.Conflict)
     async def conflict(_request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=409)
@@ -181,6 +196,35 @@ def create_app(chat=None, worker=True):
     @app.post("/api/catalog")
     def catalog(data: Search):
         return chat.search(data.phone, data.query)
+
+    # Staff-only tools. The session and origin checks cover all /api routes.
+    # Neither customer messages nor the browser can choose the ERP scope.
+    @app.get("/api/opportunities")
+    def opportunities():
+        return sales.opportunities(chat.catalog)
+
+    @app.get("/api/orders")
+    def orders():
+        return {"orders": sales.orders(chat.db, chat.contacts)}
+
+    @app.post("/api/orders")
+    def review_order(data: OrderDecision):
+        sales.decide(chat.db, chat.contacts, chat.catalog, data.id, data.action)
+        return {"ok": True}
+
+    @app.get("/api/aliases")
+    def aliases():
+        return {"aliases": sales.aliases(chat.db)}
+
+    @app.post("/api/aliases")
+    def add_alias(data: ProductAlias):
+        sales.add_alias(chat.db, chat.catalog, data.phrase, data.variant)
+        return {"ok": True}
+
+    @app.post("/api/aliases/remove")
+    def remove_alias(data: SalesRecord):
+        sales.remove_alias(chat.db, data.id)
+        return {"ok": True}
 
     @app.post("/api/quote")
     def quote(data: Quote):
